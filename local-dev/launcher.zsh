@@ -1856,6 +1856,7 @@ Ohne Argument       Toggle: Wenn aus -> starten; wenn an -> stoppen & Speicher f
 --start-only         Aktiven Provider ohne Framework starten
 --stop               Vom Starter gestarteten Provider stoppen
 --status             Auswahl und Erreichbarkeit anzeigen
+--running            Still: Exit 0 = Provider laeuft, Exit 10 = aus (fuer das Kontrollterminal)
 --capabilities       Baum: Provider, lokale Modelle und installierte/kompatible CLIs
 --options            Startbare Kombinationen Anbieter/Modell/CLI, eine Zeile mit Tabs je Kombination (für das VibeCode-Fenster)
 --options-all        Wie --options, aber alle konfigurierten passenden Kombinationen, auch nicht installierte
@@ -1879,7 +1880,7 @@ main() {
     local action="${1:-}"
     load_config
 
-    if [[ -z "$action" || "$action" == "--toggle" || "$action" == "--stop" || "$action" == "--status" ]]; then
+    if [[ -z "$action" || "$action" == "--toggle" || "$action" == "--stop" || "$action" == "--status" || "$action" == "--running" ]]; then
         local configured_provider="$ACTIVE_SOURCE" configured_model="$MODEL" configured_framework="$ACTIVE_FRAMEWORK"
         if restore_active_session; then
             if ! provider_is_active; then
@@ -1946,6 +1947,10 @@ main() {
             ;;
         --status)
             show_status
+            ;;
+        --running)
+            provider_is_active && return 0
+            return 10
             ;;
         --capabilities)
             show_capability_tree

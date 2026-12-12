@@ -46,6 +46,13 @@ class RemoteTests(unittest.TestCase):
         username = patch.object(r.getpass, 'getuser', return_value='user')
         username.start()
         self.addCleanup(username.stop)
+        # Never the real Local Dev: its launcher would look at the real provider of this Mac.
+        no_local = patch.object(r, 'LOCAL_AI_SCRIPT', Path(self.tmp.name) / 'local-dev' / 'launcher.zsh')
+        no_local.start()
+        self.addCleanup(no_local.stop)
+        wait = patch.object(r, 'CONTROLLER_WAIT', 0)       # the window would otherwise wait for a controller that never runs here
+        wait.start()
+        self.addCleanup(wait.stop)
         self.c = r.config()
         self.c.update(enabled=True, keep_awake=True, open_control_terminal=False, apps=[])
         r.write('config.json', self.c)
@@ -244,7 +251,7 @@ class RemoteTests(unittest.TestCase):
     def test_control_terminal_preserves_app_choice_when_setting_a_timer(self):
         self.c.update(keep_awake=False, apps=[])
         r.write('config.json', self.c)
-        answers = iter(['2', '1', '2', '3', '4', 'b', '3', '4', '90m', 'q'])
+        answers = iter(['a', '1', '2', '3', '4', 'c', 'b', 't', '1', '90m', 'q'])
         output = []
         now = self.ts(8, 15)
         with patch.object(r.time, 'time', return_value=now), patch.object(r, 'install'):
@@ -255,20 +262,20 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(r.window(c, {}, now), now + 5400)
         self.assertEqual(r.window(c, {}, now + 5400), 0)
         rendered = '\n'.join(output)
-        self.assertIn('Timer           AUS am', rendered)
-        self.assertIn('Apps bei AUS schließen (NEIN)', rendered)
+        self.assertRegex(rendered, r'Timer +AUS am')
+        self.assertIn('Beim Ausschalten schließen: NEIN', rendered)
 
     def test_control_terminal_schedules_and_cancels_a_delayed_restart(self):
         begin = self.ts(8, 15)
         with patch.object(r.time, 'time', return_value=begin), patch.object(r, 'install'):
-            answers = iter(['5', '3', 'q'])
+            answers = iter(['t', '2', '3', 'q'])
             r.control_loop(lambda _: next(answers), lambda _: None)
             c = r.config()
             end = begin + 3 * 3600
             self.assertEqual(r.window(c, {}, end - 1), 0)
             self.assertEqual(r.window(c, {}, end), r.MANUAL_END)
             self.assertEqual(r.window(c, {}, end + 3600), r.MANUAL_END)
-            answers = iter(['6', 'q'])
+            answers = iter(['t', '4', 'q'])
             r.control_loop(lambda _: next(answers), lambda _: None)
         self.assertEqual(r.config()['switch_at'], 0)
         self.assertEqual(r.window(r.config(), {}, end), 0)
@@ -277,7 +284,7 @@ class RemoteTests(unittest.TestCase):
         begin = self.ts(8, 15)
         r.save_settings(keep_awake=False, apps=[])
         with patch.object(r.time, 'time', return_value=begin) as clock, patch.object(r, 'install'):
-            answers = iter(['7', '1m', '2m', 'q'])
+            answers = iter(['t', '3', '1m', '2m', 'q'])
             r.control_loop(lambda _: next(answers), lambda _: None)
 
             c = r.config()
@@ -289,11 +296,11 @@ class RemoteTests(unittest.TestCase):
 
             clock.return_value = begin + 300
             output = []
-            answers = iter(['6', 'q'])
+            answers = iter(['t', '4', 'q'])
             r.control_loop(lambda _: next(answers), output.append)
         rendered = '\n'.join(output)
-        self.assertIn('Timer           AUS am', rendered)
-        self.assertIn('Automatik       AN 1 min · AUS 2 min', rendered)
+        self.assertRegex(rendered, r'Timer +AUS am')
+        self.assertRegex(rendered, r'Automatik +AN 1 min · AUS 2 min')
         self.assertIsNone(r.config()['cycle'])
         self.assertEqual(r.window(r.config(), {}, begin + 360), r.MANUAL_END)
 
@@ -301,7 +308,7 @@ class RemoteTests(unittest.TestCase):
         begin = self.ts(8, 15)
         r.save_settings(keep_awake=True, apps=[])
         with patch.object(r.time, 'time', return_value=begin), patch.object(r, 'install'):
-            answers = iter(['7', '90m', '', 'q'])
+            answers = iter(['t', '3', '90m', '', 'q'])
             r.control_loop(lambda _: next(answers), lambda _: None)
         c = r.config()
         self.assertEqual(r.timer_phase(c, begin), (True, begin + 5400))
@@ -310,6 +317,193 @@ class RemoteTests(unittest.TestCase):
         r.deactivate()
         self.assertIsNone(r.config()['cycle'])
         self.assertEqual(r.window(r.config(), {}, begin + 16200), 0)
+
+    def test_status_leads_with_wake_and_how_the_mac_can_be_reached(self):
+        now = self.ts(8, 15)
+        r.save_settings(keep_awake=True, apps=[])
+        r.write('health.json', {'updated': now, 'until': now + 600, 'awake': True})
+        cases = [('Tailscale an, SSH an', 'running', True, r'Fernzugriff +SSH an · Tailscale verbunden'),
+                 ('Tailscale aus, SSH aus', 'off', False, r'Fernzugriff +SSH aus · Tailscale nicht verbunden'),
+                 ('ohne Tailscale', 'missing', True, r'Fernzugriff +SSH an · kein Tailscale')]
+        for label, kind, ssh, expected in cases:
+            with self.subTest(label), patch.object(r.time, 'time', return_value=now), patch.object(r, 'tailscale_kind', return_value=kind), \
+                 patch.object(r, 'ssh_listening', return_value=ssh), patch.object(r, 'tailscale_state', return_value={}):
+                output = []
+                r.status_rows(output.append)
+            rendered = '\n'.join(output)
+            self.assertRegex(rendered, r'Wachhalten +● AN')
+            self.assertRegex(rendered, r'Mac +bleibt wach')
+            self.assertRegex(rendered, expected)
+        with patch.object(r.time, 'time', return_value=now + 3600), patch.object(r, 'ssh_listening', return_value=True):
+            output = []
+            r.save_settings(keep_awake=False)
+            r.status_rows(output.append)
+        self.assertRegex('\n'.join(output), r'Wachhalten +○ AUS\n +Mac +kann einschlafen')
+
+    def test_the_window_waits_for_the_controller_after_switching_on_before_it_draws(self):
+        r.save_settings(keep_awake=False, apps=[])
+        now = self.ts(8, 15)
+        ticks = []
+
+        def controller_reports(_seconds):
+            ticks.append(1)
+            if len(ticks) == 3:                      # the controller's first report arrives on the third look
+                r.write('health.json', {'updated': now, 'until': now + 600, 'awake': True})
+        answers, output = iter(['1', 'q']), []
+        with patch.object(r, 'CONTROLLER_WAIT', 5), patch.object(r.time, 'time', return_value=now), patch.object(r, 'activate', side_effect=lambda **_: r.save_settings(keep_awake=True)), \
+             patch.object(r.time, 'sleep', side_effect=controller_reports):
+            r.control_loop(lambda _: next(answers), output.append)
+        self.assertEqual(len(ticks), 3)
+        self.assertRegex('\n'.join(output), r'\[1\] ● Wachhalten +AN +Mac bleibt wach')
+        self.assertNotIn('◐', '\n'.join(output))
+
+    def switches(self, local=False, tailscale='Running', ssh=True, keys=('q',), **patches):
+        """Draw the control screen once per key; returns (output, calls) with the toggles replaced by recorders."""
+        calls, output, answers = [], [], iter(keys)
+        info = {'cli': '/example/tailscale' if tailscale != 'missing' else None, 'state': '' if tailscale == 'missing' else tailscale}
+        with patch.object(r, 'local_ai_running', return_value=local), patch.object(r, 'tailscale_state', return_value=info), \
+             patch.object(r, 'ssh_listening', return_value=ssh), patch.object(r, 'set_local_ai', side_effect=lambda on: calls.append(('local', on))), \
+             patch.object(r, 'tailscale_up', side_effect=lambda: calls.append(('tailscale', True))), \
+             patch.object(r, 'tailscale_down', side_effect=lambda: calls.append(('tailscale', False))):
+            r.control_loop(lambda _: next(answers), output.append)
+        return '\n'.join(output), calls
+
+    def test_the_screen_is_three_switches_with_their_state(self):
+        r.save_settings(keep_awake=False, apps=[])
+        screen, _ = self.switches(local=True, tailscale='Stopped', ssh=False)
+        self.assertRegex(screen, r'\[1\] ○ Wachhalten +AUS')
+        self.assertRegex(screen, r'\[2\] ● Local AI +AN')
+        self.assertRegex(screen, r'\[3\] ○ Tailscale +AUS +SSH aus · \[s\] Einstellungen')
+        screen, _ = self.switches(local=None, tailscale='missing')
+        self.assertRegex(screen, r'\[2\] ○ Local AI +nicht eingerichtet')
+        self.assertRegex(screen, r'\[3\] ○ Tailscale +nicht installiert')
+        self.assertIn('[a] Apps …   [t] Timer …   [q] Schließen', screen)
+
+    def test_keys_2_and_3_flip_local_ai_and_tailscale(self):
+        r.save_settings(keep_awake=False, apps=[])
+        for local, tailscale, want_local, want_tailscale in ((False, 'Stopped', True, True), (True, 'Running', False, False)):
+            with self.subTest(local=local, tailscale=tailscale):
+                _, calls = self.switches(local=local, tailscale=tailscale, keys=('2', 'x', '3', 'q'))
+                self.assertEqual(calls, [('local', want_local), ('tailscale', want_tailscale)])
+
+    def test_key_s_opens_the_sharing_settings_because_remote_login_needs_admin_rights(self):
+        with patch.object(r, 'run') as run:
+            self.switches(keys=('s', 'q'))
+        run.assert_called_once_with('/usr/bin/open', r.SHARING_PANE, check=False)
+
+    def test_local_ai_that_is_not_set_up_is_reported_instead_of_started(self):
+        screen, calls = self.switches(local=None, keys=('2', 'x', 'q'))
+        self.assertEqual(calls, [])
+        self.assertIn('Local AI ist noch nicht eingerichtet', screen)
+
+    def test_local_ai_state_follows_the_launchers_exit_code(self):
+        script = Path(self.tmp.name) / 'local-dev' / 'launcher.zsh'
+        script.parent.mkdir()
+        script.write_text('')
+        self.assertIsNone(r.local_ai_running())                      # no local-ai.json yet: not set up
+        (script.parent / 'local-ai.json').write_text('{}')
+        for code, expected in ((0, True), (r.LOCAL_AI_OFF, False), (1, None)):
+            with self.subTest(code=code), patch.object(r.subprocess, 'run', return_value=Mock(returncode=code)) as spawn:
+                self.assertIs(r.local_ai_running(), expected)
+                self.assertEqual(spawn.call_args.args[0], ['/bin/zsh', str(script), '--running'])
+        with patch.object(r.subprocess, 'run', side_effect=subprocess.TimeoutExpired('zsh', 10)):
+            self.assertIsNone(r.local_ai_running())
+
+    def test_local_ai_starts_without_a_framework_and_stops_through_the_launcher(self):
+        for on, flag in ((True, '--start-only'), (False, '--stop')):
+            with self.subTest(flag), patch.object(r.subprocess, 'call', return_value=0) as call_:
+                r.set_local_ai(on)
+                self.assertEqual(call_.call_args.args[0], ['/bin/zsh', str(r.LOCAL_AI_SCRIPT), flag])
+        with patch.object(r.subprocess, 'call', return_value=1), self.assertRaisesRegex(ValueError, 'Fehler 1'):
+            r.set_local_ai(True)
+        with patch.object(r.subprocess, 'call', side_effect=KeyboardInterrupt), self.assertRaisesRegex(ValueError, 'Abgebrochen'):
+            r.set_local_ai(True)
+
+    def test_switch_honours_the_saved_start_choice_and_the_apps_menu_changes_it(self):
+        r.save_settings(keep_awake=False, start_apps=False, apps=['Claude'])
+        answers = iter(['1', 'q'])
+        with patch.object(r, 'activate') as activate:
+            r.control_loop(lambda _: next(answers), lambda _: None)
+        activate.assert_called_once_with(start_apps=False)
+        answers = iter(['a', 's', 'b', 'q'])
+        r.control_loop(lambda _: next(answers), lambda _: None)
+        self.assertTrue(r.config()['start_apps'])
+
+    def test_status_lists_every_app_as_running_or_off_even_when_only_waking(self):
+        r.save_settings(keep_awake=False, start_apps=False, apps=['Claude'])
+        output = []
+        with patch.object(r, 'platform_running', side_effect=lambda name: name == 'Claude'):
+            r.status(output.append)
+        rendered = '\n'.join(output)
+        self.assertRegex(rendered, r'Claude App +läuft · gewählt')
+        self.assertRegex(rendered, r'Codex App +aus')
+        self.assertIn('werden nicht gestartet', rendered)
+
+    def window_output(self, projects, sessions=None):
+        env = {'VIBECODE_WORKSPACE_PROJECTS': json.dumps(projects)} if projects is not None else {}
+        scan = Mock(stdout=json.dumps({'sessions': sessions or []}))
+        output = []
+        with patch.dict(os.environ, env), patch.object(r.subprocess, 'run', return_value=scan):
+            r.window_status(output.append)
+        return output
+
+    def test_window_status_shows_which_project_of_this_window_has_a_working_agent(self):
+        base = Path(self.tmp.name) / 'work'
+        for name in ('example-api', 'example-api-docs', 'example-web'):
+            (base / name / 'src').mkdir(parents=True)
+        projects = [{'name': name, 'path': str(base / name)} for name in ('example-api', 'example-api-docs', 'example-web')]
+        sessions = [  # newest first, as the scan delivers them
+            {'agent': 'claude', 'cwd': str(base / 'example-api' / 'src'), 'state': 'working', 'age': 5},
+            {'agent': 'codex', 'cwd': str(base / 'example-api'), 'state': 'ready', 'age': 90},
+            {'agent': 'claude', 'cwd': str(base / 'example-api'), 'state': 'stalled', 'age': 900},   # older Claude session
+            {'agent': 'codex', 'cwd': str(base / 'example-api-docs'), 'state': 'ready', 'age': 30},
+            {'agent': 'claude', 'cwd': str(base / 'elsewhere'), 'state': 'working', 'age': 1},       # not in this window
+        ]
+        output = self.window_output(projects, sessions)
+        self.assertIn('SESSIONS IN DIESEM FENSTER', output[1])
+        self.assertRegex(output[2], r'● example-api +Claude arbeitet · Codex wartet auf dich$')
+        self.assertRegex(output[3], r'○ example-api-docs +Codex wartet auf dich$')
+        self.assertRegex(output[4], r'○ example-web +kein Agent aktiv$')
+
+    def test_window_status_is_silent_without_a_window_and_survives_an_unreadable_scan(self):
+        for projects in (None, []):
+            self.assertEqual(self.window_output(projects), [])
+        with patch.dict(os.environ, {'VIBECODE_WORKSPACE_PROJECTS': 'kaputt'}):
+            self.assertEqual(r.workspace_projects(), [])
+        output = []
+        projects = json.dumps([{'name': 'example-api', 'path': '/Users/example/example-api'}])
+        with patch.dict(os.environ, {'VIBECODE_WORKSPACE_PROJECTS': projects}), \
+             patch.object(r.subprocess, 'run', return_value=Mock(stdout='kein json')):
+            r.window_status(output.append)
+        self.assertEqual(output[-1], '  Agenten nicht lesbar')
+
+    def test_menu_choices_use_single_keys_but_durations_stay_full_lines(self):
+        keys, lines = iter(['t', '1', 'q']), iter(['90m'])
+        with patch.object(r, 'install'):
+            r.control_loop(lambda _: next(lines), lambda _: None, lambda _: next(keys))
+        self.assertEqual(list(keys), [])
+        self.assertEqual(list(lines), [])
+        self.assertTrue(r.config()['keep_awake'])
+
+    def test_read_key_returns_one_key_without_enter_and_drops_the_rest_of_an_arrow_key(self):
+        import select
+        import threading
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with open(slave, 'r', closefd=False) as tty, patch.object(r.sys, 'stdin', tty), patch('builtins.print'):
+            for typed, expected in ((b'2', '2'), (b'\n', ''), (b'\x1b[A', '\x1b')):
+                with self.subTest(typed=typed):
+                    threading.Timer(0.3, os.write, (master, typed)).start()
+                    self.assertEqual(r.read_key('Auswahl: '), expected)
+                    self.assertEqual(select.select([slave], [], [], 0.2)[0], [])      # nothing left for the next prompt
+            threading.Timer(0.3, os.write, (master, b'\x04')).start()
+            with self.assertRaises(EOFError):
+                r.read_key('Auswahl: ')
+
+    def test_read_key_falls_back_to_a_line_when_input_is_not_a_terminal(self):
+        with patch.object(r.sys, 'stdin', io.StringIO('q\n')):
+            self.assertEqual(r.read_key(''), 'q')
 
     def test_repeated_pauses_keep_apps_and_reuse_their_cli_session(self):
         handle = {'tty': '/dev/ttys999', 'token': 'a' * 32}

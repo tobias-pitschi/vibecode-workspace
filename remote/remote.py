@@ -389,31 +389,153 @@ def stamp(value):
     return dt.datetime.fromtimestamp(value).strftime('%d.%m.%Y um %H:%M') if value else '—'
 
 
-def status(output=print):
-    c, state, now = config(), read('request.json', {}), time.time()
+def style(text, code):
+    """ANSI colour, only on a real terminal that did not opt out (NO_COLOR)."""
+    return f'\033[{code}m{text}\033[0m' if sys.stdout.isatty() and 'NO_COLOR' not in os.environ else text
+
+
+def dot(on, colour='32'):
+    return style('●', colour) if on else style('○', '2')
+
+
+def row(label, value):
+    return f'  {label:<13}{value}'
+
+
+def wake_status():
+    """(requested, active, awake): switched on, the controller confirms it with a fresh report, and the Mac is held awake."""
+    c, now = config(), time.time()
     health = read('health.json', {})
-    live = now - health.get('updated', 0) < 75
-    end = window(c, state, now)
-    active = live and end and health.get('until', 0) > now
-    output('WACHHALTEN & APPS' if c['start_apps'] else 'NUR WACHHALTEN')
-    output(f'Status          {"AKTIV" if active else ("STARTET" if end else "AUS")}')
-    output('Mac-Ruhezustand ' +
-           ('BLOCKIERT' if active and health.get('awake') else 'nicht durch VibeCode blockiert'))
+    end = window(c, read('request.json', {}), now)
+    active = bool(end and now - health.get('updated', 0) < 75 and health.get('until', 0) > now)
+    return bool(end), active, bool(active and health.get('awake'))
+
+
+def wake_notes(output=print):
+    """Timer, automatic switching and the controller's last error, when there are any."""
+    c, now = config(), time.time()
+    health = read('health.json', {})
     enabled, next_switch = timer_phase(c, now)
     if next_switch:
-        next_mode = 'AUS' if enabled else 'AN'
-        output(f'Timer           {next_mode} am {stamp(next_switch)}')
+        output(row('Timer', f'{"AUS" if enabled else "AN"} am {stamp(next_switch)}'))
     cycle = c['cycle']
     if cycle:
-        on_minutes = cycle['on_seconds'] // 60
-        off_minutes = cycle['off_seconds'] // 60
-        output(f'Automatik       AN {on_minutes} min · AUS {off_minutes} min')
-    for app in c['apps'] if c['start_apps'] else ():
-        output(f'{platform_label(app):<31}{"LÄUFT" if platform_running(app) else "AUS"}')
-    if not c['start_apps'] or not c['apps']:
-        output('Plattformen     keine')
-    if live and health.get('error'):
-        output(f'Fehler          {health["error"]}')
+        output(row('Automatik', f'AN {cycle["on_seconds"] // 60} min · AUS {cycle["off_seconds"] // 60} min'))
+    if now - health.get('updated', 0) < 75 and health.get('error'):
+        output(row('Fehler', style(health['error'], '31')))
+
+
+def status_rows(output=print):
+    """Is the Mac kept awake, and how can it be reached."""
+    requested, active, awake = wake_status()
+    output(row('Wachhalten', style('● AN', '1;32') if active else
+               style('◐ startet …', '1;33') if requested else style('○ AUS', '1;2')))
+    output(row('Mac', style('bleibt wach', '32') if awake else style('kann einschlafen', '2')))
+    tailscale = {'running': style('Tailscale verbunden', '32'), 'off': style('Tailscale nicht verbunden', '33'),
+                 'missing': style('kein Tailscale', '2')}[tailscale_kind(tailscale_state())]
+    output(row('Fernzugriff', (style('SSH an', '32') if ssh_listening() else style('SSH aus', '33')) + ' · ' + tailscale))
+    wake_notes(output)
+
+
+def apps_status(output=print):
+    c = config()
+    output(style('APPS', '1') + ('  werden beim Einschalten gestartet' if c['start_apps']
+                                  else '  werden nicht gestartet (nur wachhalten)'))
+    for name in dict.fromkeys([*PLATFORM_PRESETS, *c['apps']]):
+        running = platform_running(name)
+        output(f'  {dot(running)} {platform_label(name):<31}' + (style('läuft', '32') if running else style('aus', '2')) +
+               (' · gewählt' if name in c['apps'] else ''))
+
+
+def status(output=print):
+    status_rows(output)
+    output('')
+    apps_status(output)
+
+
+LOCAL_AI_SCRIPT = ROOT.parent / 'local-dev' / 'launcher.zsh'
+LOCAL_AI_OFF = 10        # exit code of `launcher.zsh --running` for "not running"; any other non-zero code is a real error
+
+
+def local_ai_running():
+    """True / False, or None while Local Dev is missing, not set up or unreadable."""
+    config_file = Path(os.environ.get('LOCAL_DEV_CONFIG_FILE') or LOCAL_AI_SCRIPT.parent / 'local-ai.json')
+    if not LOCAL_AI_SCRIPT.is_file() or not config_file.is_file():
+        return None
+    try:
+        code = subprocess.run(['/bin/zsh', str(LOCAL_AI_SCRIPT), '--running'], capture_output=True, timeout=10,
+                              stdin=subprocess.DEVNULL).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, LOCAL_AI_OFF: False}.get(code)
+
+
+def set_local_ai(on):
+    """Start or stop the provider. The launcher talks to the terminal itself (progress, questions about open apps)."""
+    try:
+        code = subprocess.call(['/bin/zsh', str(LOCAL_AI_SCRIPT), '--start-only' if on else '--stop'])
+    except KeyboardInterrupt:
+        raise ValueError('Abgebrochen.') from None
+    if code:
+        raise ValueError(f'Local AI endete mit Fehler {code}.')
+
+
+SWITCH_STATES = {'on': ('●', 'AN', '1;32'), 'busy': ('◐', 'startet …', '1;33'), 'off': ('○', 'AUS', '1;2'),
+                 'n/a': ('○', 'nicht verfügbar', '2')}
+
+
+def switch_row(key, label, state, detail='', text=None):
+    glyph, word, colour = SWITCH_STATES[state]
+    return f'  {style(f"[{key}]", "36")} {style(glyph, colour)} {label:<11}{style(f"{text or word:<18}", colour)}{detail}'
+
+
+AGENT_NAMES = {'claude': 'Claude', 'codex': 'Codex'}
+AGENT_STATES = {'working': 'arbeitet', 'ready': 'wartet auf dich', 'tool_wait': 'Befehl läuft oder wartet auf Freigabe',
+                'stalled': 'still', 'unknown': 'unklar'}
+
+
+def workspace_projects():
+    """(name, folder) of the VS Code window that started this terminal: the launcher passes them as JSON."""
+    try:
+        data = json.loads(os.environ.get('VIBECODE_WORKSPACE_PROJECTS') or '[]')
+        return [(clean_text(p['name'], 40), p['path']) for p in data if isinstance(p['name'], str) and isinstance(p['path'], str)]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def window_agents(projects):
+    """{project: {agent: state}}: the newest session per agent whose folder is a project folder or inside one."""
+    result = subprocess.run([sys.executable, str(AGENT_SCRIPT), '--json'], capture_output=True, text=True, timeout=15,
+                            stdin=subprocess.DEVNULL)
+    sessions = json.loads(result.stdout)['sessions']          # newest first
+    known = [(os.path.realpath(path).rstrip(os.sep), name) for name, path in projects]
+    found = {name: {} for _, name in known}
+    for session in sessions:
+        cwd = os.path.realpath(session['cwd'])
+        owner = max(((len(path), name) for path, name in known if cwd == path or cwd.startswith(path + os.sep)), default=None)
+        if owner and session['agent'] in AGENT_NAMES and session['state'] in AGENT_STATES:
+            found[owner[1]].setdefault(session['agent'], session['state'])
+    return found
+
+
+def window_status(output=print):
+    """Which agents work in the projects of this VS Code window, and which project is idle."""
+    projects = workspace_projects()
+    if not projects:
+        return
+    output('')
+    output(style('SESSIONS IN DIESEM FENSTER', '1') + '  (geschätzt aus den Verlaufsdateien)')
+    try:
+        agents = window_agents(projects)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        output('  Agenten nicht lesbar')
+        return
+    width = max(len(name) for name, _ in projects)
+    for name, _ in projects:
+        states = agents[name]
+        busy = any(state in ('working', 'tool_wait') for state in states.values())
+        text = ' · '.join(f'{AGENT_NAMES[agent]} {AGENT_STATES[state]}' for agent, state in states.items())
+        output(f'  {dot(busy)} {name:<{width}}  {text or "kein Agent aktiv"}')
 
 
 # The SSH target lives separately from the wake/app settings.
@@ -1937,30 +2059,75 @@ def setting(value):
     return 'AN' if value else 'AUS'
 
 
+CONTROLLER_WAIT = 5      # seconds the window waits after a change for the controller's first report
+
+
+def wait_for_controller():
+    """Right after switching on, the controller needs a moment to report; the screen is drawn only then."""
+    for _ in range(int(CONTROLLER_WAIT / 0.25)):
+        c, now = config(), time.time()
+        health = read('health.json', {})
+        if not window(c, read('request.json', {}), now) or (now - health.get('updated', 0) < 75 and health.get('until', 0) > now):
+            return
+        time.sleep(0.25)
+
+
 def clear_screen(output):
     if sys.stdout.isatty():
         output('\033[2J\033[H')
 
 
-def platforms_menu(input_fn, output):
+def option(key, text):
+    return f'  {style(f"[{key}]", "36")} {text}'
+
+
+def read_key(prompt):
+    """One key without Enter on a real terminal, a plain line elsewhere (pipes, tests). Enter returns ''."""
+    if not sys.stdin.isatty():
+        return input(prompt)
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    print(prompt, end='', flush=True)
+    try:
+        tty.setcbreak(fd)
+        data = os.read(fd, 1)
+        termios.tcflush(fd, termios.TCIFLUSH)      # the rest of an arrow key (ESC [ A) must not become the next answer
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    if not data or data == b'\x04':
+        raise EOFError
+    key = data.decode('utf-8', 'ignore') or '?'
+    print(key.strip())
+    return key.strip()
+
+
+def platforms_menu(input_fn, output, choose=None):
+    choose = choose or input_fn
     while True:
         c = config()
         output('')
-        output('PLATTFORMEN / APPS')
-        output('Im Modus „Wachhalten mit Apps“ werden diese Apps geöffnet und überwacht.')
+        output(style('APPS', '1') + '  gewählte Apps werden beim Einschalten geöffnet und überwacht')
         for index, name in enumerate(PLATFORM_PRESETS, 1):
-            marker = 'x' if name in c['apps'] else ' '
-            label = platform_label(name)
-            output(f'  [{index}] [{marker}] {label}')
+            output(option(index, f'[{"x" if name in c["apps"] else " "}] {platform_label(name)}' + (' · läuft' if platform_running(name) else '')))
         custom = [name for name in c['apps'] if name not in PLATFORM_PRESETS]
-        output(f'  [e] Eigene App-Liste: {", ".join(custom) if custom else "keine"}')
-        output('  [0] Keine App auswählen')
-        output('  [b] Zurück')
-        answer = input_fn('Auswahl zum Umschalten: ').strip().lower()
+        output(option('e', f'Eigene App-Liste: {", ".join(custom) if custom else "keine"}'))
+        output(option('0', 'Keine App wählen'))
+        output(option('s', f'Beim Einschalten starten: {"JA" if c["start_apps"] else "NEIN (nur wachhalten)"}'))
+        output(option('c', f'Beim Ausschalten schließen: {"JA" if c["close_apps_on_off"] else "NEIN"}'))
+        output(option('b', 'Zurück'))
+        answer = choose('Auswahl: ').strip().lower()
         if answer in ('b', ''):
             return
         if answer == '0':
             save_settings(apps=[])
+            continue
+        if answer == 's':
+            save_settings(start_apps=not c['start_apps'])
+            continue
+        if answer == 'c':
+            save_settings(close_apps_on_off=not c['close_apps_on_off'])
             continue
         if answer == 'e':
             raw = input_fn(
@@ -1984,62 +2151,87 @@ def platforms_menu(input_fn, output):
         output('Ungültige Auswahl.')
 
 
-def control_loop(input_fn=input, output=print):
+def timer_menu(input_fn, output, choose=None):
+    choose = choose or input_fn
+    c = config()
+    _, next_switch = timer_phase(c, time.time())
+    output('')
+    output(style('TIMER & AUTOMATIK', '1'))
+    output(option(1, 'AN für eine bestimmte Zeit, dann AUS'))
+    output(option(2, 'AUS für eine bestimmte Zeit, dann wieder AN'))
+    output(option(3, 'Automatischer Wechsel zwischen AN und AUS'))
+    if next_switch:
+        output(option(4, 'Timer aufheben und aktuellen Zustand behalten'))
+    output(option('b', 'Zurück'))
+    answer = choose('Auswahl: ').strip().lower()
+    if answer in ('b', ''):
+        return
+    if answer in ('1', '2'):
+        if answer == '2':
+            output('Schläft der Mac beim Ablauf, schaltet VibeCode beim Aufwachen wieder ein.')
+        seconds = read_duration(input_fn, 'Dauer in Stunden oder z. B. 90m (Enter bricht ab): ')
+        if seconds is not None:
+            set_timer(answer == '1', seconds)
+    elif answer == '3':
+        on_seconds = read_duration(input_fn, 'Dauer für AN in Stunden oder z. B. 90m (Enter bricht ab): ')
+        if on_seconds is not None:
+            off_seconds = read_duration(input_fn, 'Dauer für AUS (Enter übernimmt die AN-Dauer): ')
+            start_cycle(on_seconds, off_seconds or on_seconds)
+    elif answer == '4' and next_switch:
+        enabled = bool(window(config(), read('request.json', {}), time.time()))
+        save_settings(keep_awake=enabled, switch_at=0, cycle=None)
+    else:
+        raise ValueError('Ungültige Auswahl.')
+
+
+def control_loop(input_fn=input, output=print, key_fn=None):
+    choose = key_fn or input_fn            # menu choices are single keys, durations and names stay full lines
+    changed = False
     while True:
+        if changed:
+            wait_for_controller()
+            changed = False
         clear_screen(output)
-        output('VIBECODE KONTROLLTERMINAL')
-        output('═' * 55)
-        status(output)
-        c = config()
-        now = time.time()
-        active = bool(window(c, read('request.json', {}), now))
-        _, next_switch = timer_phase(c, now)
+        output(style('VIBECODE KONTROLLTERMINAL', '1'))
+        output('─' * min(55, shutil.get_terminal_size((55, 24)).columns))
+        requested, active, awake = wake_status()
+        local = local_ai_running()
+        tailscale = tailscale_kind(tailscale_state())
+        output(switch_row(1, 'Wachhalten', 'on' if active else 'busy' if requested else 'off',
+                          'Mac bleibt wach' if awake else ''))
+        output(switch_row(2, 'Local AI', 'n/a' if local is None else 'on' if local else 'off', text='nicht eingerichtet' if local is None else None))
+        output(switch_row(3, 'Tailscale', {'running': 'on', 'off': 'off', 'missing': 'n/a'}[tailscale],
+                          style('SSH an', '32') if ssh_listening() else style('SSH aus', '33') + ' · [s] Einstellungen',
+                          'nicht installiert' if tailscale == 'missing' else None))
+        wake_notes(output)
+        window_status(output)
         output('')
-        output(f'Wachhalten         {setting(active)} · {"mit Apps" if c["start_apps"] else "nur wachhalten"}')
-        output(f'Ausgewählte Apps   {", ".join(c["apps"]) if c["apps"] else "keine"}')
-        output('')
-        output(f'  [1] {"Wachhalten ausschalten" if active else "Wachhalten mit Apps einschalten"}')
-        output('  [2] Apps auswählen')
-        output(f'  [3] Apps bei AUS schließen ({"JA" if c["close_apps_on_off"] else "NEIN"})')
-        output('  [4] AN für eine bestimmte Zeit, dann AUS')
-        output('  [5] AUS für eine bestimmte Zeit, dann wieder AN')
-        if next_switch:
-            output('  [6] Timer aufheben und aktuellen Zustand behalten')
-        output('  [7] Automatischen Wechsel zwischen AN und AUS einstellen')
-        output('  [8] Nur wachhalten')
-        output('  [s] Status aktualisieren')
-        output('  [q] Kontrollterminal schließen')
+        output('  ' + '   '.join(option(key, text).lstrip() for key, text in (('a', 'Apps …'), ('t', 'Timer …'), ('q', 'Schließen'))))
         try:
-            answer = input_fn('Auswahl: ').strip().lower()
+            answer = choose('Auswahl (Enter = aktualisieren): ').strip().lower()
             if answer == '1':
-                if active:
+                if requested:
                     deactivate()
                 else:
-                    activate()
+                    activate(start_apps=config()['start_apps'])
+                changed = True
             elif answer == '2':
-                platforms_menu(input_fn, output)
+                if local is None:
+                    raise ValueError('Local AI ist noch nicht eingerichtet: im VibeCode-Fenster „Local Dev“ öffnen.')
+                set_local_ai(not local)
+                choose('Weiter mit einer Taste ...')
             elif answer == '3':
-                save_settings(close_apps_on_off=not c['close_apps_on_off'])
-            elif answer in ('4', '5'):
-                if answer == '5':
-                    output('Schläft der Mac beim Ablauf, schaltet VibeCode beim Aufwachen wieder ein.')
-                seconds = read_duration(input_fn, 'Dauer in Stunden oder z. B. 90m (Enter bricht ab): ')
-                if seconds is not None:
-                    set_timer(answer == '4', seconds)
-            elif answer == '6' and next_switch:
-                current = config()
-                enabled = bool(window(current, read('request.json', {}), time.time()))
-                save_settings(keep_awake=enabled, switch_at=0, cycle=None)
-            elif answer == '7':
-                on_seconds = read_duration(input_fn, 'Dauer für AN in Stunden oder z. B. 90m (Enter bricht ab): ')
-                if on_seconds is not None:
-                    off_seconds = read_duration(input_fn, 'Dauer für AUS (Enter übernimmt die AN-Dauer): ')
-                    start_cycle(on_seconds, off_seconds or on_seconds)
-            elif answer == '8':
-                activate(start_apps=False)
+                tailscale_down() if tailscale == 'running' else tailscale_up()
+            elif answer == 's':
+                run('/usr/bin/open', SHARING_PANE, check=False)        # Remote Login needs admin rights: the user switches it there
+            elif answer == 'a':
+                platforms_menu(input_fn, output, choose)
+            elif answer == 't':
+                timer_menu(input_fn, output, choose)
+                changed = True
             elif answer == 'q':
                 return
-            elif answer not in ('s', ''):
+            elif answer != '':
                 raise ValueError('Ungültige Auswahl.')
         except (EOFError, KeyboardInterrupt):
             output('')
@@ -2047,12 +2239,12 @@ def control_loop(input_fn=input, output=print):
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             output(f'Fehler: {exc}')
             try:
-                input_fn('Weiter mit Enter ...')
+                choose('Weiter mit einer Taste ...')
             except (EOFError, KeyboardInterrupt):
                 return
 
 
-def control(input_fn=input, output=print):
+def control(input_fn=input, output=print, key_fn=None):
     BASE.mkdir(parents=True, exist_ok=True)
     with (BASE / 'control.lock').open('a+') as lock:
         try:
@@ -2063,7 +2255,7 @@ def control(input_fn=input, output=print):
         try:
             install(only_if_loaded=True)
             save_settings()
-            control_loop(input_fn, output)
+            control_loop(input_fn, output, key_fn)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -2236,7 +2428,7 @@ def main(args):
     elif cmd == 'status':
         status()
     elif cmd in ('menu', 'control', 'config'):
-        control()
+        control(key_fn=read_key)
     elif cmd == 'on':
         if args[1:] not in ([], ['--wake-only']):
             raise ValueError('Aufruf: workspace remote on [--wake-only]')

@@ -794,7 +794,11 @@ function run(argv) {
                 command: "/usr/bin/env",
                 args: ["python3", controlScript, "control"],
                 options: {
-                    env: { VIBECODE_REMOTE_DIR: controlConfigDir },
+                    // Die Projekte dieses Fensters, damit das Kontrollterminal zeigen kann, wo gerade ein Agent arbeitet.
+                    env: {
+                        VIBECODE_REMOTE_DIR: controlConfigDir,
+                        VIBECODE_WORKSPACE_PROJECTS: JSON.stringify(group.map((name) => ({ name, path: locations.get(name).path }))),
+                    },
                 },
                 icon: { id: "terminal", color: "terminal.ansiYellow" },
                 problemMatcher: [],

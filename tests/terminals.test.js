@@ -515,6 +515,8 @@ source "$1"
     assert.equal(controlTask.command, '/usr/bin/env');
     assert.deepEqual(controlTask.args, ['python3', path.join(files.dir, 'remote.py'), 'control']);
     assert.equal(controlTask.options.env.VIBECODE_REMOTE_DIR, path.join(files.dir, 'remote'));
+    assert.deepEqual(JSON.parse(controlTask.options.env.VIBECODE_WORKSPACE_PROJECTS),
+        [{ name: 'A', path: files.a }, { name: 'B', path: files.b }]);
     assert.equal(defaultWorkspace.settings['vibecodeWorkspace.autoStartTasks'].at(-1), controlTask.label);
     assert.equal(controlTask.presentation.close, true);
     assert.equal(fs.existsSync(path.join(files.dir, 'remote', 'config.json')), false);

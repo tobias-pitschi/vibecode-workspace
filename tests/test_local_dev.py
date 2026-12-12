@@ -297,6 +297,33 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertIn("|qwen:7b", result.stdout)
 
     @unittest.skipUnless(shutil.which("lsof"), "lsof required")
+    def test_running_answers_silently_with_exit_0_when_the_provider_runs_and_10_when_it_does_not(self):
+        class Healthy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, format, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Healthy)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                free = socket.socket()
+                free.bind(("127.0.0.1", 0))
+                closed_port = free.getsockname()[1]
+                free.close()
+                for port, expected in ((server.server_port, 0), (closed_port, 10)):
+                    config = self.write_config(Path(temp), lambda data: data["providers"]["mlx"].update(port=port))
+                    result = self.run_launcher(config, "--running")
+                    self.assertEqual((result.returncode, result.stdout), (expected, ""), result.stderr)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_mlx_readiness_rejects_wrong_server_runtime(self):
         class ModelHandler(BaseHTTPRequestHandler):
             def do_GET(self):
