@@ -104,6 +104,7 @@ const ui = {
     pickFolders: () => { calls.push(['pickFolders']); return next('pickFolders'); },
     askRemoteFolder: (note, host, known) => { calls.push(['askRemoteFolder', note, host, known]); return next('askRemoteFolder'); },
     confirmRemoveFolder: (label) => { calls.push(['confirmRemoveFolder', label]); return next('confirmRemoveFolder'); },
+    confirmRemoveConnection: (label, host, mac) => { calls.push(['confirmRemoveConnection', label, host, mac]); return next('confirmRemoveConnection'); },
     editPreset: (repo, draft, custom, note, combos) => { calls.push(['editPreset', repo.name, draft, custom, note]); if (combos && combos.length) calls.push(['presetCombos', combos]); return next('editPreset'); },
     pickRepo: (repos) => { calls.push(['pickRepo', repos.map((repo) => repo.name)]); return next('pickRepo'); },
     pickLocalDev: (choices, kind) => { calls.push(kind === undefined ? ['pickLocalDev', choices] : ['pickLocalDev', choices, kind]); return next('pickLocalDev'); },
@@ -639,6 +640,76 @@ test('Remote: Ziele zeigen online/offline aus dem Tailnet, ohne einen SSH-Host z
     for (const tailscale of [TS({ state: 'stopped', devices }), TS({ devices: [] }), { available: false }]) {
         assert.deepEqual(targets(tailscale).map((row) => [row.level, row.detail.includes('Tailnet')]).filter(([level, text]) => level !== 'none' || text), []);
     }
+});
+
+test('Remote: ein Gerät steht nur einmal da, auch wenn es Host und direkter Mac zugleich ist, und jede Zeile hat Entfernen', () => {
+    const ssh = Object.assign({}, SSH, { hosts: [{ host: 'user@remote-mac.local', root: '~', repos: 3 }, { host: 'spark', root: '~', repos: 1 }],
+        mac: { user: 'user', host: 'remote-mac.local', port: 22 } });
+    const rows = remoteTab({ ssh, tailscale: TS() }).filter((row) => row.buttons && row.buttons[0].action.action === 'connect');
+    assert.deepEqual(rows.map((row) => [row.title, row.detail]), [
+        ['user@remote-mac.local', 'Mac · direkter Zugang · Repository-Suche'],           // eine Zeile statt zwei
+        ['spark', 'SSH-Host']]);
+    assert.deepEqual(rows.map((row) => row.buttons.map((b) => b.label)), [['Verbinden', 'Entfernen'], ['Verbinden', 'Entfernen']]);
+    assert.deepEqual(rows[0].buttons[0].action, { action: 'connect', item: { kind: 'mac', name: 'remote-mac.local', title: 'user@remote-mac.local',
+        detail: 'Mac · direkter Zugang · Repository-Suche' } });
+    assert.deepEqual(rows[0].buttons[1].action, { action: 'removeConnection', label: 'user@remote-mac.local', host: 'user@remote-mac.local', mac: true });
+    assert.deepEqual(rows[1].buttons[1].action, { action: 'removeConnection', label: 'spark', host: 'spark', mac: false });
+    // Ohne gleichen Host bleibt der direkte Mac eine eigene Zeile und vergisst nur das gespeicherte Ziel.
+    const apart = remoteTab({ ssh: Object.assign({}, SSH), tailscale: TS() }).filter((row) => row.buttons && row.buttons[0].action.action === 'connect');
+    assert.deepEqual(apart.map((row) => row.title), ['spark', 'user@remote-mac.local']);
+    assert.deepEqual(apart[1].buttons[1].action, { action: 'removeConnection', label: 'user@remote-mac.local', mac: true });
+    // Ein anderer Port oder ein anderer Benutzer ist nicht dasselbe Ziel: zwei Zeilen.
+    for (const mac of [{ user: 'user', host: 'remote-mac.local', port: 2222 }, { user: 'other', host: 'remote-mac.local', port: 22 }]) {
+        const two = remoteTab({ ssh: Object.assign({}, ssh, { hosts: [ssh.hosts[0]], mac }), tailscale: TS() })
+            .filter((row) => row.buttons && row.buttons[0].action.action === 'connect');
+        assert.equal(two.length, 2, JSON.stringify(mac));
+    }
+});
+
+test('Remote: Entfernen fragt zuerst und vergisst Host und gespeichertes Ziel, ohne den anderen Mac anzufassen', () => {
+    const both = { action: 'removeConnection', label: 'user@remote-mac.local', host: 'user@remote-mac.local', mac: true };
+    const hostOnly = { action: 'removeConnection', label: 'spark', host: 'spark', mac: false };
+    const macOnly = { action: 'removeConnection', label: 'user@remote-mac.local', mac: true };
+    const calls = flowRun({
+        state: ssh(), dashboard: [both, hostOnly, macOnly, both, back],
+        confirmRemoveConnection: [true, true, true, false], folderResults: [ok('a'), ok('b')],
+        sshResults: [result(0, 'Gespeichertes SSH-Ziel vergessen.'), result(0, 'Gespeichertes SSH-Ziel vergessen.')],
+    });
+    assert.deepEqual(calls.filter((c) => c[0] === 'confirmRemoveConnection').map((c) => c.slice(1)), [
+        ['user@remote-mac.local', true, true], ['spark', true, false], ['user@remote-mac.local', false, true], ['user@remote-mac.local', true, true]]);
+    assert.deepEqual(calls.filter((c) => c[0] === 'folder' || c[0] === 'ssh').map((c) => c.slice(0, 3)), [
+        ['folder', 'remove-remote', { host: 'user@remote-mac.local' }], ['ssh', 'forget', null],
+        ['folder', 'remove-remote', { host: 'spark' }],
+        ['ssh', 'forget', null]]);                                                       // beim „Nein“ passiert nichts
+    assert.equal(calls.filter((c) => c[0] === 'error').length, 0);
+    // Scheitert das Vergessen, steht der Grund da (und der Host ist schon weg: zuerst die Suche).
+    const failed = flowRun({ state: ssh(), dashboard: [both, back], confirmRemoveConnection: [true], folderResults: [ok('a')],
+        sshResults: [result(1, '', 'Remote-Modul: kaputt')] });
+    assert.deepEqual(failed.find((c) => c[0] === 'error'), ['error', 'Remote-Modul: kaputt']);
+    // Scheitert die Suche, bleibt das gespeicherte Ziel stehen.
+    const stuck = flowRun({ state: ssh(), dashboard: [both, back], confirmRemoveConnection: [true], folderResults: [{ throw: 'Ungültige remote-hosts.json' }] });
+    assert.equal(stuck.filter((c) => c[0] === 'ssh').length, 0);
+    assert.match(stuck.find((c) => c[0] === 'error')[1], /Ungültige remote-hosts\.json/);
+});
+
+test('Remote: die Entfernen-Bestätigung sagt, was vergessen wird, und lässt den anderen Mac unberührt', () => {
+    const out = JSON.parse(widgets(`
+        const ui = nativeUi({});
+        response = FIRST; const yes = ui.confirmRemoveConnection('user@remote-mac.local', true, true);
+        response = FIRST + 1; const no = ui.confirmRemoveConnection('spark', true, false);
+        ui.confirmRemoveConnection('user@remote-mac.local', false, true);
+        return JSON.stringify({ yes, no, seen });`, `
+        let response;
+        const seen = [];
+        function scriptedPresent(alert) { seen.push([ObjC.unwrap(alert.messageText), ObjC.unwrap(alert.informativeText)]); return response; }`));
+    assert.equal(out.yes, true);
+    assert.equal(out.no, false);
+    assert.equal(out.seen[0][0], 'Verbindung „user@remote-mac.local“ entfernen?');
+    assert.match(out.seen[0][1], /SSH-Ziel dieses Macs wird vergessen/);
+    assert.match(out.seen[0][1], /Repository-Suche auf diesem Host endet/);
+    assert.match(out.seen[0][1], /Auf dem anderen Mac bleibt alles unberührt/);
+    assert.doesNotMatch(out.seen[1][1], /SSH-Ziel/);                                      // nur Host: das Ziel wird nicht erwähnt
+    assert.doesNotMatch(out.seen[2][1], /Repository-Suche/);                              // nur Ziel: keine Suche erwähnt
 });
 
 test('Wachhalten & Apps steht nur im Reiter Workspaces', () => {
@@ -1564,7 +1635,7 @@ test('Übersicht: echte Knöpfe lösen beim Klick genau die Aktion ihrer Zeile a
         return JSON.stringify({ titles: built.buttons.map((b) => b.title), clicked, escape,
             title: ObjC.unwrap(built.window.title), afterClose: dashboardAction });`));
     assert.deepEqual(out.titles, ['Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…', 'Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…',
-        'Workspace anlegen…', 'Einmaliger Workspace…', 'Shortcuts erneuern', 'Alle Workspaces', 'Einschalten', 'Einschalten', 'Apps wählen…', 'Verbinden', 'Verbinden',
+        'Workspace anlegen…', 'Einmaliger Workspace…', 'Shortcuts erneuern', 'Alle Workspaces', 'Einschalten', 'Einschalten', 'Apps wählen…', 'Verbinden', 'Entfernen', 'Verbinden', 'Entfernen',
         'Neue Verbindung…', 'Geführte Einrichtung…', 'Diesen Mac freigeben…', 'Einstellen…', 'Öffnen', 'Schließen']);
     for (const click of out.clicked) assert.deepEqual(click.action, click.expected, click.title);
     assert.deepEqual(out.clicked[out.clicked.length - 1].action, { action: 'close' });
@@ -2000,11 +2071,12 @@ test('Projekte: lokale und entfernte Suchordner zeigen jeweils Repository-Zahl u
     assert.ok(items.every((row) => row.middle));                                // Pfade werden in der Mitte gekürzt
     assert.deepEqual(items.map((row) => row.buttons.map((b) => b.label)), [
         ['Quick-Öffnen', 'Entfernen'], ['Entfernen'],                           // fehlender Ordner: nichts zu öffnen
-        ['Quick-Öffnen', 'Entfernen'], ['Quick-Öffnen', 'Entfernen'], ['Entfernen'], ['Entfernen']]);   // remote: kein Quick-Öffnen
+        ['Quick-Öffnen', 'Entfernen'], ['Quick-Öffnen', 'Entfernen'], ['Quick-Öffnen', 'Entfernen'], ['Quick-Öffnen', 'Entfernen']]);   // auch remote
     assert.deepEqual(items[0].buttons[1].action,
         { action: 'removeFolder', kind: 'local', path: '/Users/example/Github', label: '/Users/example/Github' });
-    assert.deepEqual(items[4].buttons[0].action,
+    assert.deepEqual(items[4].buttons[1].action,
         { action: 'removeFolder', kind: 'remote', host: 'spark', label: 'spark:~/projects' });
+    assert.deepEqual(items[4].buttons[0].action, { action: 'quickOpen', host: 'spark', enabled: true });
     const footers = rows.slice(start).filter((row) => row.type === 'footer').slice(0, 2);
     assert.deepEqual(footers.map((row) => row.buttons.map((button) => button.label)),
         [['Ordner hinzufügen…'], ['Remote-Ordner hinzufügen…']]);
@@ -2063,6 +2135,30 @@ test('Übersicht: Quick-Öffnen ist ein Kästchen neben Entfernen und nennt den 
     assert.equal(folderRow(QUICK({ repos: 0 })).detail, '⚠︎ keine Repositories gefunden');
     const noName = folderRow(QUICK({ shortcut: null }));
     assert.equal(noName.detail, '3 Repositories');                              // Name nicht bestimmbar: nur das Kästchen
+});
+
+test('Übersicht: ein Remote-Suchordner hat auch das Quick-Öffnen-Kästchen und nennt seinen Shortcut', () => {
+    const rows = (state) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(${JSON.stringify(state)}));`));
+    const remote = (state, title = 'spark:~/projects') => rows(state).find((row) => row.type === 'item' && row.title === title);
+    const off = remote(withFolders());
+    assert.deepEqual(off.buttons.map((b) => [b.label, Boolean(b.checkbox), b.checked]), [['Quick-Öffnen', true, false], ['Entfernen', false, undefined]]);
+    assert.equal(off.detail, '12 Repositories (zuletzt gefunden)');
+    const on = remote(withFolders({ remote: [{ host: 'spark', root: '~/projects', repos: 12, quickOpen: true, shortcut: 'spark öffnen' }] }));
+    assert.deepEqual(on.buttons[0].action, { action: 'quickOpen', host: 'spark', enabled: false });                  // anklicken = ausschalten
+    assert.equal(on.buttons[0].checked, true);
+    assert.equal(on.detail, '12 Repositories (zuletzt gefunden) · Schreibtisch: „spark öffnen“');
+    const noName = remote(withFolders({ remote: [{ host: 'spark', root: '~/projects', repos: 0, quickOpen: true, shortcut: null }] }));
+    assert.equal(noName.detail, '⚠︎ noch keine Repositories gefunden');                                              // Warnung wird nicht überdeckt
+});
+
+test('Quick-Öffnen: das Kästchen eines Remote-Ordners ruft den Host auf, nicht einen Pfad', () => {
+    const calls = flowRun({
+        state: withFolders(),
+        dashboard: [{ action: 'quickOpen', host: 'spark', enabled: true }, { action: 'quickOpen', host: 'spark', enabled: false }, back],
+        folderResults: [ok('an'), ok('aus')],
+    });
+    assert.deepEqual(calls.filter((c) => c[0] === 'folder').map((c) => [c[1], c[2]]),
+        [['quick-open', { host: 'spark', mode: 'on' }], ['quick-open', { host: 'spark', mode: 'off' }]]);
 });
 
 test('Übersicht: das Quick-Öffnen-Kästchen ist ein echter Schalter und löst seine Aktion aus', () => {

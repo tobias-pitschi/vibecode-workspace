@@ -150,6 +150,45 @@ raise SystemExit(result.returncode)
                 r.add_host(self.config, 'other', '~')
             self.assertEqual((self.config / 'remote-hosts.json').read_text(), contents)
 
+    def test_a_folder_without_leading_slash_or_tilde_is_relative_to_home(self):
+        for typed, saved in [('code/repos', '~/code/repos'), ('code/repos/', '~/code/repos'), ('code', '~/code'),
+                             ('~', '~'), ('~/code', '~/code'), ('/srv/repos', '/srv/repos')]:
+            r.add_host(self.config, 'spark', typed)
+            self.assertEqual(r.hosts(self.config), [{'host': 'spark', 'root': saved}], typed)
+        self.assertEqual(r.listing(self.config)[0]['root'], '/srv/repos')
+        for bad in ('code/../x', './code', '~other/code', 'a\nb', ''):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                r.add_host(self.config, 'spark', bad)
+        self.assertEqual(r.hosts(self.config), [{'host': 'spark', 'root': '/srv/repos'}])     # nichts überschrieben
+        (self.config / 'remote-hosts.json').write_text(json.dumps({'version': 1, 'hosts': [{'host': 'spark', 'root': 'code/repos'}]}))
+        self.assertEqual(r.hosts(self.config), [{'host': 'spark', 'root': '~/code/repos'}])    # auch von Hand geschrieben
+
+    def test_quick_open_is_stored_only_when_on_listed_kept_when_the_folder_changes_and_validated(self):
+        r.add_host(self.config, 'spark', '~/a')
+        r.add_host(self.config, 'other', '~/b')
+        r.set_quick_open(self.config, 'spark', True)
+        self.assertEqual(json.loads((self.config / 'remote-hosts.json').read_text())['hosts'],
+                         [{'host': 'spark', 'root': '~/a', 'quickOpen': True}, {'host': 'other', 'root': '~/b'}])
+        self.assertEqual([(e['host'], e.get('quickOpen')) for e in r.listing(self.config)], [('spark', True), ('other', None)])
+        r.add_host(self.config, 'spark', 'neu')                                               # anderer Ordner, gleicher Host
+        self.assertEqual(r.hosts(self.config)[1], {'host': 'spark', 'root': '~/neu', 'quickOpen': True})
+        r.set_quick_open(self.config, 'spark', False)
+        r.set_quick_open(self.config, 'spark', False)                                         # nochmal: nichts passiert
+        self.assertEqual(r.hosts(self.config), [{'host': 'other', 'root': '~/b'}, {'host': 'spark', 'root': '~/neu'}])
+        with self.assertRaisesRegex(ValueError, 'nicht eingerichtet'):
+            r.set_quick_open(self.config, 'unbekannt', True)
+        for bad in ('ja', 1, None):
+            (self.config / 'remote-hosts.json').write_text(json.dumps({'version': 1, 'hosts': [{'host': 'spark', 'root': '~', 'quickOpen': bad}]}))
+            with self.assertRaisesRegex(ValueError, 'quickOpen'):
+                r.hosts(self.config)
+
+    def test_command_line_switches_quick_open_without_ssh(self):
+        r.add_host(self.config, 'spark', '~')
+        for mode, expected in (('on', True), ('off', None)):
+            with patch.object(r.sys, 'argv', ['remote-hosts.py', 'quick', str(self.config), 'spark', mode]):
+                r.main()
+            self.assertEqual(r.listing(self.config)[0].get('quickOpen'), expected)
+
     def test_malformed_scan_protocol_never_becomes_a_successful_empty_snapshot(self):
         for result in [subprocess.CompletedProcess([], 0, stdout=b'banner only', stderr=b''),
                        subprocess.CompletedProcess([], 255, stdout=b'', stderr=b'SSH failed')]:

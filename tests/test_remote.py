@@ -727,6 +727,20 @@ class RemoteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.ssh_set([])
 
+    def test_ssh_forget_removes_only_the_saved_target(self):
+        r.write('config.json', {'keep_awake': True})
+        r.ssh_set(['user@remote-mac.local'])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.ssh_forget()
+            r.ssh_forget()                                                                   # nochmal: kein Fehler
+        self.assertIsNone(r.read('ssh.json'))
+        self.assertEqual(r.read('config.json'), {'keep_awake': True})                        # die Wachhalten-Einstellung bleibt
+        self.assertEqual(out.getvalue().count('vergessen'), 2)
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            r.ssh_show()
+        self.assertEqual(json.loads(shown.getvalue()), {'target': None})
+
     def test_ssh_connect_hands_over_to_ssh_when_reachable(self):
         r.ssh_set(['user@remote-mac.local', '2222'])
         with patch.object(r, 'unreachable_reason', return_value=None) as reach, \

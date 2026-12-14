@@ -1245,6 +1245,12 @@ def wake_state():
                      ensure_ascii=False))
 
 
+def ssh_forget():
+    """Forget the saved target (ssh.json). The other Mac, its keys and ~/.ssh stay untouched."""
+    (BASE / SSH_FILE).unlink(missing_ok=True)
+    print('Gespeichertes SSH-Ziel vergessen.')
+
+
 def ssh_show():
     """The saved target as JSON ({"target": null} if none), for the VibeCode window."""
     target = saved_ssh_target() if read(SSH_FILE) is not None else None
@@ -2564,6 +2570,8 @@ def main(args):
             ssh_allow(args[2:])
         elif sub == 'show':
             ssh_show()
+        elif sub == 'forget' and len(args) == 2:
+            ssh_forget()
         elif sub == 'access' and len(args) == 2:
             ssh_access()
         elif sub == 'revoke':
@@ -2575,7 +2583,7 @@ def main(args):
         else:
             raise ValueError('ssh-Befehle: ssh share [--wake] | ssh join benutzer@host [SHA256:…] | '
                              'ssh allow \'<schlüssel>\' | ssh access | ssh revoke --yes SHA256:… | ssh run -- <befehl> | ssh | ssh pair | '
-                             'ssh set benutzer@host [port] | ssh info | ssh tailnet benutzer@gerät | ssh pair [--verify] | ' + INBOX_USAGE.replace('Aufruf: workspace remote ', ''))
+                             'ssh set benutzer@host [port] | ssh forget | ssh info | ssh tailnet benutzer@gerät | ssh pair [--verify] | ' + INBOX_USAGE.replace('Aufruf: workspace remote ', ''))
     elif cmd == 'tailscale':
         tailscale_main(args[1:])
     elif cmd == 'summary':

@@ -108,17 +108,21 @@ Statt jedes Repository einzeln einzutragen, gibst du **Ordner** an, in denen Vib
   4 Ebenen tief und findet Repositories und Git-Worktrees. Versteckte Ordner, `node_modules`, `.venv`, `venv`, `.cache`,
   `Library` und verlinkte Ordner werden übersprungen; in einem gefundenen Repository wird nicht weiter gesucht. Ist ein Ordner
   riesig (Home-Verzeichnis, `/`), bricht die Suche ab und sagt es.
-- **Remote-Ordner hinzufügen…** fragt nach **SSH-Host** (frei tippen: Alias aus `~/.ssh/config` oder `benutzer@host`, oder die Liste öffnen: dort stehen die schon verbundenen Geräte und die Macs, die im Tailnet gerade online sind) und **Ordner auf dem Server**
-  (leer = Home). Auf dem Server wird rekursiv gesucht, wie beim Setup. Die Suche läuft ohne Passwortabfrage; klappt die Anmeldung
+- **Remote-Ordner hinzufügen…** fragt nach **SSH-Host** (frei tippen: Alias aus `~/.ssh/config` oder `benutzer@host`, oder die Liste öffnen: dort stehen die schon verbundenen Geräte und die Macs, die im Tailnet gerade online sind; der Host des verbundenen Macs ist vorausgefüllt) und **Ordner auf dem Server**.
+  Der Ordner darf **relativ zum Home-Verzeichnis** getippt werden: `code/repos` heißt `~/code/repos` (gespeichert und angezeigt wird die
+  lange Form; `~/…` und absolute Pfade gehen weiter, leer = Home). Auf dem Server wird rekursiv gesucht, wie beim Setup. Die Suche läuft ohne Passwortabfrage; klappt die Anmeldung
   noch nicht, bleibt der Host gespeichert, und das Fenster verweist auf **SSH → Neue Verbindung… → Geführte Einrichtung**.
-- **Quick-Öffnen** ist ein Kästchen neben **Entfernen** und gilt pro lokalem Ordner (Standard: aus). Eingeschaltet legt es einen
+- **Quick-Öffnen** ist ein Kästchen neben **Entfernen** und gilt pro Suchordner, lokal und remote (Standard: aus). Eingeschaltet legt es einen
   **Shortcut auf dem Schreibtisch** an, ein Finder-Alias wie bei den Workspaces, benannt nach dem Ordner (z. B. „GitHub öffnen“; die
-  Zeile nennt den Namen). Ein Doppelklick darauf zeigt die Repositories genau dieses Ordners zum Ankreuzen, **Öffnen** startet die
+  Zeile nennt den Namen). Bei einem **Remote-Ordner** heißt er nach dem Host („studio öffnen“, der Hostname ohne Benutzer und Domain)
+  und zeigt die Repositories dieses Hosts plus die dort gerade offenen, freigegebenen Fenster; auch ein neuer Ordner für denselben Host
+  behält den Shortcut. **Entfernen** des Remote-Ordners nimmt ihn mit. Ein Doppelklick darauf zeigt die Repositories genau dieses Ordners zum Ankreuzen, **Öffnen** startet die
   angekreuzten zusammen im Editor, ohne einen Workspace zu speichern. Abbrechen startet nichts. Es gelten die Terminals und
   Browser-Tabs aus den Presets. Ausgeschaltet verschwindet der Shortcut wieder. Liegt auf dem Schreibtisch schon eine fremde Datei
   gleichen Namens, wird sie nie überschrieben: das Fenster nennt den Grund und das Kästchen bleibt aus. **Shortcuts erneuern** legt
-  auch diese Shortcuts neu an, und **Entfernen** des Suchordners nimmt seinen Shortcut mit. Fehlende Ordner und Remote-Ordner haben
-  das Kästchen nicht. Im Terminal: `./VibeCode\ Workspace.command folders quick-open --path=ORDNER --mode=on|off`.
+  auch diese Shortcuts neu an, und **Entfernen** des Suchordners nimmt seinen Shortcut mit. Fehlende lokale Ordner haben
+  das Kästchen nicht. Im Terminal: `./VibeCode\ Workspace.command folders quick-open --path=ORDNER --mode=on|off`, für einen Remote-Ordner
+  `folders quick-open --host=HOST --mode=on|off`.
 - **Entfernen** beendet nur die Suche. Repositories, Platte und Server bleiben unberührt; Workspaces mit Projekten daraus zeigen
   danach ⚠︎.
 
@@ -178,7 +182,11 @@ beim nächsten Start der Projektterminals. Sind alle Projektterminals geschlosse
 
 Der Reiter **Remote** ist nach Richtung geordnet: **Tailscale** (das Netz), **Verbindungen von diesem Mac** (hierhin kommst du) und
 **Zugriff auf diesen Mac** (wer hierhin kommt). Unter *Verbindungen von diesem Mac* öffnest du eine Verbindung zu einem eingerichteten
-Mac oder Server; **Geführte Einrichtung…** richtet einen SSH-Host und seinen Suchordner ein. Unter **Projekte → Remote-Suchordner**
+Mac oder Server; **Geführte Einrichtung…** richtet einen SSH-Host und seinen Suchordner ein. Jedes Gerät steht **einmal** da: ist der
+direkte Mac zugleich ein SSH-Host (gleicher Text, Port 22), zeigt die Zeile beides („Mac · direkter Zugang · Repository-Suche“).
+**Entfernen** (mit Rückfrage) vergisst, was diese Zeile ausmacht: das gespeicherte SSH-Ziel (`workspace remote ssh forget`) und/oder
+den Host samt Repository-Suche und Quick-Öffnen-Shortcut. Auf dem anderen Mac bleibt alles unberührt, auch dessen Schlüssel (die nimmst du
+dort unter **Zugriff auf diesen Mac → Widerrufen…** zurück). Unter **Projekte → Remote-Suchordner**
 siehst du den Pfad und die zuletzt gefundenen Repositories desselben Hosts. Die Übersicht liest den gespeicherten Stand.
 
 Ein **Punkt** steht nur für einen Zustand, der gerade stimmt: grün = läuft/online, grau = aus/offline, orange = braucht dich. Einstellungen

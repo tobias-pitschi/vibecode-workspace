@@ -612,10 +612,10 @@ class CoreTests(unittest.TestCase):
         def replies(entry, args):
             calls.append((entry, args[0]))
             if args[0] == 'list':
-                return {'code': 0, 'out': '[{"host": "spark", "root": "~/p", "repos": 7}]', 'err': ''}
+                return {'code': 0, 'out': json.dumps([{'host': 'spark', 'root': saved_root, 'repos': 7}]), 'err': ''}
             return {'code': 0, 'out': '', 'err': search_error}
 
-        search_error = ''
+        search_error, saved_root = '', '~'
         with self.folder_replies(replies) as call, patch.object(core, 'ssh_state', return_value={'hosts': []}):
             ok = core.folder_action('add-remote', host=' spark ', root='')
         self.assertEqual(ok, {'message': 'Remote-Ordner hinzugefügt: spark:~ (7 Repositories)', 'warning': None})
@@ -623,7 +623,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(call.call_args_list[0].args[1], ['add', str(self.config), 'spark', '~'])     # leer = Home
         self.assertEqual(call.call_args_list[1].args[1], ['discover', str(self.config)])              # nie --interactive
 
-        search_error = 'Remote spark: Permission denied (publickey).\nVerwende 0 zuletzt gefundene Repositories.'
+        search_error, saved_root = 'Remote spark: Permission denied (publickey).\nVerwende 0 zuletzt gefundene Repositories.', '~/p'
         with self.folder_replies(replies), \
              patch.object(core, 'ssh_state', return_value={'hosts': [{'host': 'spark'}]}):
             failed = core.folder_action('add-remote', host='spark', root='~/p')
@@ -637,7 +637,7 @@ class CoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'^Ungültiger SSH-Host'):
                 core.folder_action('add-remote', host='-oProxyCommand=x', root='~')
         self.assertEqual([c.args[1][0] for c in call.call_args_list], ['add'])          # nach dem Fehler keine Suche
-        with self.folder_replies(lambda entry, args: {'code': 0, 'out': '', 'err': ''}) as call:
+        with self.folder_replies(lambda entry, args: {'code': 0, 'out': '[]' if args[0] == 'list' else '', 'err': ''}) as call:
             result = core.folder_action('remove-remote', host='spark')
         self.assertEqual(call.call_args.args[:2], ('hosts', ['remove', str(self.config), 'spark']))
         self.assertIn('Auf dem Server bleibt alles unberührt', result['message'])
@@ -1289,6 +1289,145 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(core.folder_starter_path(gone).exists())
         self.assertTrue(core.folder_starter_path(keep).exists())
         self.assertEqual([e['path'] for e in core.folder_state([])['local']], [str(keep)])
+
+    # --- Quick-Öffnen für einen Remote-Suchordner ---------------------------------------------------
+
+    def search_host(self, host='user@studio.example-tailnet.ts.net', root='code/repos'):
+        """A remote search folder through the real hosts module; only the search over SSH is replaced."""
+        if not (self.tmp / 'home').exists():
+            self.fake_home()
+        real = core.call_module
+
+        def no_ssh(entry, args, timeout=60):
+            return {'code': 0, 'out': '', 'err': ''} if args[0] == 'discover' else real(entry, args, timeout)
+        patcher = patch.object(core, 'call_module', side_effect=no_ssh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        core.folder_action('add-remote', host=host, root=root)
+        return host
+
+    def stored_host(self, host):
+        return next(e for e in core.folder_state(core.ssh_state()['hosts'])['remote'] if e['host'] == host)
+
+    def test_a_remote_folder_can_be_typed_relative_to_home(self):
+        host = 'user@studio.example-tailnet.ts.net'
+        self.fake_home()
+        real = core.call_module
+        with patch.object(core, 'call_module', side_effect=lambda e, a, timeout=60: {'code': 0, 'out': '', 'err': ''} if a[0] == 'discover' else real(e, a, timeout)):
+            result = core.folder_action('add-remote', host=host, root=' code/repos ')
+            self.assertEqual(result['message'], f'Remote-Ordner hinzugefügt: {host}:~/code/repos (0 Repositories)')    # zeigt, was gespeichert ist
+            self.assertEqual(self.stored_host(host)['root'], '~/code/repos')
+            with self.assertRaisesRegex(ValueError, 'relativ zum Home-Verzeichnis'):
+                core.folder_action('add-remote', host=host, root='../etc')
+            self.assertEqual(self.stored_host(host)['root'], '~/code/repos')
+
+    def test_remote_quick_open_creates_an_alias_named_after_the_host_and_off_removes_it(self):
+        host = self.search_host()
+        name = 'studio öffnen'
+        result = core.folder_action('quick-open', host=host, mode='on')
+        self.assertIn(name, result['message'])
+        self.assertIn(f'auf {host}', result['message'])
+        starter = core.remote_starter_path(host)
+        self.assertEqual(self.alias_target(name).resolve(), starter.resolve())
+        self.assertTrue(starter.read_text().rstrip().endswith(f'open-remote {host}'))        # ein Host braucht keine Anführungszeichen
+        self.assertEqual(subprocess.run(['/bin/zsh', '-n', str(starter)]).returncode, 0)
+        state = self.stored_host(host)
+        self.assertEqual((state['quickOpen'], state['shortcut']), (True, name))
+        core.folder_action('quick-open', host=host, mode='on')                              # nochmal: nichts passiert
+        self.assertEqual(self.desktop_names(), [name])
+        core.folder_action('quick-open', host=host, mode='off')
+        self.assertEqual(self.alias_target(name), 'missing')
+        self.assertFalse(starter.exists())
+        self.assertNotIn('quickOpen', self.stored_host(host))
+        self.assertNotIn('shortcut', self.stored_host(host))
+
+    def test_a_foreign_file_or_an_unknown_host_never_turns_remote_quick_open_on(self):
+        host = self.search_host()
+        foreign = self.desktop / 'studio öffnen'
+        foreign.write_text('meine Datei')
+        with self.assertRaisesRegex(ValueError, 'nicht von VibeCode'):
+            core.folder_action('quick-open', host=host, mode='on')
+        self.assertNotIn('quickOpen', self.stored_host(host))                                # zuerst der Shortcut, dann das Kästchen
+        core.folder_action('quick-open', host=host, mode='off')                              # aus ist immer erlaubt
+        with self.assertRaisesRegex(ValueError, 'nicht eingerichtet'):
+            core.folder_action('quick-open', host='unbekannt', mode='on')
+        with self.assertRaisesRegex(ValueError, 'nur „on“ und „off“'):
+            core.folder_action('quick-open', host=host, mode='ja')
+        core.folder_action('remove-remote', host=host)
+        self.assertEqual(foreign.read_text(), 'meine Datei')                                 # nie überschrieben oder gelöscht
+
+    def test_a_new_folder_keeps_remote_quick_open_and_removing_the_host_takes_its_shortcut_off_the_desktop(self):
+        host = self.search_host()
+        core.folder_action('quick-open', host=host, mode='on')
+        core.folder_action('add-remote', host=host, root='anders')
+        state = self.stored_host(host)
+        self.assertEqual((state['root'], state['quickOpen']), ('~/anders', True))
+        self.assertEqual(self.desktop_names(), ['studio öffnen'])                            # der Name hängt am Host, nicht am Ordner
+        core.folder_action('remove-remote', host=host)
+        self.assertEqual(self.desktop_names(), [])
+        self.assertFalse(core.remote_starter_path(host).exists())
+        self.assertEqual(core.ssh_state()['hosts'], [])
+
+    def test_sync_recreates_the_shortcut_of_a_remote_folder(self):
+        host = self.search_host()
+        core.folder_action('quick-open', host=host, mode='on')
+        (self.desktop / 'studio öffnen').unlink()
+        self.assertEqual(core.sync_shortcuts(), 1)
+        self.assertEqual(self.alias_target('studio öffnen').resolve(), core.remote_starter_path(host).resolve())
+
+    def test_command_line_lists_and_switches_remote_quick_open(self):
+        host = self.search_host()
+        self.assertEqual(self.cli('folders', 'list')[1].strip(), f'remote\t{host}:~/code/repos\t0')
+        code, out = self.cli('folders', 'quick-open', f'--host={host}', '--mode=on', '--json')
+        self.assertIn('studio öffnen', json.loads(out)['message'])
+        self.assertEqual(self.cli('folders', 'list')[1].strip(), f'remote\t{host}:~/code/repos\t0\tQuick-Öffnen')
+        self.cli('folders', 'quick-open', f'--host={host}', '--mode=off')
+        self.assertEqual(self.desktop_names(), [])
+
+    def test_the_remote_dialog_offers_only_that_hosts_repositories_and_windows(self):
+        other = 'vscode-remote://ssh-remote+user@other/srv/example-docs'
+        near = 'vscode-remote://ssh-remote+user@studio2/srv/x'                                 # ein Host, dessen Name nur so anfängt
+        known = [('a', '/lokal/a'), ('example-web [SSH: user@studio]', self.STUDIO_WEB),
+                 ('example-api [SSH: user@studio]', self.STUDIO_REPO), ('example-docs [SSH: user@other]', other),
+                 ('x [SSH: user@studio2]', near)]
+        rows = (f'Demo (studio)\texample-api [SSH: user@studio]\t{self.STUDIO_REPO}\n'
+                f'Doku (other)\texample-docs [SSH: user@other]\t{other}\n')
+        refreshed = []
+        with self.host_setup(), self.hosts_module(rows, refreshed=refreshed), patch.object(core, 'list_project_paths', return_value=known), \
+             patch.object(core, 'pick_projects', return_value=['example-api [SSH: user@studio]']) as pick, patch.object(core.os, 'execv') as execv:
+            core.open_remote('user@studio')
+        self.assertEqual(refreshed, [['discover', str(self.config)]])                          # live, vor der Liste
+        self.autostart.assert_any_call(None)
+        pick.assert_called_once_with(['example-api [SSH: user@studio]', 'example-web [SSH: user@studio]'],
+                                     [('Demo (studio)', 'example-api [SSH: user@studio]')])
+        execv.assert_called_once_with(str(core.LAUNCHER), [str(core.LAUNCHER), '--project', 'example-api [SSH: user@studio]'])
+        with self.host_setup(), self.hosts_module(''), patch.object(core, 'list_project_paths', return_value=known[:1]), \
+             patch.object(core, 'pick_projects') as empty:
+            with self.assertRaisesRegex(ValueError, 'keine Repositories'):
+                core.open_remote('user@studio')
+        empty.assert_not_called()
+        with self.host_setup(), self.hosts_module(''), patch.object(core, 'list_project_paths', return_value=known), \
+             patch.object(core, 'pick_projects', return_value=[]), patch.object(core.os, 'execv') as none:
+            self.assertEqual(core.open_remote('user@studio'), [])                                # Abbrechen startet nichts
+        none.assert_not_called()
+
+    def test_command_line_opens_a_remote_folder(self):
+        with patch.object(core, 'open_remote', return_value=[]) as opened:
+            self.cli('open-remote', 'user@studio')
+        opened.assert_called_once_with('user@studio')
+        with self.assertRaisesRegex(ValueError, 'Aufruf: vibecode open-remote'):
+            self.cli('open-remote')
+        self.assertIn('open-remote', core.usage([]))
+
+    def test_the_window_can_make_the_saved_ssh_target_forgotten_through_the_real_module(self):
+        self.fake_home()
+        core.call_module('remote', ['ssh', 'set', 'user@remote-mac.local'])
+        self.assertEqual(json.loads(core.call_module('remote', ['ssh', 'show'])['out'])['target']['host'], 'remote-mac.local')
+        self.assertIn('forget', core.SSH_ACTIONS)
+        done = core.ssh_action('forget')
+        self.assertEqual((done['code'], 'vergessen' in done['out']), (0, True))
+        self.assertEqual(core.call_module('remote', ['ssh', 'show'])['out'], '{"target": null}')
+        self.assertEqual(core.ssh_action('forget')['code'], 0)                                 # nochmal: kein Fehler
 
     def test_quick_open_rejects_unknown_folders_and_bad_modes_without_touching_the_desktop(self):
         folder = self.search_folder()

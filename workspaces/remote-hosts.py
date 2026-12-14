@@ -97,8 +97,10 @@ def project(host, path):
 def location(host, root):
     if not isinstance(host, str) or re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.@-]*', host) is None:
         raise ValueError('Ungültiger SSH-Host. Bitte einen Hostalias oder user@host angeben.')
+    if isinstance(root, str) and root and not root.startswith(('/', '~')):
+        root = '~/' + root                                    # „code/repos“ heißt ~/code/repos: nur den Ordner tippen
     if not valid_path(root, home=True):
-        raise ValueError('Suchordner muss ein absoluter Pfad, ~ oder ~/Unterordner sein.')
+        raise ValueError('Suchordner muss ein Pfad sein: absolut, ~ oder relativ zum Home-Verzeichnis (z. B. code/repos).')
     return host, root.rstrip('/') or '/'
 
 
@@ -115,10 +117,12 @@ def hosts(config):
         if not isinstance(entry, dict):
             raise ValueError('Ungültiger Remote-Host-Eintrag.')
         host, root = location(entry.get('host'), entry.get('root'))
+        if not isinstance(entry.get('quickOpen', False), bool):
+            raise ValueError(f'Ungültiger Remote-Host-Eintrag: quickOpen muss true oder false sein ({host}).')
         if host in seen:
             raise ValueError(f'SSH-Host doppelt konfiguriert: {host}')
         seen.add(host)
-        entries.append({'host': host, 'root': root})
+        entries.append({'host': host, 'root': root, **({'quickOpen': True} if entry.get('quickOpen') else {})})
     return entries
 
 
@@ -153,8 +157,21 @@ def write_json(path, value):
 def add_host(config, host, root):
     host, root = location(host, root)
     entries = hosts(config)
+    old = next((entry for entry in entries if entry['host'] == host), {})        # ein neuer Ordner behält Quick-Öffnen
     entries = [entry for entry in entries if entry['host'] != host]
-    entries.append({'host': host, 'root': root})
+    entries.append({**old, 'host': host, 'root': root})
+    write_json(config / 'remote-hosts.json', {'version': 1, 'hosts': entries})
+
+
+def set_quick_open(config, host, enabled):
+    """Switch the host's Desktop shortcut (quick open) on or off; the flag is only written when on, like the local search folders."""
+    entries = hosts(config)
+    entry = next((entry for entry in entries if entry['host'] == host), None)
+    if entry is None:
+        raise ValueError(f'Dieser SSH-Host ist nicht eingerichtet: {host}')
+    entry.pop('quickOpen', None)
+    if enabled:
+        entry['quickOpen'] = True
     write_json(config / 'remote-hosts.json', {'version': 1, 'hosts': entries})
 
 
@@ -204,7 +221,8 @@ def listing(config):
     for entry in hosts(config):
         known = cache.get(entry['host'], {})
         count = len(known.get('paths', [])) if known.get('root') == entry['root'] else 0
-        result.append({'host': entry['host'], 'root': entry['root'], 'repos': count})
+        result.append({'host': entry['host'], 'root': entry['root'], 'repos': count,
+                       **({'quickOpen': True} if entry.get('quickOpen') else {})})
     return result
 
 
@@ -276,6 +294,10 @@ def main():
     add.add_argument('config', type=Path)
     add.add_argument('host')
     add.add_argument('root', nargs='?', default='~')
+    quick = commands.add_parser('quick')
+    quick.add_argument('config', type=Path)
+    quick.add_argument('host')
+    quick.add_argument('mode', choices=['on', 'off'])
     removed = commands.add_parser('remove')
     removed.add_argument('config', type=Path)
     removed.add_argument('host')
@@ -290,6 +312,8 @@ def main():
     args = parser.parse_args()
     if args.command == 'add':
         add_host(args.config, args.host, args.root)
+    elif args.command == 'quick':
+        set_quick_open(args.config, args.host, args.mode == 'on')
     elif args.command == 'remove':
         remove_host(args.config, args.host)
     elif args.command == 'list':

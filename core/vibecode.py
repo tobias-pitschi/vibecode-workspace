@@ -24,10 +24,10 @@ LAUNCHER = REPO / 'workspaces' / 'VibeCode Workspace.command'
 NAME_MAX = 60
 ENTRY_ID = re.compile(r'[a-z][a-z0-9-]*')
 RESERVED = {'run', 'start', 'list', 'save', 'delete', 'open', 'shortcuts', 'projects',
-            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'agents', 'models', 'combos'}
+            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-remote', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'agents', 'models', 'combos'}
 # Everything the window may trigger over SSH. Fixed on purpose: no arbitrary commands.
 SSH_ACTIONS = ('share', 'share-wake', 'share-recheck', 'join', 'allow-check', 'allow',
-               'tailnet', 'invite', 'inbox', 'accept', 'grant-check', 'grant', 'revoke')
+               'tailnet', 'invite', 'inbox', 'accept', 'grant-check', 'grant', 'revoke', 'forget')
 # Everything the window may do with Tailscale. Fixed on purpose; `setup` only opens a Terminal (VibeCode never runs sudo itself).
 TAILSCALE_ACTIONS = ('up', 'down', 'login', 'logout', 'auto-on', 'auto-off', 'setup')
 
@@ -352,6 +352,30 @@ def remove_folder_shortcut(path):
     remove_quick_shortcut(folder_shortcut_name(path), folder_starter_path(path))
 
 
+def short_host(host):
+    """"studio" for user@studio.example-tailnet.ts.net; an address stays whole."""
+    name = host.rpartition('@')[2]
+    return name if re.fullmatch(r'[0-9.]+', name) else name.split('.')[0]
+
+
+def remote_shortcut_name(host):
+    """Named after the host, not its folder: a new folder for the same host keeps its shortcut."""
+    return quick_shortcut_name(short_host(host))
+
+
+def remote_starter_path(host):
+    return quick_starter_path('host', host, short_host(host))
+
+
+def add_remote_shortcut(host):
+    return install_quick_shortcut(remote_shortcut_name(host), remote_starter_path(host), f'die Repositories auf {host}',
+                                  'open-remote ' + shlex.quote(host))
+
+
+def remove_remote_shortcut(host):
+    remove_quick_shortcut(remote_shortcut_name(host), remote_starter_path(host))
+
+
 def workspace_shortcut_name(name):
     return quick_shortcut_name(name)
 
@@ -480,19 +504,21 @@ def delete_workspace(name):
     write_store(store)
 
 
-def quick_open_folders():
-    """Search folders with quick open switched on (read first, so a broken file stops a sync before it changes anything)."""
-    if 'search-folders' not in {e['id'] for e in module_entries()}:
+def quick_open_entries(entry_id, key):
+    """`key` of the module's search folders / hosts with quick open switched on (read first, so a broken file stops a sync
+    before it changes anything)."""
+    if entry_id not in {e['id'] for e in module_entries()}:
         return []
-    result = call_module('search-folders', ['list', str(config_dir())], timeout=30)
+    result = call_module(entry_id, ['list', str(config_dir())], timeout=30)
     if result['code']:
         raise ValueError(modules_error(result['err'] or result['out']))
-    return [folder['path'] for folder in json.loads(result['out']) if folder.get('quickOpen')]
+    return [entry[key] for entry in json.loads(result['out']) if entry.get('quickOpen')]
 
 
 def sync_shortcuts():
-    """Recreate every Desktop shortcut (workspaces, their quick-open ones and quick-open folders), e.g. after the Desktop was cleaned up."""
-    folders = quick_open_folders()
+    """Recreate every Desktop shortcut (workspaces, their quick-open ones and quick-open folders and hosts), e.g. after the Desktop was cleaned up."""
+    folders = quick_open_entries('search-folders', 'path')
+    remotes = quick_open_entries('hosts', 'host')
     count = 0
     for ws in read_store()['workspaces']:
         if ws['shortcut']:
@@ -503,6 +529,9 @@ def sync_shortcuts():
             count += 1
     for folder in folders:
         add_folder_shortcut(folder)
+        count += 1
+    for host in remotes:
+        add_remote_shortcut(host)
         count += 1
     return count
 
@@ -808,9 +837,10 @@ def shared_windows(paths):
     return [(row[0], by_uri[row[2]]) for row in rows if len(row) == 3 and row[2] in by_uri]
 
 
-def open_folder(path):
-    """Quick open, the Desktop shortcut of a search folder: ask which of its repositories to open, then start the
-    launcher for exactly those (like a workspace shortcut: this process becomes the launcher). Cancel starts nothing.
+def open_projects(select, empty):
+    """Ask which projects to open, then start the launcher for exactly those (like a workspace shortcut: this process becomes
+    the launcher). Cancel starts nothing. `select(paths, windows)` gives the (names, windows) to offer; `empty` is the error
+    when there is nothing to offer.
 
     With SSH hosts set up, the dialog also offers the windows another of your Macs has open right now (asked live, just before)."""
     refresh_home()
@@ -818,16 +848,31 @@ def open_folder(path):
     if remote:
         refresh_hosts()
     paths = list_project_paths()
-    names = projects_in(path, paths)
-    windows = shared_windows(paths) if remote else []
+    names, windows = select(paths, shared_windows(paths) if remote else [])
     if not names and not windows:
-        raise ValueError(f'Der Launcher kennt in {path} keine Repositories. Prüfe die Repository-Suche in der VibeCode-App.')
+        raise ValueError(empty)
     chosen = pick_projects(names, windows) if windows else pick_projects(names)
     if not chosen:
         return []
     argv = launcher_argv({'projects': chosen})
     tailscale_autostart(chosen)
     os.execv(argv[0], argv)
+
+
+def open_folder(path):
+    """Quick open, the Desktop shortcut of a search folder: the repositories of that folder (and the open windows) to tick."""
+    return open_projects(lambda paths, windows: (projects_in(path, paths), windows),
+                  f'Der Launcher kennt in {path} keine Repositories. Prüfe die Repository-Suche in der VibeCode-App.')
+
+
+def open_remote(host):
+    """Quick open of a remote search folder: the repositories found on that host, and only its open windows."""
+    prefix = f'vscode-remote://ssh-remote+{host}/'
+
+    def select(paths, windows):
+        names = sorted((name for name, path in paths if path.startswith(prefix)), key=str.casefold)
+        return names, [row for row in windows if row[1] in names]
+    return open_projects(select, f'Der Launcher kennt auf {host} keine Repositories. Prüfe den Remote-Ordner in der VibeCode-App.')
 
 
 # --- Module ---------------------------------------------------------------------------
@@ -1055,10 +1100,16 @@ def projects_in(folder, known):
 def folder_state(hosts):
     """Search folders for the window: local ones with a fresh repository count, remote ones from the host list.
 
-    A local folder with quick open switched on also carries `shortcut`, the name of its Desktop shortcut."""
+    A folder or host with quick open switched on also carries `shortcut`, the name of its Desktop shortcut."""
     present = {e['id'] for e in module_entries()}
     info = {'local': [], 'remote': [dict(host) for host in hosts],
             'canAddLocal': 'search-folders' in present, 'canAddRemote': 'hosts' in present, 'errors': []}
+    for entry in info['remote']:
+        if entry.get('quickOpen'):
+            try:
+                entry['shortcut'] = desktop_name(remote_shortcut_name(entry['host']))
+            except ValueError:
+                entry['shortcut'] = None
     if 'search-folders' in present:
         try:
             result = call_module('search-folders', ['list', str(config_dir())], timeout=30)
@@ -1088,6 +1139,10 @@ def folder_action(action, path=None, host=None, root=None, mode=None):
         listing = json.loads(checked('search-folders', ['list', config], 30)['out'])
         return next((entry for entry in listing if os.path.realpath(entry['path']) == os.path.realpath(value)), None)
 
+    def remote_folder(value):
+        """The host's entry from the module, or None."""
+        return next((entry for entry in json.loads(checked('hosts', ['list', config], 30)['out']) if entry['host'] == value), None)
+
     def checked(entry_id, args, timeout=60):
         result = call_module(entry_id, args, timeout=timeout)
         if result['code']:
@@ -1114,22 +1169,30 @@ def folder_action(action, path=None, host=None, root=None, mode=None):
     if action == 'quick-open':
         if mode not in ('on', 'off'):
             raise ValueError('Quick-Öffnen kennt nur „on“ und „off“.')
-        known = local_folder(path)
-        if known is None:
-            raise ValueError(f'Dieser Ordner ist kein Suchordner: {path}')
+        if host:                                                   # ein Remote-Suchordner, sonst ein lokaler
+            known, module, key = remote_folder(host), 'hosts', host
+            if known is None:
+                raise ValueError(f'Dieser SSH-Host ist nicht eingerichtet: {host}')
+            name_of, add, remove, what = remote_shortcut_name, add_remote_shortcut, remove_remote_shortcut, f'auf {host}'
+        else:
+            known = local_folder(path)
+            if known is None:
+                raise ValueError(f'Dieser Ordner ist kein Suchordner: {path}')
+            module, key = 'search-folders', known['path']
+            name_of, add, remove, what = folder_shortcut_name, add_folder_shortcut, remove_folder_shortcut, f'von {key}'
         if mode == 'off':
-            remove_folder_shortcut(known['path'])
-            checked('search-folders', ['quick', config, known['path'], 'off'], 30)
-            return {'message': f'Quick-Öffnen aus: der Shortcut „{desktop_name(folder_shortcut_name(known["path"]))}“ ist vom Schreibtisch entfernt.',
+            remove(key)
+            checked(module, ['quick', config, key, 'off'], 30)
+            return {'message': f'Quick-Öffnen aus: der Shortcut „{desktop_name(name_of(key))}“ ist vom Schreibtisch entfernt.',
                     'warning': None}
         # Zuerst der Shortcut: scheitert er (z. B. ein fremdes Objekt gleichen Namens), bleibt das Kästchen aus.
-        name = add_folder_shortcut(known['path'])
+        name = add(key)
         try:
-            checked('search-folders', ['quick', config, known['path'], 'on'], 30)
+            checked(module, ['quick', config, key, 'on'], 30)
         except ValueError:
-            remove_folder_shortcut(known['path'])
+            remove(key)
             raise
-        return {'message': f'Quick-Öffnen an: „{name}“ liegt auf dem Schreibtisch und öffnet die Repositories von {known["path"]}.',
+        return {'message': f'Quick-Öffnen an: „{name}“ liegt auf dem Schreibtisch und öffnet die Repositories {what}.',
                 'warning': None}
     if action == 'add-remote':
         host, root = (host or '').strip(), (root or '').strip() or '~'
@@ -1142,14 +1205,16 @@ def folder_action(action, path=None, host=None, root=None, mode=None):
             warning = modules_error(search['err'] or search['out'])
         elif f'Remote {host}: ' in search['err']:
             warning = search['err'].split(f'Remote {host}: ', 1)[1].splitlines()[0]
-        count = next((entry['repos'] for entry in json.loads(checked('hosts', ['list', config])['out'])
-                      if entry['host'] == host), 0)
+        saved = remote_folder(host) or {'root': root, 'repos': 0}              # der Ordner, wie er gespeichert ist (relativ → ~/…)
         verb = 'geändert' if known else 'hinzugefügt'
-        message = f'Remote-Ordner {verb}: {host}:{root} ({plural(count)})'
+        message = f'Remote-Ordner {verb}: {host}:{saved["root"]} ({plural(saved["repos"])})'
         if warning:
             message += '. Gespeichert, aber die Suche ist fehlgeschlagen'
         return {'message': message, 'warning': warning}
     if action == 'remove-remote':
+        known = remote_folder(host or '')
+        if known and known.get('quickOpen'):
+            remove_remote_shortcut(host)                           # sonst bliebe ein toter Shortcut auf dem Schreibtisch
         checked('hosts', ['remove', config, host or ''])
         return {'message': f'Remote-Ordner entfernt: {host}. Auf dem Server bleibt alles unberührt.', 'warning': None}
     raise ValueError(f'Unbekannte Aktion „{action}“.')
@@ -1299,6 +1364,8 @@ def ssh_action(action, line=''):
         args = ['ssh', 'invite'] + tokens
     elif action == 'inbox':
         args = ['ssh', 'inbox']
+    elif action == 'forget':
+        args = ['ssh', 'forget']
     elif action in ('accept', 'grant-check', 'grant'):
         # Einladung annehmen / Antwort prüfen / Schlüssel eintragen: genau der 32-stellige Code, sonst nichts.
         tokens = line_tokens(line, action)
@@ -1407,6 +1474,7 @@ def usage(entries):
              '  vibecode tailscale up|down|login|logout|auto-on|auto-off|setup   Tailscale steuern (Fenster: Bereich Remote)',
              '  vibecode projects             Projekte, die der Launcher kennt',
              '  vibecode open-folder ORDNER   Repositories dieses Ordners zum Ankreuzen zeigen und öffnen (Schreibtisch-Shortcut)',
+             '  vibecode open-remote HOST     Repositories dieses SSH-Hosts zum Ankreuzen zeigen und öffnen (Schreibtisch-Shortcut)',
              '  vibecode open-workspace NAME  Projekte dieses Workspaces zum Ankreuzen zeigen und öffnen (Quick-Shortcut)',
              '  vibecode workspace-quick --name N on|off   Quick-Öffnen-Shortcut eines Workspaces',
              '  vibecode workspace-share --name N on|off   Workspace beim Öffnen für deine anderen Macs freigeben',
@@ -1486,6 +1554,11 @@ def main(argv):
             raise ValueError('Aufruf: vibecode open-folder ORDNER')
         open_folder(rest[0])
         return 0
+    if command == 'open-remote':
+        if len(rest) != 1:
+            raise ValueError('Aufruf: vibecode open-remote HOST')
+        open_remote(rest[0])
+        return 0
     if command == 'folders':
         parser = argparse.ArgumentParser(prog='vibecode folders', add_help=False)
         parser.add_argument('action', choices=['list', 'add', 'remove', 'add-remote', 'remove-remote', 'quick-open'])
@@ -1500,11 +1573,12 @@ def main(argv):
                 print(f'lokal\t{entry["path"]}\t{entry["repos"] if entry["exists"] else "Ordner fehlt"}'
                       + ('\tQuick-Öffnen' if entry.get('quickOpen') else ''))
             for entry in info['remote']:
-                print(f'remote\t{entry["host"]}:{entry["root"]}\t{entry["repos"]}')
+                print(f'remote\t{entry["host"]}:{entry["root"]}\t{entry["repos"]}'
+                      + ('\tQuick-Öffnen' if entry.get('quickOpen') else ''))
             return 0
         words = options.positional
         result = folder_action(options.action, path=options.path or (words[0] if words else None),
-                               host=options.host or (words[0] if words else None),
+                               host=options.host or (words[0] if words and options.action in ('add-remote', 'remove-remote') else None),
                                root=options.root or (words[1] if len(words) > 1 else None),
                                mode=options.mode or (words[1] if options.action == 'quick-open' and len(words) > 1 else None))
         if options.json:

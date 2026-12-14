@@ -209,14 +209,16 @@ function presetLoop(ui, backend, state, repo) {
     }
 }
 
+// Ein Gerät, eine Zeile: der direkte Mac (gespeichertes SSH-Ziel) und ein SSH-Host mit demselben Text sind dasselbe Gerät. `forget`
+// sagt, was „Entfernen“ vergisst: den Host (Repository-Suche) und/oder das gespeicherte Ziel.
 function sshItems(ssh) {
-    const items = ssh.hosts.map((host) => ({
-        kind: "host", name: host.host, title: host.host,
-        detail: "SSH-Host",
-    }));
-    if (ssh.mac) {
-        const who = ssh.mac.user ? `${ssh.mac.user}@${ssh.mac.host}` : ssh.mac.host;
-        items.push({ kind: "mac", name: ssh.mac.host, title: who, detail: "Mac · direkter Zugang" });
+    const who = ssh.mac && (ssh.mac.user ? `${ssh.mac.user}@${ssh.mac.host}` : ssh.mac.host);
+    const sameAsMac = (host) => Boolean(ssh.mac) && (ssh.mac.port || 22) === 22 && host.toLowerCase() === who.toLowerCase();
+    const items = ssh.hosts.map((host) => sameAsMac(host.host)
+        ? { item: { kind: "mac", name: ssh.mac.host, title: who, detail: "Mac · direkter Zugang · Repository-Suche" }, forget: { host: host.host, mac: true } }
+        : { item: { kind: "host", name: host.host, title: host.host, detail: "SSH-Host" }, forget: { host: host.host } });
+    if (ssh.mac && !ssh.hosts.some((host) => sameAsMac(host.host))) {
+        items.push({ item: { kind: "mac", name: ssh.mac.host, title: who, detail: "Mac · direkter Zugang" }, forget: { mac: true } });
     }
     return items;
 }
@@ -460,6 +462,15 @@ function perform(ui, backend, state, choice) {
     case "connect":
         backend.sshOpen(choice.item.kind, choice.item.name);
         return true;
+    case "removeConnection": {
+        if (!ui.confirmRemoveConnection(choice.label, Boolean(choice.host), choice.mac)) return false;
+        if (choice.host) backend.folder("remove-remote", { host: choice.host });          // zuerst die Suche: der Fehler dort lässt das Ziel stehen
+        if (choice.mac) {
+            const result = backend.ssh("forget");
+            if (result.code !== 0) ui.error(result.err || result.out);
+        }
+        return false;
+    }
     case "addFolder": {
         const chosen = ui.pickFolders();
         if (!chosen || !chosen.length) return false;
@@ -488,8 +499,8 @@ function perform(ui, backend, state, choice) {
             : ""));
         return false;
     }
-    case "quickOpen":
-        backend.folder("quick-open", { path: choice.path, mode: choice.enabled ? "on" : "off" });
+    case "quickOpen":     // ein lokaler Suchordner (path) oder ein Remote-Suchordner (host)
+        backend.folder("quick-open", Object.assign(choice.host ? { host: choice.host } : { path: choice.path }, { mode: choice.enabled ? "on" : "off" }));
         return false;
     case "quickWorkspace":
         backend.quickWorkspace(choice.name, choice.enabled);
@@ -944,13 +955,17 @@ function projectRows(state) {
     if (folders && (folders.canAddRemote || folders.remote.length)) {
         rows.push({ type: "section", text: "Remote-Suchordner" });
         if (!folders.remote.length) rows.push({ type: "note", text: "Noch kein Suchordner auf einem SSH-Host eingerichtet." });
-        folders.remote.forEach((folder) => rows.push({
-            type: "item", title: `${folder.host}:${folder.root}`, middle: true,
-            detail: folder.repos ? `${repositories(folder.repos)} (zuletzt gefunden)` : "⚠︎ noch keine Repositories gefunden",
-            level: folder.repos ? "ok" : "warn",
-            buttons: [{ label: "Entfernen", action: { action: "removeFolder", kind: "remote", host: folder.host,
-                label: `${folder.host}:${folder.root}` } }],
-        }));
+        folders.remote.forEach((folder) => {
+            let detail = folder.repos ? `${repositories(folder.repos)} (zuletzt gefunden)` : "⚠︎ noch keine Repositories gefunden";
+            if (folder.quickOpen && folder.shortcut) detail += ` · Schreibtisch: „${folder.shortcut}“`;
+            rows.push({
+                type: "item", title: `${folder.host}:${folder.root}`, middle: true, detail, level: folder.repos ? "ok" : "warn",
+                buttons: [{ label: "Quick-Öffnen", checkbox: true, checked: Boolean(folder.quickOpen),
+                    action: { action: "quickOpen", host: folder.host, enabled: !folder.quickOpen } },
+                { label: "Entfernen", action: { action: "removeFolder", kind: "remote", host: folder.host,
+                    label: `${folder.host}:${folder.root}` } }],
+            });
+        });
         if (folders.canAddRemote) {
             rows.push({ type: "footer", buttons: [{ label: "Remote-Ordner hinzufügen…", action: { action: "addRemoteFolder" } }] });
         }
@@ -1015,15 +1030,16 @@ function tailnetDevice(tailscale, host) {
 // Punkt = Zustand jetzt: grün online, grau offline (beides aus dem Tailnet), keiner, wenn das Ziel nicht im Tailnet steht.
 // Wer erreichbar ist, steht oben; sonst bleibt die Reihenfolge, in der die Ziele eingerichtet wurden.
 function targetRows(ssh, tailscale) {
-    const entries = sshItems(ssh).map((item, index) => {
+    const entries = sshItems(ssh).map(({ item, forget }, index) => {
         const device = tailnetDevice(tailscale, item.name);
-        return { item, index, device, rank: device ? (device.online ? 0 : 2) : 1 };
+        return { item, forget, index, device, rank: device ? (device.online ? 0 : 2) : 1 };
     });
     entries.sort((a, b) => a.rank - b.rank || a.index - b.index);
-    return entries.map(({ item, device }) => ({
+    return entries.map(({ item, forget, device }) => ({
         type: "item", title: item.title, level: device ? (device.online ? "ok" : "off") : "none",
         detail: [item.detail, device ? `${device.online ? "online" : "offline"} im Tailnet` : ""].filter(Boolean).join(" · "),
-        buttons: [{ label: "Verbinden", primary: true, action: { action: "connect", item } }],
+        buttons: [{ label: "Verbinden", primary: true, action: { action: "connect", item } },
+            { label: "Entfernen", action: { action: "removeConnection", label: item.title, host: forget.host, mac: Boolean(forget.mac) } }],
     }));
 }
 
@@ -1408,7 +1424,7 @@ function buildRemoteFolder(note, draft, known) {
     host.completes = true;                                  // beim Tippen ergänzt die Liste
     host.stringValue = $(draft.host);
     view.addSubview(host);
-    view.addSubview(label("Ordner auf dem Server (leer = Home-Verzeichnis)", $.NSMakeRect(0, 44, WIDTH, 18), true));
+    view.addSubview(label("Ordner ab Home, z. B. code/repos (leer = Home)", $.NSMakeRect(0, 44, WIDTH, 18), true));
     const root = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 14, WIDTH, 24));
     root.stringValue = $(draft.root);
     view.addSubview(root);
@@ -1966,6 +1982,16 @@ function nativeUi(app) {
                 if (name) return name;
                 note = "Bitte einen Modellnamen eingeben, zum Beispiel qwen2.5-coder:7b.";
             }
+        },
+        confirmRemoveConnection(label, host, mac) {
+            const alert = $.NSAlert.alloc.init;
+            alert.messageText = $(`Verbindung „${label}“ entfernen?`);
+            alert.informativeText = $([mac ? "Das gespeicherte SSH-Ziel dieses Macs wird vergessen." : "",
+                host ? "Die Repository-Suche auf diesem Host endet; gefundene Repositories und ein Quick-Öffnen-Shortcut verschwinden." : "",
+                "Auf dem anderen Mac bleibt alles unberührt. Neu einrichten geht über „Neue Verbindung…“."].filter(Boolean).join("\n\n"));
+            alert.addButtonWithTitle($("Entfernen"));
+            alert.addButtonWithTitle($("Abbrechen"));
+            return isButton(present(alert, null), $.NSAlertFirstButtonReturn);
         },
         confirmRemoveFolder(label) {
             const alert = $.NSAlert.alloc.init;

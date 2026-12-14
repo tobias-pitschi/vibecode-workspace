@@ -20,7 +20,8 @@ W="$(git rev-parse --show-toplevel)/workspaces/workspace"   # do not assume `wor
 
 The user can do all of this without an agent in the app window (Bereich **Remote** → *Diesen Mac freigeben…* /
 *Neue Verbindung…*). Same commands underneath, so what follows applies to both. For a window-less check,
-`ssh show` prints the saved target as JSON and `ssh allow --check '<key>'` prints name, fingerprint and whether the key
+`ssh forget` deletes only the saved target (`ssh.json`; the other Mac, its keys and `~/.ssh` stay), which is what the window's Remote tab "Entfernen" calls
+(it is in `SSH_ACTIONS`, so the window may call it). `ssh show` prints the saved target as JSON and `ssh allow --check '<key>'` prints name, fingerprint and whether the key
 is already authorized, without writing anything.
 
 ## Role A — this Mac grants access ("gib Zugriff frei")

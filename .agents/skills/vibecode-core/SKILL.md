@@ -126,11 +126,28 @@ open-folder PATH`. The shared `STARTER` template takes a `{command}`. The folder
 the file is never rewritten; `local-folders.py quick CONFIG PATH on|off`; `add`/`remove` go through `entries()`/`write_entries()` so
 they keep other folders' flags). **Shortcut first, store second**: if the alias fails (foreign file) the flag stays off; if the store step
 fails the new shortcut is taken back. Removing a search folder removes its shortcut first, and `sync_shortcuts()` recreates
-workspace and folder shortcuts (it reads the folder list before changing anything, so a corrupt `search-folders.json` stops it early).
+workspace, folder and host shortcuts (it reads both lists before changing anything, so a corrupt `search-folders.json` or `remote-hosts.json`
+stops it early; `quick_open_entries(module, key)`).
 `open_folder()` finds the folder's launcher projects (`projects_in`: real-path prefix, never remote), shows the launcher's own
 `project-selection.js` dialog through `pick_projects()` (nothing preselected; the single hook tests replace) and then `execv`s the
 launcher with `--project`, like a workspace shortcut; no workspace is saved. APFS lists `ö` decomposed, so tests compare names NFC.
 The window row carries `shortcut` (the name) and shows it in the detail; it never opens a dialog itself.
+
+**Quick open of a remote search folder (a host).** Same checkbox, same mechanics, one code path: `folder_action('quick-open', host=H, …)` picks
+`remote_shortcut_name` / `add_remote_shortcut` / `remove_remote_shortcut` and the `hosts` module instead of the local ones (the CLI needs
+`--host=H`, never a positional word: a positional is the path). The alias is named after the **host** (`short_host`: `studio` for
+`user@studio.example-tailnet.ts.net`), not its folder, and the starter is keyed by the host: `add-remote` replaces a host's folder, so a
+folder-based name would leave a dead alias behind when the folder changes. Store: `"quickOpen": true` on the host's entry in
+`remote-hosts.json` (only written when on, non-bool raises, `add_host` keeps it, `remote-hosts.py quick CONFIG HOST on|off`).
+`remove-remote` removes the shortcut first. `open_remote(host)` and `open_folder(path)` share `open_projects(select, empty)` (live host
+refresh, `pick_projects`, `execv`); the remote one offers the launcher projects whose URI starts with `vscode-remote://ssh-remote+HOST/` (the
+trailing slash keeps `studio2` out of `studio`) and only that host's open windows. `add-remote` accepts a folder relative to home
+(`location()` in `remote-hosts.py` prefixes `~/`; `..`, `.` and `~other` stay invalid) and the message shows the saved form.
+
+**Remote tab rows.** `sshItems()` gives one row per device: a host entry whose text equals the saved target (`user@host`, port 22) is the same
+device and shows once (kind `mac`, detail "Mac · direkter Zugang · Repository-Suche"). The **Entfernen** button's action (`removeConnection`)
+carries what to forget (`host`, `mac`), never inside the `connect` item (tests compare that payload exactly). Order: the host's search first
+(`remove-remote`; its failure leaves the target), then `_ssh forget` (`workspace remote ssh forget`: deletes only `ssh.json`).
 
 **Quick open for workspaces** is a *second* alias `<workspace> öffnen` next to the normal direct one, same helpers
 (`install_quick_shortcut` / `remove_quick_shortcut`, `quick_shortcut_name`, `quick_starter_path`), starter command `open-workspace NAME`
