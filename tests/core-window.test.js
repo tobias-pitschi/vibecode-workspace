@@ -132,6 +132,7 @@ const backend = {
         return script.localOptions || { available: false, options: [], error: null };
     },
     quickWorkspace: (name, enabled) => { calls.push(['quickWorkspace', name, enabled]); if (script.quickWorkspaceError) throw new Error(script.quickWorkspaceError); },
+    shareWorkspace: (name, enabled) => { calls.push(['shareWorkspace', name, enabled]); if (script.shareWorkspaceError) throw new Error(script.shareWorkspaceError); },
     start: (name) => { calls.push(['start', name]); if (script.startError) throw new Error(script.startError); },
     open: (id) => { calls.push(['open', id]); if (script.openError) throw new Error(script.openError); },
     syncShortcuts: () => { calls.push(['sync']); return '2 Shortcuts erneuert.'; },
@@ -1516,10 +1517,11 @@ test('Übersicht: vier Reiter mit den passenden Aktionen in jedem Bereich', () =
     assert.equal(items[0].detail, 'Schreibtisch ✓ · A, B');
     assert.equal(items[1].detail, 'kein Shortcut · ⚠︎ nicht gefunden: weg · A, weg');
     assert.deepEqual(items.map((row) => row.level), ['ok', 'warn']);
-    assert.deepEqual(items[0].buttons.map((b) => b.label), ['Quick-Öffnen', 'Starten', 'Bearbeiten…']);
+    assert.deepEqual(items[0].buttons.map((b) => b.label), ['Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…']);
     assert.deepEqual(items[0].buttons[0].action, { action: 'quickWorkspace', name: 'Demo', enabled: true });
-    assert.deepEqual(items[0].buttons[1].action, { action: 'start', name: 'Demo' });
-    assert.equal(items[0].buttons[1].primary, true);
+    assert.deepEqual(items[0].buttons[1].action, { action: 'shareWorkspace', name: 'Demo', enabled: true });
+    assert.deepEqual(items[0].buttons[2].action, { action: 'start', name: 'Demo' });
+    assert.equal(items[0].buttons[2].primary, true);
     assert.deepEqual(workspaceRows[workspaceFooter].buttons.map((b) => b.label),
         ['Workspace anlegen…', 'Einmaliger Workspace…', 'Shortcuts erneuern']);
     const sshMac = pages[2].rows.find((row) => row.title === REMOTE_MAC.title);
@@ -1561,8 +1563,8 @@ test('Übersicht: echte Knöpfe lösen beim Klick genau die Aktion ihrer Zeile a
         built.window.delegate.windowWillClose(null);  // rotes Schließen-Kästchen
         return JSON.stringify({ titles: built.buttons.map((b) => b.title), clicked, escape,
             title: ObjC.unwrap(built.window.title), afterClose: dashboardAction });`));
-    assert.deepEqual(out.titles, ['Quick-Öffnen', 'Starten', 'Bearbeiten…', 'Quick-Öffnen', 'Starten', 'Bearbeiten…', 'Workspace anlegen…',
-        'Einmaliger Workspace…', 'Shortcuts erneuern', 'Einschalten', 'Einschalten', 'Apps wählen…', 'Verbinden', 'Verbinden',
+    assert.deepEqual(out.titles, ['Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…', 'Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…',
+        'Workspace anlegen…', 'Einmaliger Workspace…', 'Shortcuts erneuern', 'Alle Workspaces', 'Einschalten', 'Einschalten', 'Apps wählen…', 'Verbinden', 'Verbinden',
         'Neue Verbindung…', 'Geführte Einrichtung…', 'Diesen Mac freigeben…', 'Einstellen…', 'Öffnen', 'Schließen']);
     for (const click of out.clicked) assert.deepEqual(click.action, click.expected, click.title);
     assert.deepEqual(out.clicked[out.clicked.length - 1].action, { action: 'close' });
@@ -2169,6 +2171,93 @@ function run() {
 }`));
     assert.deepEqual(out, ["'/usr/bin/python3' '/c/vibecode.py' 'workspace-quick' '--name=-x it'\\''s' 'on'",
         "'/usr/bin/python3' '/c/vibecode.py' 'workspace-quick' '--name=Demo' 'off'"]);
+});
+
+// ------------------------------------------------------------------ Freigabe für andere Macs
+
+const SHARE_WS = (extra = {}) => Object.assign(ssh(), {
+    workspaces: [{ name: 'Demo', projects: ['A', 'B'], shortcut: false, shared: false, missing: [] },
+        { name: 'Solo', projects: ['B'], shortcut: false, shared: true, missing: [] }] }, extra);
+
+test('Übersicht: Freigeben ist ein Kästchen pro Workspace, zeigt „Freigegeben ✓“ und gibt es nur mit dem Remote-Modul', () => {
+    const rows = (state) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(${JSON.stringify(state)}));`));
+    const item = (state, title) => rows(state).find((row) => row.type === 'item' && row.title === title);
+    const demo = item(SHARE_WS(), 'Demo'), solo = item(SHARE_WS(), 'Solo');
+    assert.deepEqual(demo.buttons.map((b) => [b.label, Boolean(b.checkbox), b.checked]),
+        [['Quick-Öffnen', true, false], ['Freigeben', true, false], ['Starten', false, undefined], ['Bearbeiten…', false, undefined]]);
+    assert.deepEqual(demo.buttons[1].action, { action: 'shareWorkspace', name: 'Demo', enabled: true });
+    assert.deepEqual(solo.buttons[1].action, { action: 'shareWorkspace', name: 'Solo', enabled: false });      // an: anklicken schaltet aus
+    assert.equal(demo.detail, 'kein Shortcut · A, B');
+    assert.equal(solo.detail, 'kein Shortcut · Freigegeben ✓ · B');
+    // Ohne Remote-Modul gibt es kein Kontrollterminal, das meldet: weder Kästchen noch Zeile noch „Freigegeben ✓“.
+    const without = SHARE_WS({ ssh: Object.assign({}, SSH, { share: false }) });
+    assert.deepEqual(item(without, 'Solo').buttons.map((b) => b.label), ['Quick-Öffnen', 'Starten', 'Bearbeiten…']);
+    assert.ok(!item(without, 'Solo').detail.includes('Freigegeben'));
+    assert.ok(!rows(without).some((row) => row.title === 'Für andere Macs freigeben'));
+});
+
+test('Übersicht: „Alle Workspaces“ ist ein globaler Schalter und nimmt die einzelnen Kästchen weg', () => {
+    const rows = (state) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(${JSON.stringify(state)}));`));
+    const global = (state) => rows(state).find((row) => row.title === 'Für andere Macs freigeben');
+    assert.deepEqual(global(SHARE_WS()).buttons.map((b) => [b.label, b.checked, b.action]),
+        [['Alle Workspaces', false, { action: 'setting', name: 'share-all', enabled: true }]]);
+    const all = SHARE_WS({ shareAll: true });
+    assert.deepEqual(global(all).buttons.map((b) => [b.checked, b.action]), [[true, { action: 'setting', name: 'share-all', enabled: false }]]);
+    for (const title of ['Demo', 'Solo']) {
+        const row = rows(all).find((r) => r.type === 'item' && r.title === title);
+        assert.deepEqual(row.buttons.map((b) => b.label), ['Quick-Öffnen', 'Starten', 'Bearbeiten…']);
+        assert.match(row.detail, /Freigegeben ✓/);                                // auch ohne eigenes Häkchen: es gilt für alle
+    }
+    // Die Zeile steht hinter den Workspace-Knöpfen, nicht zwischen den Workspaces.
+    const order = rows(SHARE_WS()).map((row) => row.type === 'footer' ? 'footer' : row.title);
+    assert.ok(order.indexOf('footer') < order.indexOf('Für andere Macs freigeben'));
+});
+
+test('Übersicht: das Freigeben-Kästchen ist ein echter Schalter und löst seine Aktion aus', () => {
+    const out = JSON.parse(widgets(`
+        const box = buildDashboard(dashboardModel(${JSON.stringify(SHARE_WS())})).buttons.find((b) => b.action.action === 'shareWorkspace');
+        const before = Number(box.view.state);
+        dashboardAction = null;
+        box.view.performClick(null);
+        return JSON.stringify({ before, after: Number(box.view.state), action: dashboardAction, expected: box.action,
+            on: Number($.NSControlStateValueOn), off: Number($.NSControlStateValueOff) });`));
+    assert.deepEqual([out.before, out.after], [out.off, out.on]);
+    assert.deepEqual(out.action, out.expected);
+});
+
+test('Freigeben: das Kästchen schaltet pro Workspace, „Alle Workspaces“ geht über die Einstellungen, das Fenster bleibt offen', () => {
+    const calls = flowRun({
+        state: SHARE_WS(),
+        dashboard: [{ action: 'shareWorkspace', name: 'Demo', enabled: true }, { action: 'setting', name: 'share-all', enabled: true }, back],
+    });
+    assert.deepEqual(calls.filter((c) => ['shareWorkspace', 'setting'].includes(c[0])),
+        [['shareWorkspace', 'Demo', true], ['setting', 'share-all', true]]);
+    assert.equal(calls.filter((c) => c[0] === 'dashboard').length, 3);
+});
+
+test('Freigeben: ein Fehler des Kerns erscheint im Fenster, das offen bleibt', () => {
+    const calls = flowRun({
+        state: SHARE_WS(), dashboard: [{ action: 'shareWorkspace', name: 'Demo', enabled: true }, back],
+        shareWorkspaceError: 'execution error: VibeCode: Den Workspace „Demo“ gibt es nicht. (1)',
+    });
+    assert.match(calls.find((c) => c[0] === 'error')[1], /^Den Workspace „Demo“ gibt es nicht/);
+    assert.equal(calls.filter((c) => c[0] === 'dashboard').length, 2);
+});
+
+test('Freigabe-Aufruf: Name als eigenes Argument, auch mit führendem Minus und Apostroph', () => {
+    const out = JSON.parse(jxa(`${library}
+const seen = [];
+const app = { doShellScript: (command) => { seen.push(command); return 'ok'; } };
+function run() {
+    const backend = makeBackend(app, '/usr/bin/python3', '/c/vibecode.py');
+    backend.shareWorkspace("-x it's", true);
+    backend.shareWorkspace('Demo', false);
+    backend.setting('share-all', true);
+    return JSON.stringify(seen);
+}`));
+    assert.deepEqual(out, ["'/usr/bin/python3' '/c/vibecode.py' 'workspace-share' '--name=-x it'\\''s' 'on'",
+        "'/usr/bin/python3' '/c/vibecode.py' 'workspace-share' '--name=Demo' 'off'",
+        "'/usr/bin/python3' '/c/vibecode.py' 'settings' 'share-all' 'on'"]);
 });
 
 // ------------------------------------------------------------------ Local Dev im Workspace-Dialog

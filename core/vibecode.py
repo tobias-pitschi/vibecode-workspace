@@ -24,7 +24,7 @@ LAUNCHER = REPO / 'workspaces' / 'VibeCode Workspace.command'
 NAME_MAX = 60
 ENTRY_ID = re.compile(r'[a-z][a-z0-9-]*')
 RESERVED = {'run', 'start', 'list', 'save', 'delete', 'open', 'shortcuts', 'projects',
-            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-workspace', 'workspace-quick', 'local-options', 'local-settings', 'local-default', 'tailscale', 'agents', 'models', 'combos'}
+            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'agents', 'models', 'combos'}
 # Everything the window may trigger over SSH. Fixed on purpose: no arbitrary commands.
 SSH_ACTIONS = ('share', 'share-wake', 'share-recheck', 'join', 'allow-check', 'allow',
                'tailnet', 'invite', 'inbox', 'accept', 'grant-check', 'grant', 'revoke')
@@ -100,12 +100,14 @@ def read_store():
     # Beschädigte Daten werden abgelehnt, nie durch eine leere Liste ersetzt.
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
-        ok = isinstance(data, dict) and data.get('version') == 1 and isinstance(data.get('workspaces'), list)
+        ok = isinstance(data, dict) and data.get('version') == 1 and isinstance(data.get('workspaces'), list) \
+            and type(data.get('shareAll', False)) is bool
         if ok:
             for ws in data['workspaces']:
                 clean_name(ws['name'])
                 clean_projects(ws['projects'])
-                ok = ok and type(ws['shortcut']) is bool and type(ws.get('quickOpen', False)) is bool
+                ok = ok and type(ws['shortcut']) is bool and type(ws.get('quickOpen', False)) is bool \
+                    and type(ws.get('shared', False)) is bool
                 if 'localDev' in ws:
                     clean_local_dev(ws['localDev'])
         if not ok:
@@ -410,6 +412,8 @@ def save_workspace(name, projects, shortcut, rename_from=None, quick=None, local
         entry['quickOpen'] = True
     if local_dev:
         entry['localDev'] = local_dev
+    if old and old.get('shared'):                    # „beim Öffnen freigeben“ gehört nicht in den Bearbeiten-Dialog: bleibt, wie es war
+        entry['shared'] = True
     store['workspaces'] = [entry if ws is old else ws for ws in store['workspaces']]
     if not old:
         store['workspaces'].append(entry)
@@ -439,6 +443,29 @@ def set_workspace_quick(name, enabled):
             remove_workspace_quick(ws['name'])
         raise
     return shortcut_name
+
+
+def set_workspace_shared(name, enabled):
+    """„Beim Öffnen für andere Macs freigeben“ eines Workspaces (das Kontrollterminal des Fensters startet dann freigegeben)."""
+    if type(enabled) is not bool:
+        raise ValueError('Freigabe kennt nur „an“ und „aus“.')
+    store = read_store()
+    ws = find(store, name)
+    if not ws:
+        raise ValueError(f'Den Workspace „{name}“ gibt es nicht.')
+    if enabled:
+        ws['shared'] = True
+    else:
+        ws.pop('shared', None)
+    write_store(store)
+
+
+def share_all():
+    """Every window starts shared. A broken workspaces.json only means "no" here; the window reports the file itself."""
+    try:
+        return bool(read_store().get('shareAll'))
+    except ValueError:
+        return False
 
 
 def delete_workspace(name):
@@ -655,6 +682,13 @@ def setting_action(name, enabled):
         result = call_module('remote', args, timeout=30)
         if result['code']:
             raise ValueError(result['err'] or result['out'] or 'Wachhalten konnte nicht geändert werden.')
+    elif name == 'share-all':
+        store = read_store()
+        if enabled:
+            store['shareAll'] = True
+        else:
+            store.pop('shareAll', None)
+        write_store(store)
     else:
         raise ValueError(f'Unbekannte Einstellung „{name}“.')
 
@@ -665,6 +699,10 @@ def launcher_argv(ws):
     argv = [str(LAUNCHER)]
     for project in ws['projects']:
         argv += ['--project', project]
+    if ws.get('shared') or share_all():              # das Kontrollterminal der Fenster startet freigegeben, unter diesem Namen
+        argv.append('--share')
+        if ws.get('name'):
+            argv += ['--workspace', ws['name']]
     if ws.get('localDev'):
         argv += ['--local-dev'] + [ws['localDev'][key] for key in LOCAL_DEV_KEYS]
     return argv
@@ -704,14 +742,21 @@ def start_workspace(name):
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
 
 
-def pick_projects(names):
-    """The launcher's own checkbox dialog (project-selection.js) for these names. Returns the chosen ones, [] on cancel."""
+def pick_projects(names, windows=()):
+    """The launcher's own checkbox dialog (project-selection.js) for these names. Returns the chosen ones, [] on cancel.
+
+    `windows` = (label, project name) pairs of windows other Macs have open: the dialog lists them above the repositories, one
+    checkbox per label."""
     with tempfile.TemporaryDirectory(prefix='vibecode-pick-') as tmp:
-        names_file, defaults_file = Path(tmp) / 'names.txt', Path(tmp) / 'defaults.txt'
+        names_file, defaults_file, windows_file = Path(tmp) / 'names.txt', Path(tmp) / 'defaults.txt', Path(tmp) / 'windows.txt'
         names_file.write_text('\n'.join(names) + '\n', encoding='utf-8')
         defaults_file.write_text('', encoding='utf-8')                   # nichts vorgewählt
-        result = subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', str(REPO / 'workspaces' / 'project-selection.js'),
-                                 str(names_file), str(defaults_file)], capture_output=True, text=True)
+        argv = [str(names_file), str(defaults_file)]
+        if windows:
+            windows_file.write_text(''.join(f'{label}\t{name}\n' for label, name in windows), encoding='utf-8')
+            argv.append(str(windows_file))
+        result = subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', str(REPO / 'workspaces' / 'project-selection.js'), *argv],
+                                capture_output=True, text=True)
     if result.returncode:
         raise ValueError('Die Auswahl konnte nicht angezeigt werden: ' + osa_error(result.stderr))
     return [line for line in result.stdout.splitlines() if line.strip()]
@@ -729,19 +774,55 @@ def open_workspace(name):
     chosen = pick_projects(names)
     if not chosen:
         return []
-    argv = launcher_argv({'projects': chosen, 'localDev': ws.get('localDev')})   # Local Dev gehört zum Workspace
+    argv = launcher_argv({'projects': chosen, 'localDev': ws.get('localDev'), 'shared': ws.get('shared'),
+                          'name': ws['name']})                              # Local Dev und Freigabe gehören zum Workspace
     tailscale_autostart(chosen)
     os.execv(argv[0], argv)
 
 
+def hosts_configured():
+    return (config_dir() / 'remote-hosts.json').exists() and 'hosts' in {e['id'] for e in module_entries()}
+
+
+def refresh_hosts():
+    """Ask the SSH hosts now what they have open (their windows come with the repository search). Best effort: a host that
+    does not answer only means its windows are not offered, and nothing here ever stops a launch."""
+    tailscale_autostart(None)
+    try:
+        call_module('hosts', ['discover', str(config_dir())], timeout=60)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+
+
+def shared_windows(paths):
+    """(label, launcher project name) for every project of the windows other Macs have open, from the last host search.
+    Names are the launcher's own (`paths` = its --list-paths), so a repository found by the search and in a window is one project."""
+    try:
+        result = call_module('hosts', ['sessions', str(config_dir())], timeout=20)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return []
+    if result['code']:
+        return []
+    by_uri = {path: name for name, path in paths}
+    rows = [line.split('\t') for line in result['out'].splitlines()]
+    return [(row[0], by_uri[row[2]]) for row in rows if len(row) == 3 and row[2] in by_uri]
+
+
 def open_folder(path):
     """Quick open, the Desktop shortcut of a search folder: ask which of its repositories to open, then start the
-    launcher for exactly those (like a workspace shortcut: this process becomes the launcher). Cancel starts nothing."""
+    launcher for exactly those (like a workspace shortcut: this process becomes the launcher). Cancel starts nothing.
+
+    With SSH hosts set up, the dialog also offers the windows another of your Macs has open right now (asked live, just before)."""
     refresh_home()
-    names = projects_in(path, list_project_paths())
-    if not names:
+    remote = hosts_configured()
+    if remote:
+        refresh_hosts()
+    paths = list_project_paths()
+    names = projects_in(path, paths)
+    windows = shared_windows(paths) if remote else []
+    if not names and not windows:
         raise ValueError(f'Der Launcher kennt in {path} keine Repositories. Prüfe die Repository-Suche in der VibeCode-App.')
-    chosen = pick_projects(names)
+    chosen = pick_projects(names, windows) if windows else pick_projects(names)
     if not chosen:
         return []
     argv = launcher_argv({'projects': chosen})
@@ -1284,8 +1365,10 @@ def state():
         statuses = list(pool.map(entry_status, menu))
     ssh = ssh_state()
     return {
-        'workspaces': [dict(ws, missing=[p for p in ws['projects'] if p not in known], quickOpen=bool(ws.get('quickOpen')))
+        'workspaces': [dict(ws, missing=[p for p in ws['projects'] if p not in known], quickOpen=bool(ws.get('quickOpen')),
+                        shared=bool(ws.get('shared')))
                        for ws in store['workspaces']],
+        'shareAll': bool(store.get('shareAll')),
         'projects': projects,
         'canLaunch': any(e['id'] == 'launch' for e in module_entries()),
         'entries': [{'id': e['id'], 'title': e['title'], 'status': status}
@@ -1326,6 +1409,8 @@ def usage(entries):
              '  vibecode open-folder ORDNER   Repositories dieses Ordners zum Ankreuzen zeigen und öffnen (Schreibtisch-Shortcut)',
              '  vibecode open-workspace NAME  Projekte dieses Workspaces zum Ankreuzen zeigen und öffnen (Quick-Shortcut)',
              '  vibecode workspace-quick --name N on|off   Quick-Öffnen-Shortcut eines Workspaces',
+             '  vibecode workspace-share --name N on|off   Workspace beim Öffnen für deine anderen Macs freigeben',
+             '  vibecode settings share-all on|off        jedes Fenster startet freigegeben',
              '  vibecode save … [--local-dev-provider P --local-dev-model M --local-dev-framework F | --no-local-dev]',
              '  vibecode local-options        startbare Local-Dev-Kombinationen (JSON)',
              '  vibecode local-settings       alle Kombinationen und die gespeicherte Vorauswahl (JSON)',
@@ -1346,7 +1431,8 @@ def main(argv):
         for ws in read_store()['workspaces']:
             print(f'{ws["name"]}\t{", ".join(ws["projects"])}\t{"Shortcut" if ws["shortcut"] else "-"}'
                   + ('\tQuick-Öffnen' if ws.get('quickOpen') else '')
-                  + ('\tLocal Dev' if ws.get('localDev') else ''))
+                  + ('\tLocal Dev' if ws.get('localDev') else '')
+                  + ('\tFreigabe' if ws.get('shared') else ''))
         return 0
     if command == 'projects':
         print('\n'.join(list_projects()))
@@ -1356,7 +1442,7 @@ def main(argv):
         return 0
     if command == 'settings':
         parser = argparse.ArgumentParser(prog='vibecode settings', add_help=False)
-        parser.add_argument('name', choices=['keep-awake', 'keep-awake-apps'])
+        parser.add_argument('name', choices=['keep-awake', 'keep-awake-apps', 'share-all'])
         parser.add_argument('value', choices=['on', 'off'])
         options = parser.parse_args(rest)
         setting_action(options.name, options.value == 'on')
@@ -1486,6 +1572,15 @@ def main(argv):
             raise ValueError('Aufruf: vibecode open-workspace NAME')
         open_workspace(rest[0])
         return 0
+    if command == 'workspace-share':
+        parser = argparse.ArgumentParser(prog='vibecode workspace-share', add_help=False)
+        parser.add_argument('--name', required=True)
+        parser.add_argument('mode', choices=['on', 'off'])
+        options = parser.parse_args(rest)
+        set_workspace_shared(options.name, options.mode == 'on')
+        print('Freigabe an: dieser Workspace startet für deine anderen Macs sichtbar.' if options.mode == 'on'
+              else 'Freigabe aus.')
+        return 0
     if command == 'workspace-quick':
         parser = argparse.ArgumentParser(prog='vibecode workspace-quick', add_help=False)
         parser.add_argument('--name', required=True)
@@ -1526,12 +1621,12 @@ def main(argv):
             raise ValueError('Aufruf: vibecode open MODUL-BEFEHL (' + ', '.join(sorted(entries)) + ')')
         if rest[0] == 'launch':
             tailscale_autostart(None)
-        open_in_terminal(entry_argv(entries[rest[0]]))
+        open_in_terminal(entry_argv(entries[rest[0]], ['--share'] if rest[0] == 'launch' and share_all() else []))
         return 0
     if command in entries:
         if command == 'launch':
             tailscale_autostart(None)
-        argv_to_run = entry_argv(entries[command], rest)
+        argv_to_run = entry_argv(entries[command], (['--share'] if command == 'launch' and share_all() else []) + rest)
         os.execvp(argv_to_run[0], argv_to_run)
         return 0
     raise ValueError(f'Unbekannter Befehl „{command}“.\n\n{usage(entries.values())}')

@@ -175,6 +175,18 @@ own check; anything else belongs to the remote command.
   "python3 fehlt"). Read-only on the other Mac. Only on an explicit click in the window, never when the overview opens. Over a non-interactive ssh the PATH is minimal, so
   the other Mac runs `/usr/bin/python3` (3.9): the scanner and everything it imports must stay 3.9-compatible (no `match`, no `X | Y` types); the shell
   end-to-end test pins that PATH.
+- **Sharing a window with the other Macs** (control terminal key `[4] Freigabe`): the control terminal exists once per local VibeCode window and
+  knows its projects (`VIBECODE_WORKSPACE_PROJECTS`; `VIBECODE_WORKSPACE_SHARE=1` = start shared, `VIBECODE_WORKSPACE_NAME` = display name, both set by the
+  launcher from `--share` / `--workspace`). Sharing = the file `BASE/share-sessions/<pid>.json` `{version, name, paths}`; no file, no sharing. `share_session()`
+  creates it at start if asked and **always** removes it on the way out: SIGHUP/SIGTERM (the editor closing the terminal) become `sys.exit(0)` so `finally`
+  runs, and the previous handlers are restored. A SIGKILL leaves the file behind, so the reader checks it (below) and `share_set(True)` prunes files whose
+  pid no longer runs `remote.py`. A **second** window finds `control.lock` taken and runs `share_loop` (only its own `[4]`; wake/Tailscale stay with the
+  first terminal), otherwise it could not be shared. The other Mac reads the files in the **same SSH connection as the repository search**
+  (`workspaces/remote-hosts.py` `SCAN_SCRIPT`): per `*.json` whose pid still shows `remote.py … control` in `ps`, `head -c 16384`; sent *before* the
+  repositories, so a partial scan (exit 3) keeps them; strictly validated (`clean_session`: version 1, name <= 60 without control characters, 1-20 absolute
+  paths, <= 50 windows) and anything else is dropped, never repaired. A host that does not answer **clears** its cached windows (repositories stay): "not
+  reachable" must not show a window as open. `remote-hosts.py sessions CONFIG` prints `label<TAB>name<TAB>URI` from the cache only (no SSH). Verified with a
+  real pseudo-terminal (start shared, key 4 off/on, hangup removes the file, exit 0) and real helper processes in `ps`; **not verified:** two real Macs.
 - The host string must be written identically in `ssh.json`, `known_hosts` (`join` pins that exact string) and `remote-hosts.json`
   (repo search; the window prefills it from the saved target). Remote projects are named `<folder> [SSH: <host>]`, so changing the host
   renames them and saved workspaces show them as missing.

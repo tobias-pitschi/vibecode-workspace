@@ -141,6 +141,18 @@ it) and moves/removes the alias on rename; quick is handled before the normal sh
 anything changed. `set_workspace_quick()` is the checkbox (`workspace-quick --name N on|off`; the window passes `--name=` so `-x` is no option).
 A workspace and a search folder with the same name both want `<name> öffnen`: the second is refused as foreign, never overwritten.
 
+**Sharing windows with the user's other Macs (`shared`, `shareAll`).** Optional `"shared": true` per workspace and top-level
+`"shareAll": true` in `workspaces.json` (non-bool raises like `quickOpen`; `share_all()` alone treats a broken file as "no"). They only decide
+whether a window **starts** shared: `launcher_argv()` adds `--share` (and `--workspace NAME`, display only) when either is set, so `run`,
+`start`, `open_workspace` and, with `shareAll`, `open_folder` and the one-off `launch` entry (`--share` only, no name) all carry it. The state
+itself is the control terminal's file (see the remote-ssh skill), **not** the store: a closed window is gone everywhere, whatever the flags say.
+`save_workspace()` keeps `shared` like `quickOpen`. `workspace-share --name N on|off` and `settings share-all on|off` are the CLI. The window
+shows the checkbox and the global row only when `state.ssh.share` (the remote module, i.e. the control terminal, exists).
+`open_folder()` with `remote-hosts.json` configured first runs `refresh_hosts()` (`tailscale_autostart(None)` + live `hosts discover`, best effort,
+up to 60 s worst case, never stops anything), then asks the launcher for `--list-paths` and maps `hosts sessions` rows to the **launcher's own project
+names by URI** (`shared_windows`), so a repository found by the search and in a window is one project. `pick_projects(names, windows)` passes
+them as the dialog's third file only when there are some. Without hosts the module is never called (tests rely on that).
+
 **Local Dev per workspace.** Optional `"localDev": {provider, model, framework}` in `workspaces.json` (all three non-empty strings, no
 control characters; anything else raises, `clean_local_dev`). `save_workspace(..., local_dev=None)` **keeps** it (the CLI `save` without
 `--local-dev-*` and every other switch must not drop it), `False` removes it, a dict sets it. `launcher_argv()` appends

@@ -90,6 +90,13 @@ changing behaviour — several of these look like obvious one-liners and are not
   shares that project's `group`, which is what puts it as the last split beside the agents (the extension appends to the last terminal
   of a group). Never created for SSH groups; a missing `local-dev/` prints a hint and the workspace starts without. It is **not** a
   preset terminal: preset rows are skipped for repos with their own preset, so it is added separately like the control terminal.
+- `--share` and `--workspace NAME` (before or between the `--project`s; `--workspace` needs a name, else exit 2) only reach the **control terminal's** environment
+  (`VIBECODE_WORKSPACE_SHARE` = `1`/`0`, `VIBECODE_WORKSPACE_NAME`): they say whether the window starts shared and under which name. Nothing else changes.
+- After the remote search the launcher calls `remote-hosts.py sessions` (cache only, every flag, never a host) and adds the projects of windows other Macs
+  have open as ordinary remote projects (same URI as the search, so `add_project` does not duplicate them; a project outside the searched root shows up
+  in `--list-projects` while its window is open). `TMP_SHARED` (`label<TAB>project name`) is the **third argument** of `project-selection.js`, which
+  lists them above the repositories, one checkbox per label; a checked window selects all its projects once, after the checked repositories. A failing
+  `sessions` call only prints a note. `tests/launcher-projects.test.js` fakes `remote-hosts.py`, so keep `sessions` separate from `discover` there.
 - `--project NAME` (repeatable) opens exactly those projects **without the dialog** and does not touch
   `last-selection.txt`. Unknown names: partial → notification and continue; none → alert, exit 1.
 - The EXIT trap shows a generic "konnte nicht gestartet werden" alert on every non-zero exit. A failure

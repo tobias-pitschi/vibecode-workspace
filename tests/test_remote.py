@@ -485,6 +485,84 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(list(lines), [])
         self.assertTrue(r.config()['keep_awake'])
 
+    SHARE_PROJECTS = json.dumps([{'name': 'example-api', 'path': '/Users/example/example-api'},
+                                 {'name': 'example-web', 'path': '/Users/example/example-web'}])
+
+    @contextlib.contextmanager
+    def share_env(self, share='1'):
+        """The environment the launcher gives a window's control terminal (share=None: the launcher did not ask for sharing)."""
+        with patch.dict(os.environ, {'VIBECODE_WORKSPACE_PROJECTS': self.SHARE_PROJECTS, 'VIBECODE_WORKSPACE_NAME': 'Demo'}):
+            os.environ.pop('VIBECODE_WORKSPACE_SHARE', None)
+            if share is not None:
+                os.environ['VIBECODE_WORKSPACE_SHARE'] = share
+            yield
+
+    def test_control_terminal_shares_the_window_while_it_runs_and_the_key_switches_it(self):
+        seen, keys = [], iter(['4', '4', '4', 'q'])
+
+        def key(_prompt):
+            seen.append(json.loads(r.share_path().read_text()) if r.share_path().exists() else None)
+            return next(keys)
+        output = []
+        with self.share_env(), patch.object(r, 'install'):
+            r.control(lambda _: '', output.append, key)
+        shared = {'version': 1, 'name': 'Demo', 'paths': ['/Users/example/example-api', '/Users/example/example-web']}
+        self.assertEqual(seen, [shared, None, shared, None])         # on at the start (launcher asked), then off / on / off by key 4
+        self.assertFalse(r.share_path().exists())                    # and gone after the terminal ended
+        self.assertRegex('\n'.join(output), r'\[4\] .*Freigabe +AN')
+        self.assertRegex('\n'.join(output), r'\[4\] .*Freigabe +AUS')
+
+    def test_control_terminal_starts_unshared_unless_the_launcher_asked(self):
+        seen, keys = [], iter(['q'])
+        with self.share_env(share=None), patch.object(r, 'install'):
+            r.control(lambda _: '', lambda _: None, lambda _: (seen.append(r.share_path().exists()), next(keys))[1])
+        self.assertEqual(seen, [False])
+
+    def test_control_terminal_offers_no_sharing_without_local_projects(self):
+        output, keys = [], iter(['4', '', 'q'])      # the rejected key waits for one more key
+        with patch.dict(os.environ, {'VIBECODE_WORKSPACE_PROJECTS': '[]', 'VIBECODE_WORKSPACE_SHARE': '1'}), patch.object(r, 'install'):
+            r.control(lambda _: '', output.append, lambda _: next(keys))
+        self.assertNotIn('Freigabe', '\n'.join(output))
+        self.assertIn('Ungültige Auswahl', '\n'.join(output))
+        self.assertFalse(r.share_path().exists())
+
+    def test_a_closed_terminal_withdraws_the_sharing_and_restores_the_signal_handlers(self):
+        before = {n: r.signal.getsignal(n) for n in (r.signal.SIGHUP, r.signal.SIGTERM)}
+        for number in before:
+            with self.subTest(signal=number), self.share_env(), patch.object(r, 'install'):
+                def key(_prompt, number=number):
+                    self.assertTrue(r.share_path().exists())
+                    os.kill(os.getpid(), number)                      # the editor closes the terminal
+                    time.sleep(2)                                     # the handler ends this call with SystemExit
+                with self.assertRaises(SystemExit):
+                    r.control(lambda _: '', lambda _: None, key)
+                self.assertFalse(r.share_path().exists())
+        self.assertEqual({n: r.signal.getsignal(n) for n in before}, before)
+
+    def test_a_second_window_keeps_its_own_switch_but_leaves_wake_and_tailscale_alone(self):
+        seen, keys, output = [], iter(['4', '3', 'x', 'q']), []
+        with (Path(r.BASE) / 'control.lock').open('a+') as lock:
+            r.fcntl.flock(lock, r.fcntl.LOCK_EX | r.fcntl.LOCK_NB)      # the first window's terminal holds it
+            with self.share_env(share=None), patch.object(r, 'install') as install, \
+                 patch.object(r, 'tailscale_up') as up, patch.object(r, 'tailscale_down') as down:
+                r.control(lambda _: '', output.append, lambda _: (seen.append(r.share_path().exists()), next(keys))[1])
+        install.assert_not_called()
+        up.assert_not_called()
+        down.assert_not_called()
+        self.assertEqual(seen, [False, True, True, True])             # 4 = on; '3' is no Tailscale key here, 'x' only dismisses the error
+        self.assertFalse(r.share_path().exists())
+        self.assertIn('Ungültige Auswahl', '\n'.join(output))
+
+    def test_sharing_removes_files_a_crashed_window_left_behind_but_nothing_else(self):
+        folder = Path(r.BASE) / r.SHARE_DIR
+        folder.mkdir()
+        (folder / '999999.json').write_text('{}')
+        (folder / 'notes.json').write_text('{}')
+        with self.share_env(), patch.object(r, 'pid_runs', return_value=False):
+            r.share_set(True)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(['notes.json', f'{os.getpid()}.json']))
+        self.assertEqual(oct((folder / f'{os.getpid()}.json').stat().st_mode & 0o777), '0o600')
+
     def test_read_key_returns_one_key_without_enter_and_drops_the_rest_of_an_arrow_key(self):
         import select
         import threading

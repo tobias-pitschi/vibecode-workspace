@@ -58,8 +58,9 @@ raise SystemExit(result.returncode)
         self.repo(Path(a) / '.git' / 'nested')
         env, capture = self.fake_ssh()
         with patch.dict(os.environ, {**env, 'HOME': str(remote_home)}):
-            paths, partial = r.scan('user@server', '~')
+            paths, partial, sessions = r.scan('user@server', '~')
             self.assertEqual(paths, sorted([a, b]))
+            self.assertEqual(sessions, [])
             self.assertFalse(partial)
             arguments = json.loads(capture.read_text())
             self.assertIn('BatchMode=yes', arguments)
@@ -80,11 +81,11 @@ raise SystemExit(result.returncode)
     def test_refresh_adds_new_repos_removes_deleted_repos_and_preserves_config(self):
         r.add_host(self.config, 'spark', '~/projects')
         settings = (self.config / 'remote-hosts.json').read_text()
-        with patch.object(r, 'scan', return_value=(["/repos/Repo 'ä' #1%", '/repos/old'], False)):
+        with patch.object(r, 'scan', return_value=(["/repos/Repo 'ä' #1%", '/repos/old'], False, [])):
             projects = r.discover(self.config)
         self.assertEqual(projects[0], ("Repo 'ä' #1% [SSH: spark]",
             "vscode-remote://ssh-remote+spark/repos/Repo%20'%C3%A4'%20%231%25"))
-        with patch.object(r, 'scan', return_value=(['/repos/new'], False)):
+        with patch.object(r, 'scan', return_value=(['/repos/new'], False, [])):
             self.assertEqual(r.discover(self.config), [('new [SSH: spark]',
                 'vscode-remote://ssh-remote+spark/repos/new')])
         self.assertEqual((self.config / 'remote-hosts.json').read_text(), settings)
@@ -92,7 +93,7 @@ raise SystemExit(result.returncode)
 
     def test_offline_timeout_and_cached_diagnostics_preserve_last_successful_inventory(self):
         r.add_host(self.config, 'spark', '~')
-        with patch.object(r, 'scan', return_value=(['/repos/app'], False)):
+        with patch.object(r, 'scan', return_value=(['/repos/app'], False, [])):
             expected = r.discover(self.config)
         original = (self.config / 'remote-repositories.json').read_text()
         log = io.StringIO()
@@ -106,17 +107,17 @@ raise SystemExit(result.returncode)
 
     def test_partial_scan_merges_previous_repos_but_a_successful_empty_scan_clears_them(self):
         r.add_host(self.config, 'spark', '~')
-        with patch.object(r, 'scan', return_value=(['/repos/old'], False)):
+        with patch.object(r, 'scan', return_value=(['/repos/old'], False, [])):
             r.discover(self.config)
-        with patch.object(r, 'scan', return_value=(['/repos/new'], True)):
+        with patch.object(r, 'scan', return_value=(['/repos/new'], True, [])):
             self.assertEqual(len(r.discover(self.config, output=io.StringIO())), 2)
-        with patch.object(r, 'scan', return_value=([], False)):
+        with patch.object(r, 'scan', return_value=([], False, [])):
             self.assertEqual(r.discover(self.config), [])
         self.assertEqual(r.snapshot(self.config)['spark']['paths'], [])
 
     def test_update_host_root_does_not_reuse_repos_from_old_root_and_deduplicates_host(self):
         r.add_host(self.config, 'spark', '/old')
-        with patch.object(r, 'scan', return_value=(['/old/app'], False)):
+        with patch.object(r, 'scan', return_value=(['/old/app'], False, [])):
             r.discover(self.config)
         r.add_host(self.config, 'spark', '/new/')
         self.assertEqual(r.hosts(self.config), [{'host': 'spark', 'root': '/new'}])
@@ -128,7 +129,7 @@ raise SystemExit(result.returncode)
         def scan(host, _root, _interactive):
             if host == 'offline':
                 raise ValueError('Host offline')
-            return ['/repos/app'], False
+            return ['/repos/app'], False, []
         with patch.object(r, 'scan', side_effect=scan):
             self.assertEqual(r.discover(self.config, output=io.StringIO()),
                 [('app [SSH: online]', 'vscode-remote://ssh-remote+online/repos/app')])
@@ -158,13 +159,15 @@ raise SystemExit(result.returncode)
         result = subprocess.CompletedProcess([], 3,
             stdout=b'VIBECODE_REMOTE_REPOS\0/repos/app/.git\0', stderr=b'Permission denied')
         with patch.object(r.subprocess, 'run', return_value=result):
-            self.assertEqual(r.scan('spark', '~'), (['/repos/app'], True))
+            self.assertEqual(r.scan('spark', '~'), (['/repos/app'], True, []))
 
     def test_invalid_snapshot_is_not_silently_replaced_with_an_empty_inventory(self):
         r.add_host(self.config, 'spark', '~')
         for data in [[], {'version': 2, 'hosts': {}}, {'version': 1, 'hosts': []},
                      {'version': 1, 'hosts': {'spark': {'root': '~', 'paths': 'invalid'}}},
-                     {'version': 1, 'hosts': {'spark': {'root': '~', 'paths': ['/repo\nother']}}}]:
+                     {'version': 1, 'hosts': {'spark': {'root': '~', 'paths': ['/repo\nother']}}},
+                     {'version': 1, 'hosts': {'spark': {'root': '~', 'paths': [], 'sessions': [{'version': 1, 'name': 'x', 'paths': ['relativ']}]}}},
+                     {'version': 1, 'hosts': {'spark': {'root': '~', 'paths': [], 'sessions': 'invalid'}}}]:
             contents = json.dumps(data)
             cache = self.config / 'remote-repositories.json'
             cache.write_text(contents)
@@ -192,6 +195,142 @@ raise SystemExit(result.returncode)
         with self.assertRaises(ValueError):
             r.remove_host(self.config, 'spark')
         self.assertEqual((self.config / 'remote-hosts.json').read_text(), '{"version": 9}')
+
+    # --- geteilte Fenster: was andere eigene Macs gerade offen haben --------------------------------------------------------
+
+    def window(self, remote_home, process, name='Demo', paths=None, **extra):
+        """A shared-window file as the control terminal on the other Mac writes it, named after `process` (a real process)."""
+        folder = remote_home / '.config' / 'vibecode-workspace' / 'remote' / 'share-sessions'
+        folder.mkdir(parents=True, exist_ok=True)
+        data = {'version': 1, 'name': name, 'paths': paths or ['/Users/example/example-api']}
+        data.update(extra)
+        (folder / f'{process.pid}.json').write_text(data if isinstance(data, str) else json.dumps(data))
+        return process.pid
+
+    def process(self, control=True):
+        """A real process that looks like the control terminal in `ps` (or, with control=False, like something else)."""
+        command = ['python3', '-c', 'import time; time.sleep(60)'] + (['remote.py', 'control'] if control else [])
+        process = subprocess.Popen(command)
+        self.addCleanup(lambda: (process.kill(), process.wait()))
+        return process
+
+    def test_scan_reads_only_windows_whose_control_terminal_is_still_running(self):
+        home = self.base / 'server-home'
+        repo = self.repo(home / 'projects' / 'example-api')
+        live, other = self.process(), self.process()
+        dead, not_ours = self.process(), self.process(control=False)
+        dead.kill()
+        dead.wait()
+        self.window(home, live, name='Demo', paths=[repo, '/Users/example/example-web'])
+        self.window(home, other, name='', paths=[repo])
+        self.window(home, dead)                                    # crashed: its file stays behind
+        self.window(home, not_ours)                                # a recycled pid that is something else
+        folder = home / '.config' / 'vibecode-workspace' / 'remote' / 'share-sessions'
+        (folder / 'notes.json').write_text(json.dumps({'version': 1, 'name': 'x', 'paths': ['/a']}))   # not a pid
+        env, _capture = self.fake_ssh()
+        with patch.dict(os.environ, {**env, 'HOME': str(home)}):
+            paths, partial, sessions = r.scan('user@server', '~')
+        self.assertEqual((paths, partial), ([repo], False))        # repositories are unaffected
+        self.assertEqual(sorted(sessions, key=lambda s: s['name']), [
+            {'name': '', 'paths': [repo]}, {'name': 'Demo', 'paths': [repo, '/Users/example/example-web']}])
+
+    def test_scan_without_any_shared_window_returns_none_and_a_partial_scan_keeps_them(self):
+        home = self.base / 'server-home'
+        self.repo(home / 'app')
+        env, _capture = self.fake_ssh()
+        with patch.dict(os.environ, {**env, 'HOME': str(home)}):
+            self.assertEqual(r.scan('server', '~')[2], [])
+        marker = b'VIBECODE_SHARE_SESSIONS\0{"version": 1, "name": "Demo", "paths": ["/Users/example/example-api"]}\0'
+        result = subprocess.CompletedProcess([], 3, stdout=b'banner' + marker + b'VIBECODE_REMOTE_REPOS\0/repos/app/.git\0', stderr=b'')
+        with patch.object(r.subprocess, 'run', return_value=result):
+            paths, partial, sessions = r.scan('server', '~')
+        self.assertEqual((paths, partial, [s['name'] for s in sessions]), (['/repos/app'], True, ['Demo']))
+
+    def test_a_shared_window_is_accepted_only_in_exactly_the_expected_shape(self):
+        good = {'version': 1, 'name': 'Demo', 'paths': ['/Users/example/example-api']}
+        parse = lambda *items: r.parse_sessions(b'VIBECODE_SHARE_SESSIONS\0' + b''.join(
+            (item if isinstance(item, bytes) else json.dumps(item).encode()) + b'\0' for item in items))
+        kept = {'name': 'Demo', 'paths': ['/Users/example/example-api']}          # the stored form has no version
+        self.assertEqual(parse(good, {**good, 'name': '  Demo 2 '}), [kept, {**kept, 'name': 'Demo 2'}])
+        self.assertEqual(parse({**good, 'paths': ['/a', '/a', '/b']}), [{**kept, 'paths': ['/a', '/b']}])
+        for bad in [{**good, 'version': 2}, {**good, 'name': 7}, {**good, 'name': 'x' * 61}, {**good, 'name': 'a\nb'},
+                    {**good, 'name': 'a\tb'}, {**good, 'paths': []}, {**good, 'paths': [f'/r/{n}' for n in range(21)]},
+                    {**good, 'paths': ['relativ']}, {**good, 'paths': ['~/x']}, {**good, 'paths': ['/a/../b']},
+                    {**good, 'paths': ['/a\nb']}, {**good, 'paths': 'x'}, [good], 'text',
+                    b'{"version": 1, "name": "cut off', b'\xff\xfe', b'']:
+            with self.subTest(bad=bad):
+                self.assertEqual(parse(bad, good), [kept])         # the bad one is dropped, the good one next to it stays
+        self.assertEqual(r.parse_sessions(b'no marker {"version": 1}'), [])
+        self.assertEqual(len(parse(*[{**good, 'name': f'W{n}'} for n in range(80)])), r.MAX_SESSIONS)
+
+    def test_discover_keeps_the_shared_windows_of_the_last_scan_and_forgets_them_when_the_host_is_unreachable(self):
+        r.add_host(self.config, 'spark', '~')
+        windows = [{'name': 'Demo', 'paths': ['/repos/app']}]
+        with patch.object(r, 'scan', return_value=(['/repos/app'], False, windows)):
+            r.discover(self.config)
+        self.assertEqual(r.snapshot(self.config)['spark']['sessions'], windows)
+        with patch.object(r, 'scan', return_value=(['/repos/app'], False, windows)):
+            r.discover(self.config, cached=True)                  # a cached read never changes anything
+        with patch.object(r, 'scan', side_effect=subprocess.TimeoutExpired('ssh', 15)):
+            self.assertEqual(r.discover(self.config, output=io.StringIO()),
+                [('app [SSH: spark]', 'vscode-remote://ssh-remote+spark/repos/app')])   # repositories stay …
+        self.assertEqual(r.snapshot(self.config)['spark'], {'root': '~', 'paths': ['/repos/app'], 'sessions': []})   # … windows go
+        with patch.object(r, 'scan', return_value=(['/repos/app'], False, [])):
+            r.discover(self.config)
+        self.assertEqual(r.snapshot(self.config)['spark']['sessions'], [])
+
+    def test_a_cache_from_before_shared_windows_is_still_valid(self):
+        r.add_host(self.config, 'spark', '~')
+        r.write_json(self.config / 'remote-repositories.json', {'version': 1, 'hosts': {'spark': {'root': '~', 'paths': ['/repos/app']}}})
+        self.assertEqual(r.shared(self.config), [])
+        self.assertEqual(r.discover(self.config, cached=True), [('app [SSH: spark]', 'vscode-remote://ssh-remote+spark/repos/app')])
+
+    def test_shared_lists_each_window_with_its_host_and_the_same_names_and_uris_as_discover(self):
+        r.add_host(self.config, 'user@studio.example-tailnet.ts.net', '~')
+        r.add_host(self.config, 'user@100.64.0.5', '/srv')
+        r.write_json(self.config / 'remote-repositories.json', {'version': 1, 'hosts': {
+            'user@studio.example-tailnet.ts.net': {'root': '~', 'paths': [], 'sessions': [
+                {'name': 'Demo', 'paths': ["/Users/example/Repo 'ä' #1%", '/Users/example/example-web']},
+                {'name': '', 'paths': ['/Users/example/example-docs', '/Users/example/example-api']},
+                {'name': 'Demo', 'paths': ['/Users/example/example-api']}]},
+            'user@100.64.0.5': {'root': '/srv', 'paths': [], 'sessions': [{'name': 'Demo', 'paths': ['/srv/app']}]},
+            'gone': {'root': '~', 'paths': [], 'sessions': [{'name': 'Alt', 'paths': ['/x']}]}}})   # no longer configured
+        studio = 'user@studio.example-tailnet.ts.net'
+        self.assertEqual(r.shared(self.config), [
+            ('Demo (studio)', "Repo 'ä' #1% [SSH: " + studio + ']', f"vscode-remote://ssh-remote+{studio}/Users/example/Repo%20'%C3%A4'%20%231%25"),
+            ('Demo (studio)', f'example-web [SSH: {studio}]', f'vscode-remote://ssh-remote+{studio}/Users/example/example-web'),
+            ('example-docs, example-api (studio)', f'example-docs [SSH: {studio}]', f'vscode-remote://ssh-remote+{studio}/Users/example/example-docs'),
+            ('example-docs, example-api (studio)', f'example-api [SSH: {studio}]', f'vscode-remote://ssh-remote+{studio}/Users/example/example-api'),
+            ('Demo (studio) 2', f'example-api [SSH: {studio}]', f'vscode-remote://ssh-remote+{studio}/Users/example/example-api'),
+            ('Demo (100.64.0.5)', 'app [SSH: user@100.64.0.5]', 'vscode-remote://ssh-remote+user@100.64.0.5/srv/app')])
+        # Dieselbe Adresse wie bei der Repository-Suche, damit der Launcher beide als ein Projekt kennt.
+        self.assertEqual(r.project(studio, '/Users/example/example-api'), r.shared(self.config)[3][1:])
+
+    def test_shared_names_hosts_in_full_when_their_short_names_clash_and_caps_long_labels(self):
+        r.add_host(self.config, 'user@mac.example-a.net', '~')
+        r.add_host(self.config, 'user@mac.example-b.net', '~')
+        r.write_json(self.config / 'remote-repositories.json', {'version': 1, 'hosts': {
+            'user@mac.example-a.net': {'root': '~', 'paths': [], 'sessions': [{'name': 'W', 'paths': ['/a']}]},
+            'user@mac.example-b.net': {'root': '~', 'paths': [], 'sessions': [
+                {'name': '', 'paths': [f'/r/{"x" * 10}{n}' for n in range(6)]}]}}})
+        labels = sorted({row[0] for row in r.shared(self.config)})
+        self.assertEqual(labels[0], 'W (mac.example-a.net)')
+        self.assertTrue(labels[1].endswith('… (mac.example-b.net)'))
+        self.assertLessEqual(len(labels[1]), 60 + len(' (mac.example-b.net)'))
+
+    def test_sessions_command_prints_tab_separated_rows_without_connecting(self):
+        r.add_host(self.config, 'spark', '~')
+        r.write_json(self.config / 'remote-repositories.json', {'version': 1, 'hosts': {
+            'spark': {'root': '~', 'paths': [], 'sessions': [{'name': 'Demo', 'paths': ['/repos/app']}]}}})
+        script = Path(__file__).resolve().parents[1] / 'workspaces' / 'remote-hosts.py'
+        no_ssh = self.base / 'bin' / 'ssh'
+        no_ssh.parent.mkdir()
+        no_ssh.write_text('#!/bin/sh\ntouch "$0.called"\nexit 1\n')
+        no_ssh.chmod(0o755)
+        env = {**os.environ, 'PATH': str(no_ssh.parent) + os.pathsep + os.environ['PATH']}
+        done = subprocess.run(['python3', str(script), 'sessions', str(self.config)], capture_output=True, text=True, env=env)
+        self.assertEqual((done.returncode, done.stdout), (0, 'Demo (spark)\tapp [SSH: spark]\tvscode-remote://ssh-remote+spark/repos/app\n'))
+        self.assertFalse(Path(str(no_ssh) + '.called').exists())
 
 
 if __name__ == '__main__':

@@ -59,6 +59,8 @@ function makeBackend(app, python, core) {
         remove: (name) => call("delete", `--name=${name}`),
         // Quick-Öffnen eines Workspaces: Shortcut auf dem Schreibtisch, der die Projekte zum Ankreuzen zeigt. "--name=" gegen "-x".
         quickWorkspace: (name, enabled) => call("workspace-quick", `--name=${name}`, enabled ? "on" : "off"),
+        // Freigabe eines Workspaces: sein Fenster startet für deine anderen Macs sichtbar (Kontrollterminal, Taste 4).
+        shareWorkspace: (name, enabled) => call("workspace-share", `--name=${name}`, enabled ? "on" : "off"),
         start: (name) => call("start", `--name=${name}`),
         open: (id) => call("open", id),
         syncShortcuts: () => call("shortcuts", "sync"),
@@ -492,6 +494,9 @@ function perform(ui, backend, state, choice) {
     case "quickWorkspace":
         backend.quickWorkspace(choice.name, choice.enabled);
         return false;
+    case "shareWorkspace":
+        backend.shareWorkspace(choice.name, choice.enabled);
+        return false;
     case "localSetup": {
         const found = backend.localSettings();
         if (found.error) {
@@ -856,11 +861,14 @@ function tailscaleDevicesText(tailscale) {
 
 function workspaceRows(state) {
     const rows = [{ type: "section", text: "Workspaces" }];
+    // Freigeben braucht das Kontrollterminal des Remote-Moduls: ohne es gäbe es nichts, was die Fenster meldet.
+    const canShare = Boolean(state.ssh && state.ssh.share);
     if (!state.workspaces.length) rows.push({ type: "note", text: "Noch kein Workspace angelegt." });
     state.workspaces.forEach((workspace) => {
         // Das Wichtige zuerst: bei langen Projektlisten wird das Ende der Zeile gekürzt.
         const detail = [workspace.shortcut ? "Schreibtisch ✓" : "kein Shortcut"];
         if (workspace.quickOpen) detail.push("Quick ✓");
+        if (canShare && (state.shareAll || workspace.shared)) detail.push("Freigegeben ✓");
         if (workspace.localDev) detail.push("Local Dev ✓");
         if (workspace.missing.length) detail.push(`⚠︎ nicht gefunden: ${workspace.missing.join(", ")}`);
         detail.push(workspace.projects.join(", "));
@@ -870,6 +878,9 @@ function workspaceRows(state) {
             // Quick-Öffnen: das Kästchen legt einen zweiten Shortcut an, der die Projekte zum Ankreuzen zeigt statt alles zu starten.
             buttons: [{ label: "Quick-Öffnen", checkbox: true, checked: Boolean(workspace.quickOpen),
                     action: { action: "quickWorkspace", name: workspace.name, enabled: !workspace.quickOpen } },
+                // Bei „Alle Workspaces“ gibt es nichts mehr einzeln zu wählen.
+                ...(canShare && !state.shareAll ? [{ label: "Freigeben", checkbox: true, checked: Boolean(workspace.shared),
+                    action: { action: "shareWorkspace", name: workspace.name, enabled: !workspace.shared } }] : []),
                 { label: "Starten", primary: true, action: { action: "start", name: workspace.name } },
                 { label: "Bearbeiten…", action: { action: "edit", name: workspace.name } }],
         });
@@ -883,6 +894,16 @@ function workspaceRows(state) {
                 || (state.folders && state.folders.local.some((folder) => folder.quickOpen))
                 ? [{ label: "Shortcuts erneuern", action: { action: "sync" } }] : []),
     });
+
+    if (canShare) {
+        rows.push({ type: "item", title: "Für andere Macs freigeben", level: "none",
+            // Kurz halten: ein langer Text wird neben dem Kästchen gekürzt, und gerade der Hinweis am Ende ist der nützliche.
+            detail: state.shareAll
+                ? "An · jedes Fenster ist sichtbar, solange es offen ist · einzeln aus im Kontrollterminal [4]"
+                : "Aus · nur sichtbar, solange das Fenster offen ist · einzeln oder im Kontrollterminal [4]",
+            buttons: [{ label: "Alle Workspaces", checkbox: true, checked: Boolean(state.shareAll),
+                action: { action: "setting", name: "share-all", enabled: !state.shareAll } }] });
+    }
 
     if (state.agents && state.agents.available) agentRows(state.agents).forEach((row) => rows.push(row));
     const wake = state.settings && state.settings.wake;

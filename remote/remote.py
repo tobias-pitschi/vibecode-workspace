@@ -2184,6 +2184,93 @@ def timer_menu(input_fn, output, choose=None):
         raise ValueError('Ungültige Auswahl.')
 
 
+# --- Freigabe: dieses Fenster für die eigenen anderen Macs sichtbar machen ---------------------------------------------------
+# Solange das Kontrollterminal eines Fensters läuft und die Freigabe an ist, liegt hier eine Datei mit den lokalen Projekten des
+# Fensters. Ein anderer Mac liest sie bei seiner SSH-Repo-Suche (workspaces/remote-hosts.py) und zeigt nur Dateien, deren Prozess noch
+# läuft. Ausschalten, Beenden und das Schließen des Fensters (SIGHUP) löschen sie.
+SHARE_DIR = 'share-sessions'
+
+
+def share_path():
+    return BASE / SHARE_DIR / f'{os.getpid()}.json'
+
+
+def share_available():
+    return bool(workspace_projects())
+
+
+def share_on():
+    return share_path().exists()
+
+
+def share_set(on):
+    """Publish this window's projects (or withdraw them). The file is the whole state: no file, no sharing."""
+    if not on:
+        share_path().unlink(missing_ok=True)
+        return
+    projects = workspace_projects()
+    if not projects:
+        raise ValueError('Dieses Fenster hat keine lokalen Projekte zum Freigeben.')
+    (BASE / SHARE_DIR).mkdir(parents=True, exist_ok=True)
+    for old in (BASE / SHARE_DIR).glob('*.json'):          # left behind by a crash (SIGKILL): a recycled pid must not look alive
+        if old.stem.isdigit() and int(old.stem) != os.getpid() and not pid_runs(int(old.stem), 'remote.py'):
+            old.unlink(missing_ok=True)
+    write(f'{SHARE_DIR}/{os.getpid()}.json', {'version': 1, 'name': clean_text(os.environ.get('VIBECODE_WORKSPACE_NAME'), 60).strip(),
+                                              'paths': [path for _name, path in projects]})
+
+
+@contextmanager
+def share_session():
+    """The window's sharing for the lifetime of the terminal: starts as the launcher asked (VIBECODE_WORKSPACE_SHARE=1) and always ends
+    withdrawn, also when the editor closes the terminal (SIGHUP/SIGTERM become a normal exit, so `finally` runs)."""
+    def leave(*_):
+        sys.exit(0)
+    saved = {number: signal.signal(number, leave) for number in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        if os.environ.get('VIBECODE_WORKSPACE_SHARE') == '1' and share_available():
+            share_set(True)
+        yield
+    finally:
+        share_set(False)
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+
+
+def share_row():
+    on = share_on()
+    return switch_row(4, 'Freigabe', 'on' if on else 'off', 'für deine anderen Macs sichtbar' if on else '')
+
+
+def share_loop(input_fn=input, output=print, key_fn=None):
+    """A second window of this Mac: wake and Tailscale belong to the first terminal, only this window's sharing is its own."""
+    choose = key_fn or input_fn
+    while True:
+        clear_screen(output)
+        output(style('VIBECODE KONTROLLTERMINAL', '1'))
+        output('Wachhalten, Apps und Tailscale steuerst du im Kontrollterminal des ersten Fensters.')
+        if share_available():
+            output(share_row())
+        output('')
+        output('  ' + option('q', 'Schließen').lstrip())
+        try:
+            answer = choose('Auswahl: ').strip().lower()
+            if answer == '4' and share_available():
+                share_set(not share_on())
+            elif answer == 'q':
+                return
+            elif answer != '':
+                raise ValueError('Ungültige Auswahl.')
+        except (EOFError, KeyboardInterrupt):
+            output('')
+            return
+        except (ValueError, OSError) as exc:
+            output(f'Fehler: {exc}')
+            try:
+                choose('Weiter mit einer Taste ...')
+            except (EOFError, KeyboardInterrupt):
+                return
+
+
 def control_loop(input_fn=input, output=print, key_fn=None):
     choose = key_fn or input_fn            # menu choices are single keys, durations and names stay full lines
     changed = False
@@ -2203,6 +2290,8 @@ def control_loop(input_fn=input, output=print, key_fn=None):
         output(switch_row(3, 'Tailscale', {'running': 'on', 'off': 'off', 'missing': 'n/a'}[tailscale],
                           style('SSH an', '32') if ssh_listening() else style('SSH aus', '33') + ' · [s] Einstellungen',
                           'nicht installiert' if tailscale == 'missing' else None))
+        if share_available():
+            output(share_row())
         wake_notes(output)
         window_status(output)
         output('')
@@ -2222,6 +2311,8 @@ def control_loop(input_fn=input, output=print, key_fn=None):
                 choose('Weiter mit einer Taste ...')
             elif answer == '3':
                 tailscale_down() if tailscale == 'running' else tailscale_up()
+            elif answer == '4' and share_available():
+                share_set(not share_on())
             elif answer == 's':
                 run('/usr/bin/open', SHARING_PANE, check=False)        # Remote Login needs admin rights: the user switches it there
             elif answer == 'a':
@@ -2246,11 +2337,11 @@ def control_loop(input_fn=input, output=print, key_fn=None):
 
 def control(input_fn=input, output=print, key_fn=None):
     BASE.mkdir(parents=True, exist_ok=True)
-    with (BASE / 'control.lock').open('a+') as lock:
+    with share_session(), (BASE / 'control.lock').open('a+') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            output('Das VibeCode-Kontrollterminal ist bereits geöffnet.')
+            share_loop(input_fn, output, key_fn)               # the first window controls wake and Tailscale; this one only its own sharing
             return
         try:
             install(only_if_loaded=True)

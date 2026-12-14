@@ -84,35 +84,41 @@ function openedUrls(files, result) {
     return (result ?? workspace(files)).settings['vibecodeWorkspace.autoOpenUrls'] ?? [];
 }
 
-function projectSelection(files, { defaults = [], answers }) {
+function projectSelection(files, { defaults = [], answers, names = ['A', 'B'], windows }) {
     const namesFile = path.join(files.dir, 'names.txt');
     const defaultsFile = path.join(files.dir, 'defaults.txt');
-    fs.writeFileSync(namesFile, 'A\nB\n');
+    const windowsFile = path.join(files.dir, 'windows.txt');
+    fs.writeFileSync(namesFile, names.join('\n') + '\n');
     fs.writeFileSync(defaultsFile, defaults.join('\n'));
+    if (windows !== undefined) fs.writeFileSync(windowsFile, windows);
     const source = `
 const answers = ${JSON.stringify(answers)};
 const shown = [];
-function showProjectDialog(alert, checkboxes) {
+function showProjectDialog(alert, checkboxes, windowBoxes) {
     if (!answers.length) throw new Error('Missing scripted dialog answer');
     shown.push({
         names: checkboxes.map(button => ObjC.unwrap(button.title)),
         selected: checkboxes.map(button => button.state === $.NSControlStateValueOn),
+        windows: windowBoxes.map(button => ObjC.unwrap(button.title)),
+        windowTips: windowBoxes.map(button => ObjC.unwrap(button.toolTip)),
+        windowSelected: windowBoxes.map(button => button.state === $.NSControlStateValueOn),
         prompt: ObjC.unwrap(alert.informativeText),
     });
     const answer = answers.shift();
     for (const index of answer.clicks || []) checkboxes[index].performClick(null);
+    for (const index of answer.windowClicks || []) windowBoxes[index].performClick(null);
     return answer.cancel ? $.NSAlertSecondButtonReturn : $.NSAlertFirstButtonReturn;
 }
 ` + selectionSource
         .replace('function run(argv) {', 'function selectRun(argv) {')
-        .replace('alert.runModal', 'showProjectDialog(alert, checkboxes)')
+        .replace('alert.runModal', 'showProjectDialog(alert, checkboxes, windowBoxes)')
         .replace('app.activateIgnoringOtherApps(true);', '') + `
 function run(argv) {
     const selected = selectRun(argv);
     return JSON.stringify({ selected, shown });
 }
 `;
-    return JSON.parse(jxa(source, [namesFile, defaultsFile]));
+    return JSON.parse(jxa(source, windows === undefined ? [namesFile, defaultsFile] : [namesFile, defaultsFile, windowsFile]));
 }
 
 test('project checkboxes allow independent clicks and preserve the previous selection', (t) => {
@@ -124,6 +130,48 @@ test('project checkboxes allow independent clicks and preserve the previous sele
 
     const toggled = projectSelection(files, { defaults: ['A', 'B'], answers: [{ clicks: [0] }] });
     assert.equal(toggled.selected, 'B');
+});
+
+// Fenster, die ein anderer eigener Mac offen hat: Zeilen "Bezeichnung<TAB>Projektname".
+const WINDOWS = 'Demo (studio)\tA [SSH: studio]\nDemo (studio)\tB [SSH: studio]\nC [SSH: studio] (studio)\tC [SSH: studio]\n';
+const SSH_NAMES = ['A', 'B', 'A [SSH: studio]', 'B [SSH: studio]', 'C [SSH: studio]'];
+
+test('shared windows of other Macs come first, one checkbox per window, repositories keep their own', (t) => {
+    const files = fixture(t);
+    const shown = projectSelection(files, { names: SSH_NAMES, windows: WINDOWS, defaults: ['B'], answers: [{ clicks: [0] }] });
+    assert.deepEqual(shown.shown[0].windows, ['Demo (studio)', 'C [SSH: studio] (studio)']);
+    assert.deepEqual(shown.shown[0].windowTips, ['A [SSH: studio], B [SSH: studio]', 'C [SSH: studio]']);
+    assert.deepEqual(shown.shown[0].windowSelected, [false, false]);
+    assert.deepEqual(shown.shown[0].names, SSH_NAMES);
+    assert.deepEqual(shown.shown[0].selected, [false, true, false, false, false]);   // the previous selection still applies to repositories
+    assert.match(shown.shown[0].prompt, /Oben stehen Fenster/);
+    assert.equal(shown.selected, 'A\nB');
+});
+
+test('a checked window selects all of its projects, once, after the checked repositories', (t) => {
+    const files = fixture(t);
+    const result = (answer, extra = {}) => projectSelection(files, { names: SSH_NAMES, windows: WINDOWS, answers: [answer], ...extra }).selected;
+    assert.equal(result({ windowClicks: [0] }), 'A [SSH: studio]\nB [SSH: studio]');
+    assert.equal(result({ windowClicks: [0, 1] }), 'A [SSH: studio]\nB [SSH: studio]\nC [SSH: studio]');
+    // A repository that is also part of the window counts once, and repositories come first.
+    assert.equal(result({ clicks: [1, 3], windowClicks: [0] }), 'B\nB [SSH: studio]\nA [SSH: studio]');
+    // A window alone satisfies "at least one project"; nothing checked does not.
+    const retried = projectSelection(files, { names: SSH_NAMES, windows: WINDOWS, answers: [{}, { windowClicks: [1] }] });
+    assert.equal(retried.selected, 'C [SSH: studio]');
+    assert.equal(retried.shown.length, 2);
+});
+
+test('shared windows ignore malformed lines, need no file, and may be offered without any repository', (t) => {
+    const files = fixture(t);
+    const lines = 'Fremd\tNur im Fenster\nkaputt ohne Tab\n\t\nFremd\tA\n';
+    const shown = projectSelection(files, { windows: lines, answers: [{ windowClicks: [0] }] });
+    assert.deepEqual(shown.shown[0].windows, ['Fremd']);                               // a window need not be in the repository list
+    assert.equal(shown.selected, 'Nur im Fenster\nA');
+    const only = projectSelection(files, { names: [], windows: lines, answers: [{ windowClicks: [0] }] });   // quick open of a folder without repositories
+    assert.deepEqual([only.shown[0].names, only.selected], [[], 'Nur im Fenster\nA']);
+    assert.equal(projectSelection(files, { names: [], windows: '', answers: [] }).selected, '');                  // nothing at all: no dialog
+    assert.doesNotMatch(projectSelection(files, { answers: [{ clicks: [0] }] }).shown[0].prompt, /Oben stehen Fenster/);
+    assert.deepEqual(projectSelection(files, { windows: '', answers: [{ clicks: [0] }] }).shown[0].windows, []);
 });
 
 test('project selection requires a checked project and supports cancellation', (t) => {
@@ -517,6 +565,8 @@ source "$1"
     assert.equal(controlTask.options.env.VIBECODE_REMOTE_DIR, path.join(files.dir, 'remote'));
     assert.deepEqual(JSON.parse(controlTask.options.env.VIBECODE_WORKSPACE_PROJECTS),
         [{ name: 'A', path: files.a }, { name: 'B', path: files.b }]);
+    assert.equal(controlTask.options.env.VIBECODE_WORKSPACE_SHARE, '0');         // nichts angefragt: das Fenster startet nicht freigegeben
+    assert.equal(controlTask.options.env.VIBECODE_WORKSPACE_NAME, '');
     assert.equal(defaultWorkspace.settings['vibecodeWorkspace.autoStartTasks'].at(-1), controlTask.label);
     assert.equal(controlTask.presentation.close, true);
     assert.equal(fs.existsSync(path.join(files.dir, 'remote', 'config.json')), false);
@@ -701,6 +751,19 @@ test('workspaces group remote repos by SSH host with matching Git folders and te
     assert.equal(remoteOnly[0].tasks.tasks.length, 1);
     assert.equal(remoteOnly[0].settings['vibecodeWorkspace.autoStartTerminals'], undefined);
     assert.equal(remoteOnly[0].settings['vibecodeWorkspace.autoStartTasks'], undefined);
+});
+
+test('--share and --workspace reach the control terminal of local windows only', t => {
+    const files = fixture(t);
+    const a = 'vscode-remote://ssh-remote+spark/home/user/A';
+    fs.appendFileSync(files.projects, `Remote A\t${a}\n`);
+    const results = workspace(files, { selected: ['A', 'B', 'Remote A'], all: true, env: {
+        CONTROL_TERMINAL_ENABLED_VALUE: 'true', CONTROL_SCRIPT_VALUE: '/local/remote.py', SHARE_VALUE: 'true', SHARE_NAME_VALUE: "Mein 'Demo'" } });
+    const control = results[0].tasks.tasks.find(task => task.label === 'VibeCode · Wachhalten + Apps');
+    assert.equal(control.options.env.VIBECODE_WORKSPACE_SHARE, '1');
+    assert.equal(control.options.env.VIBECODE_WORKSPACE_NAME, "Mein 'Demo'");   // der Name kommt unverändert an (Anzeige, nie Befehl)
+    assert.deepEqual(JSON.parse(control.options.env.VIBECODE_WORKSPACE_PROJECTS).map(project => project.name), ['A', 'B']);
+    assert.ok(results[1].tasks.tasks.every(task => task.label !== 'VibeCode · Wachhalten + Apps'));   // ein SSH-Fenster hat kein Kontrollterminal
 });
 
 test('full launcher keeps offline remote entries, installs Remote SSH and opens each workspace through LaunchServices', t => {

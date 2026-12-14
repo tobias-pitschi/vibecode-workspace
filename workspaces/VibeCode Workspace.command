@@ -85,12 +85,23 @@ fi
 # gespeicherte Workspaces und ihre Schreibtisch-Shortcuts direkt.
 # --local-dev ANBIETER MODELL CLI startet zusätzlich Local Dev (lokaler Modellserver mit Agent) als Terminal im
 # ersten lokalen Repository der Auswahl. Ein Workspace speichert diese drei Werte.
+# --share meldet die Fenster dieses Starts im Kontrollterminal als "freigegeben" (andere eigene Macs sehen sie dann beim Quick-Öffnen);
+# --workspace NAME ist der Name, unter dem sie dort erscheinen (nur Anzeige, leer = die Repository-Namen).
 PRESELECTED_PROJECTS=()
 LOCAL_DEV_REQUEST=()
-while [[ "${1:-}" == "--project" || "${1:-}" == "--local-dev" ]]; do
+SHARE_REQUEST=false
+SHARE_NAME=""
+while [[ "${1:-}" == "--project" || "${1:-}" == "--local-dev" || "${1:-}" == "--share" || "${1:-}" == "--workspace" ]]; do
   if [[ "$1" == "--project" ]]; then
     [[ -n "${2:-}" ]] || { print -u2 'Fehler: --project braucht einen Projektnamen.'; exit 2; }
     PRESELECTED_PROJECTS+=("$2")
+    shift 2
+  elif [[ "$1" == "--share" ]]; then
+    SHARE_REQUEST=true
+    shift
+  elif [[ "$1" == "--workspace" ]]; then
+    [[ -n "${2:-}" ]] || { print -u2 'Fehler: --workspace braucht einen Namen.'; exit 2; }
+    SHARE_NAME="$2"
     shift 2
   else
     [[ -n "${2:-}" && -n "${3:-}" && -n "${4:-}" ]] || { print -u2 'Fehler: --local-dev braucht Anbieter, Modell und CLI.'; exit 2; }
@@ -218,6 +229,7 @@ TMP_TERMINALS="$(mktemp)"
 TMP_DEFAULTS="$(mktemp)"
 TMP_WORKSPACES="$(mktemp)"
 TMP_REMOTE_PROJECTS="$(mktemp)"
+TMP_SHARED="$(mktemp)"
 # true = der Fehler wurde dem Benutzer schon erklärt; kein zweiter, allgemeiner Alarm.
 HANDLED_ERROR=false
 
@@ -225,7 +237,7 @@ finish_launcher() {
   local exit_code=$?
   trap - EXIT
 
-  /bin/rm -f "$TMP_NAMES" "$TMP_SELECTED" "$TMP_CONFIG" "$TMP_TERMINALS" "$TMP_DEFAULTS" "$TMP_WORKSPACES" "$TMP_REMOTE_PROJECTS"
+  /bin/rm -f "$TMP_NAMES" "$TMP_SELECTED" "$TMP_CONFIG" "$TMP_TERMINALS" "$TMP_DEFAULTS" "$TMP_WORKSPACES" "$TMP_REMOTE_PROJECTS" "$TMP_SHARED"
 
   if (( exit_code != 0 )); then
     if [[ "$HANDLED_ERROR" != "true" ]]; then
@@ -342,6 +354,23 @@ if [[ -f "$CONFIG_DIR/remote-hosts.json" && -f "$SCRIPT_DIR/remote-hosts.py" ]];
   fi
 fi
 
+# Fenster, die andere eigene Macs gerade offen haben und freigeben (Kontrollterminal, Taste 4). Sie stammen aus dem Cache der
+# Repository-Suche, hier wird nie ein SSH-Host befragt. Ihre Repositories sind gewöhnliche Remote-Projekte (dieselbe Adresse wie in
+# der Suche, also kein Duplikat); TMP_SHARED merkt sich je Projekt, zu welchem Fenster es gehört (Bezeichnung<TAB>Projektname).
+if [[ -f "$CONFIG_DIR/remote-hosts.json" && -f "$SCRIPT_DIR/remote-hosts.py" ]]; then
+  if shared_windows="$(python3 "$SCRIPT_DIR/remote-hosts.py" sessions "$CONFIG_DIR")"; then
+    while IFS=$'\t' read -r shared_label shared_name shared_uri; do
+      [[ -n "$shared_label" && -n "$shared_name" && -n "$shared_uri" ]] || continue
+      add_project "$shared_name" "$shared_uri"
+      if [[ -n "${PROJECT_NAME_BY_PATH[$shared_uri]-}" ]]; then
+        printf '%s\t%s\n' "$shared_label" "${PROJECT_NAME_BY_PATH[$shared_uri]}" >> "$TMP_SHARED"
+      fi
+    done <<< "$shared_windows"
+  else
+    print -u2 'Geteilte Fenster anderer Macs konnten nicht gelesen werden. Die übrigen Projekte bleiben verfügbar.'
+  fi
+fi
+
 # Diagnosemodus für Installation und Konfiguration, ohne Fenster zu öffnen.
 if [[ "${1:-}" == "--check" ]]; then
   for required_command in osascript rm mktemp; do
@@ -444,7 +473,7 @@ elif (( ${#PRESELECTED_PROJECTS[@]} )); then
     fi
   fi
 else
-  osascript -l JavaScript "$SCRIPT_DIR/project-selection.js" "$TMP_NAMES" "$TMP_DEFAULTS" > "$TMP_SELECTED"
+  osascript -l JavaScript "$SCRIPT_DIR/project-selection.js" "$TMP_NAMES" "$TMP_DEFAULTS" "$TMP_SHARED" > "$TMP_SELECTED"
 fi
 
 # Abgebrochen / nichts gewählt.
@@ -512,6 +541,8 @@ LOCAL_DEV_SCRIPT_VALUE="$LOCAL_DEV_SCRIPT" \
 LOCAL_DEV_PROVIDER_VALUE="${LOCAL_DEV_REQUEST[1]:-}" \
 LOCAL_DEV_MODEL_VALUE="${LOCAL_DEV_REQUEST[2]:-}" \
 LOCAL_DEV_FRAMEWORK_VALUE="${LOCAL_DEV_REQUEST[3]:-}" \
+SHARE_VALUE="$SHARE_REQUEST" \
+SHARE_NAME_VALUE="$SHARE_NAME" \
 osascript -l JavaScript - "$TMP_SELECTED" "$TMP_CONFIG" "$TMP_TERMINALS" "$WORKSPACE_PATH" "$CONFIG_DIR/terminals.json" "$TMP_WORKSPACES" <<'JXA'
 ObjC.import("Foundation");
 
@@ -597,6 +628,9 @@ function run(argv) {
     const localDev = Object.fromEntries(["SCRIPT", "PROVIDER", "MODEL", "FRAMEWORK"].map((name) =>
         [name.toLowerCase(), ObjC.unwrap(environment.objectForKey(`LOCAL_DEV_${name}_VALUE`) || $(""))]));
     const localDevEnabled = Object.values(localDev).every((value) => value);
+    // Freigabe für andere eigene Macs: das Kontrollterminal des Fensters bekommt Start-Zustand und Anzeigenamen.
+    const shareValue = ObjC.unwrap(environment.objectForKey("SHARE_VALUE") || $("false"));
+    const shareName = ObjC.unwrap(environment.objectForKey("SHARE_NAME_VALUE") || $(""));
     const shellQuote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
     // Ein Preset-Terminal vom Typ „Local Dev“: der gespeicherte Befehl trägt nur Platzhalter, hier kommen die Pfade dieses Macs hinein.
     // Auf einem SSH-Host oder ohne das Modul bleibt ein Terminal mit dem Grund (so sieht man, warum nichts startet).
@@ -798,6 +832,8 @@ function run(argv) {
                     env: {
                         VIBECODE_REMOTE_DIR: controlConfigDir,
                         VIBECODE_WORKSPACE_PROJECTS: JSON.stringify(group.map((name) => ({ name, path: locations.get(name).path }))),
+                        VIBECODE_WORKSPACE_SHARE: String(shareValue).toLowerCase() === "true" ? "1" : "0",
+                        VIBECODE_WORKSPACE_NAME: shareName,
                     },
                 },
                 icon: { id: "terminal", color: "terminal.ansiYellow" },

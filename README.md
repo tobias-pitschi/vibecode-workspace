@@ -71,6 +71,18 @@ Namen des Workspaces auf dem Schreibtisch. Ein Doppelklick startet den Workspace
   Ein gespeicherter Eintrag, den es nicht mehr gibt, bleibt im Menü als „(nicht verfügbar)“ stehen und wird nicht stillschweigend
   gelöscht. Im Terminal: `./VibeCode\ Workspace.command save … --local-dev-provider=P --local-dev-model=M --local-dev-framework=F`
   (oder `--no-local-dev`); ohne diese Angaben bleibt Local Dev beim Bearbeiten unverändert.
+- **Fenster für deine anderen Macs freigeben** (z. B. vom Laptop auf dem Mac Studio arbeiten). Läuft auf dem Studio ein Workspace-Fenster,
+  zeigt das **Kontrollterminal** („VibeCode · Wachhalten + Apps“, dort stehen auch Wachhalten, Tailscale und SSH) die Zeile **[4] Freigabe**:
+  Taste 4 schaltet dieses Fenster für deine anderen Macs sichtbar oder unsichtbar. Sichtbar ist es nur, **solange das Fenster offen
+  ist**: Schließt du es (oder das Terminal), verschwindet es überall, auch bei gespeicherten Workspaces. Wer die Freigabe nicht jedes
+  Mal schalten will: das Kästchen **Freigeben** in der Zeile eines Workspaces (er startet dann freigegeben) oder unten **Alle
+  Workspaces** (jedes Fenster startet freigegeben, auch Quick-Öffnen und „Einmaliger Workspace…“). Auf dem Laptop zeigt der Dialog
+  eines Ordner-Quick-Shortcuts (und „Einmaliger Workspace…“) darüber **„Offen auf anderen Macs“**: ein Häkchen öffnet deren
+  Repositories per Remote-SSH auf dem Studio. Der Dialog fragt dafür den Studio kurz selbst (bis zu 15 Sekunden, wenn er nicht
+  antwortet; dann fehlt nur dieser Abschnitt). **Voraussetzung:** der Studio ist auf dem Laptop als Remote-Ordner eingerichtet
+  (Projekte → **Remote-Ordner hinzufügen…**, SSH per Tailscale). Es wird nur ein Name und die Liste der lokalen Repository-Pfade des
+  Fensters freigegeben, keine Inhalte; Presets und Local Dev des Studios gelten auf dem Laptop nicht. Im Terminal:
+  `./VibeCode\ Workspace.command workspace-share --name NAME on|off` und `settings share-all on|off`.
 - Umbenennen, Häkchen entfernen oder Löschen aktualisiert den Alias mit.
 - Eine fremde Datei mit demselben Namen auf dem Schreibtisch wird **nie** überschrieben oder gelöscht;
   stattdessen gibt es eine Fehlermeldung und nichts wird gespeichert.

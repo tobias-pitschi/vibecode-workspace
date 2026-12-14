@@ -44,6 +44,7 @@ osascript() {
     print -r -- "\${(j: | :)@}" >> "$OSA_LOG"
     if [[ "\${3:-}" == */project-selection.js ]]; then
         print -r -- DIALOG >> "$OSA_LOG"
+        if [[ -n "\${6:-}" ]]; then print -r -- WINDOWS >> "$OSA_LOG"; cat "$6" >> "$OSA_LOG"; fi    # 3. Argument des Dialogs: geteilte Fenster
         print -r -- A
     elif [[ "\${1:-}" == "-l" ]]; then
         /usr/bin/osascript "$@"
@@ -126,6 +127,22 @@ test('only missing projects: alert, non-zero exit and no workspace is written', 
     assert.ok(!fs.existsSync(files.workspace));
 });
 
+test('--share and --workspace are read next to --project and a missing name is a usage error', (t) => {
+    const files = fixture(t);
+    fs.writeFileSync(path.join(files.dir, 'remote.py'), '');                       // damit das Kontrollterminal der Fenster angelegt wird
+    const result = launch(files, '--project', 'A', '--share', '--workspace', 'Mein Demo', '--project', 'B');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(folders(files).sort(), [files.a, files.b].sort());
+    const control = JSON.parse(fs.readFileSync(files.workspace, 'utf8')).tasks.tasks.find((task) => task.label === 'VibeCode · Wachhalten + Apps');
+    assert.equal(control.options.env.VIBECODE_WORKSPACE_SHARE, '1');
+    assert.equal(control.options.env.VIBECODE_WORKSPACE_NAME, 'Mein Demo');
+    assert.equal(launch(files, '--workspace').status, 2);
+    assert.match(launch(files, '--workspace').stderr, /--workspace braucht einen Namen/);
+    assert.equal(launch(files, '--project', 'A').status, 0);                         // ohne die Flags: nicht freigegeben
+    const plain = JSON.parse(fs.readFileSync(files.workspace, 'utf8')).tasks.tasks.find((task) => task.label === 'VibeCode · Wachhalten + Apps');
+    assert.deepEqual([plain.options.env.VIBECODE_WORKSPACE_SHARE, plain.options.env.VIBECODE_WORKSPACE_NAME], ['0', '']);
+});
+
 test('--project without a name is a usage error', (t) => {
     const files = fixture(t);
     assert.equal(launch(files, '--project').status, 2);
@@ -149,7 +166,13 @@ function withHosts(files) {
     fs.writeFileSync(path.join(files.dir, 'remote-hosts.json'),
         '{"version": 1, "hosts": [{"host": "spark", "root": "~/p"}]}');
     fs.writeFileSync(path.join(files.dir, 'remote-hosts.py'), `import pathlib, sys
-pathlib.Path(sys.argv[0]).with_name('hosts-args.txt').write_text(' '.join(sys.argv[3:]))   # argv: Skript, discover, Konfigordner, Flags …
+here = pathlib.Path(sys.argv[0]).parent
+if sys.argv[1] == 'sessions':      # geteilte Fenster anderer Macs: Zeilen aus sessions.tsv, "sessions.fail" lässt den Aufruf scheitern
+    if (here / 'sessions.fail').exists():
+        sys.exit(1)
+    sys.stdout.write((here / 'sessions.tsv').read_text() if (here / 'sessions.tsv').exists() else '')
+    sys.exit(0)
+(here / 'hosts-args.txt').write_text(' '.join(sys.argv[3:]))   # argv: Skript, discover, Konfigordner, Flags …
 print('repo [SSH: spark]\\tvscode-remote://ssh-remote+spark/home/example/repo')
 `);
     return files;
@@ -182,6 +205,59 @@ test('Auskünfte befragen nie SSH-Hosts, ein normaler Start schon', (t) => {
     fs.rmSync(files.argsFile, { force: true });
     assert.equal(launch(files, '--project', 'A').status, 0);
     assert.equal(fs.readFileSync(files.argsFile, 'utf8'), '');                      // live suchen
+});
+
+// ------------------------------------------------------------------ geteilte Fenster anderer Macs
+
+const SPARK_REPO = 'vscode-remote://ssh-remote+spark/home/example/repo';          // dieselbe Adresse, die die Host-Suche liefert
+const SPARK_EXTRA = 'vscode-remote://ssh-remote+spark/home/example/extra';
+const SHARED_ROWS = `Demo (studio)\trepo [SSH: spark]\t${SPARK_REPO}\nDemo (studio)\textra [SSH: spark]\t${SPARK_EXTRA}\n`;
+
+test('geteilte Fenster: ihre Repositories sind gewöhnliche Projekte, ein bekanntes wird nicht doppelt geführt', (t) => {
+    const files = withHosts(fixture(t));
+    fs.writeFileSync(path.join(files.dir, 'sessions.tsv'), SHARED_ROWS);
+    const result = launch(files, '--list-projects');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split('\n'), ['A', 'B', 'repo [SSH: spark]', 'extra [SSH: spark]']);
+    const paths = launch(files, '--list-paths').stdout.trim().split('\n').map((line) => line.split('\t'));
+    assert.deepEqual(paths.slice(2), [['repo [SSH: spark]', SPARK_REPO], ['extra [SSH: spark]', SPARK_EXTRA]]);
+    // Und per --project startbar wie jedes Remote-Projekt (beide liegen auf demselben Host: ein Remote-Workspace).
+    assert.equal(launch(files, '--project', 'extra [SSH: spark]').status, 0);
+    const remote = fs.readdirSync(files.dir).find((name) => /-SSH-spark\.code-workspace$/.test(name));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(files.dir, remote), 'utf8')).folders[0].uri, SPARK_EXTRA);
+});
+
+test('geteilte Fenster: der Auswahldialog bekommt sie als Bezeichnung und Launcher-Projektname', (t) => {
+    const files = withHosts(fixture(t));
+    fs.writeFileSync(path.join(files.dir, 'sessions.tsv'), SHARED_ROWS);
+    assert.equal(launch(files).status, 0);
+    assert.match(log(files), /WINDOWS\nDemo \(studio\)\trepo \[SSH: spark\]\nDemo \(studio\)\textra \[SSH: spark\]\n/);
+});
+
+test('geteilte Fenster: ohne sie bleibt die Datei für den Dialog leer, ein Fehler beim Lesen stoppt nichts', (t) => {
+    const files = withHosts(fixture(t));
+    assert.equal(launch(files).status, 0);
+    assert.match(log(files), /DIALOG\nWINDOWS\n-l \| JavaScript \| - \|/);                // die Datei wird übergeben, ist aber leer
+    fs.writeFileSync(path.join(files.dir, 'sessions.fail'), '');
+    const failed = launch(files, '--list-projects');
+    assert.equal(failed.status, 0);
+    assert.match(failed.stderr, /Geteilte Fenster anderer Macs konnten nicht gelesen werden/);
+    assert.deepEqual(failed.stdout.trim().split('\n'), ['A', 'B', 'repo [SSH: spark]']);
+});
+
+test('geteilte Fenster: der Cache wird nur gelesen, nie ein SSH-Host befragt', (t) => {
+    const files = fixture(t);
+    fs.copyFileSync(path.join(root, 'workspaces', 'remote-hosts.py'), path.join(files.dir, 'remote-hosts.py'));
+    fs.writeFileSync(path.join(files.dir, 'remote-hosts.json'), JSON.stringify({ version: 1, hosts: [{ host: 'offline', root: '/repos' }] }));
+    fs.writeFileSync(path.join(files.dir, 'remote-repositories.json'), JSON.stringify({ version: 1, hosts: { offline: {
+        root: '/repos', paths: ['/repos/app'], sessions: [{ name: 'Demo', paths: ['/repos/app', '/elsewhere/tool'] }] } } }));
+    const connected = path.join(files.dir, 'ssh-called');
+    fs.writeFileSync(path.join(files.dir, 'ssh'), `#!/bin/sh\n/usr/bin/touch ${quote(connected)}\nexit 1\n`, { mode: 0o755 });
+    fs.appendFileSync(path.join(files.dir, 'config.local.zsh'), `export PATH=${quote(files.dir)}:$PATH\n`);
+    const result = launch(files, '--list-projects');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split('\n'), ['A', 'B', 'app [SSH: offline]', 'tool [SSH: offline]']);
+    assert.ok(!fs.existsSync(connected));
 });
 
 // ------------------------------------------------------------------ lokale Suchordner

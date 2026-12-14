@@ -1027,6 +1027,197 @@ class CoreTests(unittest.TestCase):
             self.cli('open-workspace')
         self.assertIn('open-workspace', core.usage([]))
 
+    # --- Freigabe für andere Macs --------------------------------------------------------------------
+
+    def test_sharing_flags_are_checked_as_booleans_and_a_corrupt_store_is_never_overwritten(self):
+        path = self.config / 'workspaces.json'
+        self.config.mkdir()
+        for flag in ('"ja"', '1', 'null', '[]'):
+            for content in (f'{{"version": 1, "workspaces": [{{"name": "A", "projects": ["x"], "shortcut": false, "shared": {flag}}}]}}',
+                            f'{{"version": 1, "workspaces": [], "shareAll": {flag}}}'):
+                path.write_text(content)
+                for attempt in (core.read_store, lambda: self.save('Neu'), lambda: core.set_workspace_shared('A', True),
+                                lambda: core.setting_action('share-all', True)):
+                    with self.assertRaises(ValueError, msg=content):
+                        attempt()
+                self.assertEqual(path.read_text(), content)
+                self.assertFalse(core.share_all())                                       # kaputt heißt hier nur: nicht freigeben
+
+    def test_a_workspace_can_be_shared_and_editing_or_renaming_keeps_it(self):
+        self.save('Demo', ['A'])
+        self.save('Solo', ['B'])
+        core.set_workspace_shared('demo', True)
+        self.assertEqual([(w['name'], w.get('shared')) for w in core.read_store()['workspaces']], [('Demo', True), ('Solo', None)])
+        self.save('Demo', ['A', 'B'], rename_from='Demo')                                  # der Bearbeiten-Dialog kennt das Flag nicht
+        self.save('Demo 2', ['A', 'B'], rename_from='Demo')
+        self.assertEqual(core.find(core.read_store(), 'Demo 2')['shared'], True)
+        self.assertNotIn('shared', core.find(core.read_store(), 'Solo'))
+        core.set_workspace_shared('Demo 2', False)
+        self.assertNotIn('shared', core.find(core.read_store(), 'Demo 2'))                 # aus = Schlüssel weg, nicht false
+        for bad in ('ja', None, 1):
+            with self.assertRaisesRegex(ValueError, 'nur „an“ und „aus“'):
+                core.set_workspace_shared('Demo 2', bad)
+        with self.assertRaisesRegex(ValueError, 'gibt es nicht'):
+            core.set_workspace_shared('Gibt es nicht', True)
+
+    def test_share_all_is_a_global_setting_next_to_the_workspaces(self):
+        self.save('Demo', ['A'])
+        self.assertFalse(core.share_all())
+        core.setting_action('share-all', True)
+        self.assertTrue(core.share_all())
+        self.assertEqual([w['name'] for w in core.read_store()['workspaces']], ['Demo'])    # die Workspaces bleiben
+        self.save('Neu', ['B'])                                                             # und Speichern lässt die Einstellung stehen
+        self.assertTrue(core.share_all())
+        core.setting_action('share-all', False)
+        self.assertNotIn('shareAll', core.read_store())
+        with self.assertRaisesRegex(ValueError, 'ein- oder ausgeschaltet'):
+            core.setting_action('share-all', 'ja')
+
+    def test_every_start_path_tells_the_launcher_to_share_and_under_which_name(self):
+        self.save('Demo', ['A', 'B'])
+        self.assertEqual(core.launcher_argv(core.require('Demo')), [str(core.LAUNCHER), '--project', 'A', '--project', 'B'])   # nichts angefragt
+        core.set_workspace_shared('Demo', True)
+        shared = [str(core.LAUNCHER), '--project', 'A', '--project', 'B', '--share', '--workspace', 'Demo']
+        self.assertEqual(core.launcher_argv(core.require('Demo')), shared)
+        with patch.object(core.os, 'execv') as execv:
+            core.run_workspace('Demo')
+        execv.assert_called_once_with(str(core.LAUNCHER), shared)                          # Schreibtisch-Shortcut
+        with patch.object(core.subprocess, 'Popen') as popen:
+            core.start_workspace('Demo')
+        self.assertEqual(popen.call_args.args[0], shared)                                  # Starten im Fenster
+        with patch.object(core, 'list_projects', return_value=['A', 'B']), patch.object(core, 'pick_projects', return_value=['B']), \
+             patch.object(core.os, 'execv') as execv:
+            core.open_workspace('Demo')
+        execv.assert_called_once_with(str(core.LAUNCHER), [str(core.LAUNCHER), '--project', 'B', '--share', '--workspace', 'Demo'])   # Quick-Öffnen
+        # Ohne eigenes Häkchen gilt „Alle Workspaces“: Ordner-Quick-Öffnen und der einmalige Workspace haben keinen Namen.
+        self.save('Solo', ['A'])
+        core.set_workspace_shared('Demo', False)
+        core.setting_action('share-all', True)
+        self.assertEqual(core.launcher_argv(core.require('Solo')), [str(core.LAUNCHER), '--project', 'A', '--share', '--workspace', 'Solo'])
+        self.assertEqual(core.launcher_argv({'projects': ['A']}), [str(core.LAUNCHER), '--project', 'A', '--share'])
+
+    def test_the_one_off_launch_entry_gets_share_only_with_share_all(self):
+        entry = {'id': 'launch', 'run': ['/bin/launch'], 'dir': '/m'}
+        seen = []
+        with patch.object(core, 'module_entries', return_value=[entry]), \
+             patch.object(core, 'open_in_terminal', side_effect=seen.append), patch.object(core.os, 'execvp', side_effect=lambda f, a: seen.append(a)):
+            self.cli('open', 'launch')
+            self.cli('launch')
+            core.setting_action('share-all', True)
+            self.cli('open', 'launch')
+            self.cli('launch')
+        self.assertEqual(seen, [['/bin/launch'], ['/bin/launch'], ['/bin/launch', '--share'], ['/bin/launch', '--share']])
+
+    def test_command_line_shares_a_workspace_and_all_workspaces_and_state_and_list_show_it(self):
+        self.save('Demo', ['A'])
+        self.save('Solo', ['B'])
+        self.assertEqual(self.cli('workspace-share', '--name=Demo', 'on')[1].strip(), 'Freigabe an: dieser Workspace startet für deine anderen Macs sichtbar.')
+        self.assertEqual(self.cli('list')[1].splitlines(), ['Demo\tA\t-\tFreigabe', 'Solo\tB\t-'])
+        self.cli('settings', 'share-all', 'on')
+        with patch.object(core, 'list_project_paths', return_value=[('A', '/a'), ('B', '/b')]), \
+             patch.object(core, 'ssh_state', return_value={'available': False, 'hosts': []}), \
+             patch.object(core, 'presets_state', return_value={'available': False}), \
+             patch.object(core, 'folder_state', return_value={'local': []}), \
+             patch.object(core, 'wake_state', return_value=None):
+            state = core.state()
+        self.assertEqual([(w['name'], w['shared']) for w in state['workspaces']], [('Demo', True), ('Solo', False)])
+        self.assertTrue(state['shareAll'])
+        self.assertEqual(self.cli('workspace-share', '--name=Demo', 'off')[1].strip(), 'Freigabe aus.')
+        self.assertEqual(self.cli('settings', 'share-all', 'off')[0], 0)
+        for bad in (['workspace-share', 'on'], ['workspace-share', '--name=Demo', 'vielleicht'], ['settings', 'share-all', 'x']):
+            with self.assertRaises(SystemExit):
+                self.cli(*bad)
+        self.assertIn('workspace-share', core.usage([]))
+        self.assertIn('share-all', core.usage([]))
+
+    # --- Quick-Öffnen mit Fenstern anderer Macs ---------------------------------------------------------------------
+
+    STUDIO_REPO = 'vscode-remote://ssh-remote+user@studio/Users/example/example-api'
+    STUDIO_WEB = 'vscode-remote://ssh-remote+user@studio/Users/example/example-web'
+
+    def hosts_module(self, rows='', code=0, refreshed=None):
+        """Answers for the hosts module: `discover` (live search, recorded) and `sessions` (the cached windows)."""
+        def reply(entry, args, timeout=60):
+            self.assertEqual(entry, 'hosts')
+            if args[0] == 'discover':
+                (refreshed if refreshed is not None else []).append(args)
+                if code == 'timeout':
+                    raise subprocess.TimeoutExpired('x', 1)
+                return {'code': 0, 'out': '', 'err': ''}
+            return {'code': code if code != 'timeout' else 0, 'out': rows, 'err': ''}
+        return patch.object(core, 'call_module', side_effect=reply)
+
+    def host_setup(self):
+        self.config.mkdir(exist_ok=True)
+        (self.config / 'remote-hosts.json').write_text('{"version": 1, "hosts": []}')
+        return patch.object(core, 'module_entries', return_value=[{'id': 'hosts', 'run': ['x']}])
+
+    def test_the_folder_dialog_offers_the_windows_other_macs_have_open_after_asking_the_hosts_live(self):
+        folder = self.tmp / 'Github'
+        known = [('a', str(folder / 'a')), ('example-api [SSH: user@studio]', self.STUDIO_REPO),
+                 ('example-web [SSH: user@studio]', self.STUDIO_WEB)]
+        rows = (f'Demo (studio)\texample-api [SSH: user@studio]\t{self.STUDIO_REPO}\n'
+                f'Demo (studio)\texample-web [SSH: user@studio]\t{self.STUDIO_WEB}\n'
+                'Fremd (x)\tunbekannt\tvscode-remote://ssh-remote+x/nicht/bekannt\n')       # der Launcher kennt es nicht: weglassen
+        refreshed = []
+        with self.host_setup(), self.hosts_module(rows, refreshed=refreshed), patch.object(core, 'list_project_paths', return_value=known), \
+             patch.object(core, 'pick_projects', return_value=['example-web [SSH: user@studio]']) as pick, patch.object(core.os, 'execv') as execv:
+            core.open_folder(str(folder))
+        self.assertEqual(refreshed, [['discover', str(self.config)]])                          # live, vor der Liste
+        self.autostart.assert_any_call(None)                                                   # Tailscale zuerst
+        pick.assert_called_once_with(['a'], [('Demo (studio)', 'example-api [SSH: user@studio]'),
+                                             ('Demo (studio)', 'example-web [SSH: user@studio]')])
+        execv.assert_called_once_with(str(core.LAUNCHER), [str(core.LAUNCHER), '--project', 'example-web [SSH: user@studio]'])
+
+    def test_the_folder_dialog_works_without_local_repositories_when_a_window_is_shared(self):
+        rows = f'Demo (studio)\texample-api [SSH: user@studio]\t{self.STUDIO_REPO}\n'
+        with self.host_setup(), self.hosts_module(rows), \
+             patch.object(core, 'list_project_paths', return_value=[('example-api [SSH: user@studio]', self.STUDIO_REPO)]), \
+             patch.object(core, 'pick_projects', return_value=[]) as pick, patch.object(core.os, 'execv') as execv:
+            self.assertEqual(core.open_folder(str(self.tmp / 'leer')), [])
+        pick.assert_called_once_with([], [('Demo (studio)', 'example-api [SSH: user@studio]')])
+        execv.assert_not_called()
+
+    def test_an_unreachable_host_or_a_failing_module_never_stops_the_folder_dialog(self):
+        folder = self.tmp / 'Github'
+        known = [('a', str(folder / 'a'))]
+        for kind in ('timeout', 1):
+            with self.subTest(kind=kind), self.host_setup(), self.hosts_module('', code=kind), \
+                 patch.object(core, 'list_project_paths', return_value=known), \
+                 patch.object(core, 'pick_projects', return_value=['a']) as pick, patch.object(core.os, 'execv') as execv:
+                core.open_folder(str(folder))
+            pick.assert_called_once_with(['a'])                                                # wie vorher: ohne Fenster
+            execv.assert_called_once()
+
+    def test_without_ssh_hosts_the_folder_dialog_never_calls_the_hosts_module(self):
+        folder = self.tmp / 'Github'
+        with patch.object(core, 'call_module') as module, patch.object(core, 'list_project_paths', return_value=[('a', str(folder / 'a'))]), \
+             patch.object(core, 'pick_projects', return_value=['a']), patch.object(core.os, 'execv'):
+            core.open_folder(str(folder))
+        module.assert_not_called()
+        self.assertEqual(self.autostart.call_args_list, [unittest.mock.call(['a'])])           # nur der übliche Aufruf beim Start
+
+    def test_a_folder_without_repositories_and_without_windows_still_reports_it(self):
+        with self.host_setup(), self.hosts_module(''), patch.object(core, 'list_project_paths', return_value=[('x', '/anderswo/x')]), \
+             patch.object(core, 'pick_projects') as pick:
+            with self.assertRaisesRegex(ValueError, 'keine Repositories'):
+                core.open_folder(str(self.tmp / 'Github'))
+        pick.assert_not_called()
+
+    def test_pick_projects_hands_windows_to_the_dialog_as_a_third_file_only_when_there_are_some(self):
+        seen = {}
+
+        def fake(argv, **kwargs):
+            seen['argv'] = argv
+            seen['windows'] = Path(argv[-1]).read_text(encoding='utf-8') if len(argv) > 6 else None
+            return subprocess.CompletedProcess(argv, 0, stdout='A\n', stderr='')
+        with patch.object(core.subprocess, 'run', side_effect=fake):
+            core.pick_projects(['A'])
+            self.assertEqual((len(seen['argv']), seen['windows']), (6, None))
+            core.pick_projects(['A'], [('Demo (studio)', 'x [SSH: h]'), ('Demo (studio)', 'y [SSH: h]')])
+        self.assertEqual((len(seen['argv']), seen['windows']), (7, 'Demo (studio)\tx [SSH: h]\nDemo (studio)\ty [SSH: h]\n'))
+        self.assertFalse(Path(seen['argv'][-1]).exists())
+
     # --- Quick-Öffnen: Schreibtisch-Shortcut pro Suchordner ------------------------------------------
 
     def search_folder(self, name='Github', repos=('a', 'b'), parent=None):
