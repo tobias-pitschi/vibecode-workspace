@@ -744,13 +744,30 @@ test('workspaces group remote repos by SSH host with matching Git folders and te
     assert.equal(other.remoteAuthority, 'ssh-remote+user@other');
     assert.deepEqual(other.folders, [{ name: 'Remote C', uri: c }]);
     assert.deepEqual(other.settings['vibecodeWorkspace.autoOpenUrls'], ['http://localhost:5173']);
-    assert.ok(other.file.endsWith('-SSH-user%40other.code-workspace'));
+    assert.ok(spark.file.endsWith('-SSH-spark - Remote A+Remote B.code-workspace'));
+    assert.ok(other.file.endsWith('-SSH-user%40other - Remote C.code-workspace'));
     const remoteOnly = workspace(files, { selected: ['Remote A'], autoStart: 'false', all: true,
         env: { CONTROL_TERMINAL_ENABLED_VALUE: 'true' } });
     assert.equal(remoteOnly.length, 1);
     assert.equal(remoteOnly[0].tasks.tasks.length, 1);
     assert.equal(remoteOnly[0].settings['vibecodeWorkspace.autoStartTerminals'], undefined);
     assert.equal(remoteOnly[0].settings['vibecodeWorkspace.autoStartTasks'], undefined);
+});
+
+test('each selection on an SSH host gets its own workspace file, so VS Code opens a new window for it', t => {
+    const files = fixture(t);
+    const host = 'vscode-remote://ssh-remote+spark/home/user/';
+    fs.appendFileSync(files.projects, `X [SSH: spark]\t${host}X\nY [SSH: spark]\t${host}Y\nZ/2\t${host}Z\n`);
+    const file = selected => workspace(files, { selected, all: true })[0].file;
+    assert.ok(file(['X [SSH: spark]']).endsWith('Vibe-Session-SSH-spark - X.code-workspace'));
+    assert.notEqual(file(['Y [SSH: spark]']), file(['X [SSH: spark]']));
+    assert.equal(file(['Y [SSH: spark]', 'X [SSH: spark]']), file(['X [SSH: spark]', 'Y [SSH: spark]']));   // dieselbe Auswahl: dasselbe Fenster
+    assert.ok(path.basename(file(['Z/2'])).endsWith('spark - Z-2.code-workspace'));
+    const long = Array.from({ length: 12 }, (_, i) => `Repository-${i}`);
+    fs.appendFileSync(files.projects, long.map(name => `${name}\t${host}${name}\n`).join(''));
+    const name = path.basename(file(long));
+    assert.ok(name.length < 120 && name.includes('…'));
+    assert.notEqual(name, path.basename(file(long.slice(1))));
 });
 
 test('--share and --workspace reach the control terminal of local windows only', t => {
@@ -801,9 +818,9 @@ source "$1"
         ['--list-extensions', '--install-extension', 'ms-vscode-remote.remote-ssh']);
     assert.deepEqual(fs.readFileSync(capture, 'utf8').trim().split('\n'), [
         '-a', path.join(files.dir, 'Editor.app'), path.join(files.dir, 'Vibe-Session.code-workspace'),
-        path.join(files.dir, 'Vibe-Session-SSH-spark.code-workspace'),
+        path.join(files.dir, 'Vibe-Session-SSH-spark - Remote.code-workspace'),
     ]);
-    const result = JSON.parse(fs.readFileSync(path.join(files.dir, 'Vibe-Session-SSH-spark.code-workspace')));
+    const result = JSON.parse(fs.readFileSync(path.join(files.dir, 'Vibe-Session-SSH-spark - Remote.code-workspace')));
     assert.equal(result.tasks.tasks.length, 5);
     assert.equal(result.tasks.tasks[0].options.cwd, '/not/on/this/mac/frontend');
     assert.equal(result.settings['vibecodeWorkspace.autoStartTerminals'][0].cwd, remote + '/frontend');

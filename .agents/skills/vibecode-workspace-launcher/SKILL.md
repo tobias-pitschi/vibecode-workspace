@@ -275,6 +275,10 @@ python3 -c "import json;d=json.load(open('$d/out.json'));print(d['settings'].get
   handles setup dialogs and `--add-remote HOST /path [name]`. Never stat these
   paths on the Mac or discard them because the host is offline.
 - Generate one workspace per SSH authority and a separate local workspace.
+  An SSH workspace file is named after host **and** selection
+  (`Vibe-Session-SSH-HOST - A+B.code-workspace`): VS Code only focuses a window
+  whose workspace file is already open, so one fixed name per host made a new
+  selection replace the open remote window instead of opening a new one.
   Remote files need both `folders[].uri` **and** top-level `remoteAuthority`;
   VS Code reads that authority from the local `.code-workspace` when opening it.
   Pass all generated workspace files together to `open -a` so window reuse

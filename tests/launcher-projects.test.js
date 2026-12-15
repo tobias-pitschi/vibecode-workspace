@@ -223,7 +223,7 @@ test('geteilte Fenster: ihre Repositories sind gewöhnliche Projekte, ein bekann
     assert.deepEqual(paths.slice(2), [['repo [SSH: spark]', SPARK_REPO], ['extra [SSH: spark]', SPARK_EXTRA]]);
     // Und per --project startbar wie jedes Remote-Projekt (beide liegen auf demselben Host: ein Remote-Workspace).
     assert.equal(launch(files, '--project', 'extra [SSH: spark]').status, 0);
-    const remote = fs.readdirSync(files.dir).find((name) => /-SSH-spark\.code-workspace$/.test(name));
+    const remote = fs.readdirSync(files.dir).find((name) => /-SSH-spark - extra\.code-workspace$/.test(name));
     assert.equal(JSON.parse(fs.readFileSync(path.join(files.dir, remote), 'utf8')).folders[0].uri, SPARK_EXTRA);
 });
 
@@ -516,8 +516,8 @@ test('Preset „Local Dev“ im allgemeinen Standard: lokal wird es eingesetzt, 
     const result = launch(files, '--project', 'A', '--project', 'repo [SSH: spark]');
     assert.equal(result.status, 0, result.stderr);
     assert.ok(terminalsOf(files, 'A')[0].command.includes(`exec /bin/zsh '${script}' start`));
-    // SSH-Projekte öffnen in einem eigenen Fenster pro Host (eigene Workspace-Datei).
-    const remote = JSON.parse(fs.readFileSync(path.join(files.dir, 'Vibe-Session-SSH-spark.code-workspace'), 'utf8'))
+    // SSH-Projekte öffnen in einem eigenen Fenster pro Host und Auswahl (eigene Workspace-Datei).
+    const remote = JSON.parse(fs.readFileSync(path.join(files.dir, 'Vibe-Session-SSH-spark - repo.code-workspace'), 'utf8'))
         .settings['vibecodeWorkspace.autoStartTerminals'];
     assert.equal(remote.length, 1);
     assert.equal(remote[0].command, "echo 'Local Dev läuft nur auf diesem Mac, nicht auf SSH-Hosts.'; exec bash -l");

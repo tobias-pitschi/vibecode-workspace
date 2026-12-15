@@ -899,9 +899,23 @@ function run(argv) {
         return workspace;
     }
 
+    // Pro SSH-Host und Auswahl eine eigene Datei. VS Code holt ein Fenster mit derselben
+    // Datei nur nach vorne; eine andere Auswahl ersetzte sonst das offene Remote-Fenster.
+    function remoteWorkspaceFile(authority, group) {
+        let label = group.map((name) => name.replace(/ \[SSH: [^\]]*\]$/, "")).sort().join("+")
+            .replace(/[\/:\x00-\x1f\x7f]/g, "-");
+        if (label.length > 60) {
+            let hash = 2166136261;
+            for (const char of label) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0;
+            label = `${label.slice(0, 50)}…${hash.toString(36)}`;
+        }
+        const host = encodeURIComponent(authority.slice("ssh-remote+".length));
+        return outputFile.replace(/(?:\.code-workspace)?$/, `-SSH-${host} - ${label}.code-workspace`);
+    }
+
     // Erst alles validieren/erzeugen, dann die Workspace-Dateien ersetzen.
     const outputs = [...groups].map(([authority, group]) => ({
-        path: authority ? outputFile.replace(/(?:\.code-workspace)?$/, `-SSH-${encodeURIComponent(authority.slice("ssh-remote+".length))}.code-workspace`) : outputFile,
+        path: authority ? remoteWorkspaceFile(authority, group) : outputFile,
         workspace: buildWorkspace(group, authority),
     }));
     function writeText(path, text) {
