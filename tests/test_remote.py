@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch, Mock, call
 
@@ -373,11 +374,49 @@ class RemoteTests(unittest.TestCase):
         screen, _ = self.switches(local=True, tailscale='Stopped', ssh=False)
         self.assertRegex(screen, r'\[1\] ○ Wachhalten +AUS')
         self.assertRegex(screen, r'\[2\] ● Local AI +AN')
-        self.assertRegex(screen, r'\[3\] ○ Tailscale +AUS +SSH aus · \[s\] Einstellungen')
+        self.assertRegex(screen, r'\[3\] ○ Tailscale +AUS +SSH aus · \[s\] einschalten')
+        screen, _ = self.switches(ssh=True)
+        self.assertRegex(screen, r'\[3\] ● Tailscale +AN +SSH an · \[s\] ausschalten')
         screen, _ = self.switches(local=None, tailscale='missing')
         self.assertRegex(screen, r'\[2\] ○ Local AI +nicht eingerichtet')
         self.assertRegex(screen, r'\[3\] ○ Tailscale +nicht installiert')
         self.assertIn('[a] Apps …   [t] Timer …   [q] Schließen', screen)
+
+    def test_mobile_row_is_on_only_for_wake_mode_with_exactly_claude_code_and_codex(self):
+        report = {'updated': time.time(), 'until': time.time() + 600, 'awake': True}
+        for label, settings, health, want in (
+                ('off', dict(keep_awake=False), None, r'\[m\] ○ Mobil +AUS +Claude RC \+ Codex'),
+                ('other apps', dict(keep_awake=True, apps=['Claude', 'Codex']), report, r'\[m\] ○ Mobil +AUS'),
+                ('apps not started', dict(keep_awake=True, start_apps=False, apps=r.MOBILE_APPS), report, r'\[m\] ○ Mobil +AUS'),
+                ('waiting for the controller', dict(keep_awake=True, apps=r.MOBILE_APPS), None, r'\[m\] ◐ Mobil +startet'),
+                ('on', dict(keep_awake=True, apps=['Codex', 'Claude Code']), report, r'\[m\] ● Mobil +AN +Claude RC \+ Codex')):
+            with self.subTest(label):
+                r.save_settings(**{'keep_awake': False, 'start_apps': True, 'apps': [], **settings})
+                (r.BASE / 'health.json').unlink(missing_ok=True)
+                if health:
+                    r.write('health.json', health)
+                screen, _ = self.switches()
+                self.assertRegex(screen, want)
+
+    def test_key_m_switches_phone_mode_on_with_claude_code_and_codex_and_a_second_press_ends_it(self):
+        r.save_settings(keep_awake=False, start_apps=False, apps=['Claude', 'OpenCode'])
+        with patch.object(r, 'install') as install, patch.object(r, 'wait_for_controller'):
+            screen, _ = self.switches(keys=('m', 'q'))
+            c = r.config()
+            self.assertEqual((c['keep_awake'], c['start_apps'], c['apps']), (True, True, ['Claude Code', 'Codex']))
+            install.assert_called_once()
+            self.assertRegex(screen.split('KONTROLLTERMINAL')[-1], r'\[m\] ◐ Mobil')           # redrawn from the saved state
+            self.switches(keys=('m', 'q'))
+        c = r.config()
+        self.assertFalse(c['keep_awake'])
+        self.assertEqual(c['apps'], ['Claude Code', 'Codex'])                                  # the app choice stays for key [1]
+
+    def test_key_m_changes_the_apps_of_a_running_wake_mode_instead_of_toggling_it_off(self):
+        r.save_settings(keep_awake=True, start_apps=True, apps=['Claude', 'Codex'])
+        with patch.object(r, 'install'), patch.object(r, 'wait_for_controller'):
+            self.switches(keys=('m', 'q'))
+        c = r.config()
+        self.assertEqual((c['keep_awake'], c['apps']), (True, ['Claude Code', 'Codex']))
 
     def test_keys_2_and_3_flip_local_ai_and_tailscale(self):
         r.save_settings(keep_awake=False, apps=[])
@@ -386,10 +425,62 @@ class RemoteTests(unittest.TestCase):
                 _, calls = self.switches(local=local, tailscale=tailscale, keys=('2', 'x', '3', 'q'))
                 self.assertEqual(calls, [('local', want_local), ('tailscale', want_tailscale)])
 
-    def test_key_s_opens_the_sharing_settings_because_remote_login_needs_admin_rights(self):
-        with patch.object(r, 'run') as run:
-            self.switches(keys=('s', 'q'))
-        run.assert_called_once_with('/usr/bin/open', r.SHARING_PANE, check=False)
+    def press_s(self, listening, keys, works=True, terminal=True):
+        """Control terminal with Remote Login `listening`. A fake sudo records its argv and flips the state like launchd would;
+        every other subprocess is real, so nothing here can reach a real sudo. Returns (screen, sudo argvs, run() calls)."""
+        state, sudo, opened, output, answers = [listening], [], [], [], iter(keys)
+        self.prompts = []
+        real_run = subprocess.run
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[0] != '/usr/bin/sudo':
+                return real_run(argv, *args, **kwargs)
+            sudo.append(argv)
+            if works and argv[2] in ('bootstrap', 'bootout'):
+                state[0] = argv[2] == 'bootstrap'
+            return subprocess.CompletedProcess(argv, 0 if works else 1)
+        with patch.object(r, 'ssh_listening', side_effect=lambda: state[0]), patch.object(r.subprocess, 'run', side_effect=fake_run), \
+             patch.object(r, 'run', side_effect=lambda *a, **k: opened.append((a, k))), \
+             patch.object(r.sys, 'stdin', types.SimpleNamespace(isatty=lambda: terminal)), \
+             patch.object(r, 'local_ai_running', return_value=False), patch.object(r, 'tailscale_state', return_value={'cli': None, 'state': ''}):
+            r.control_loop(lambda prompt: self.prompts.append(prompt) or next(answers), output.append)
+        return '\n'.join(output), sudo, opened
+
+    def sudo_argvs(self, on):
+        return [['/usr/bin/sudo', *argv] for argv in r.SSH_JOBS[on]]
+
+    def test_key_s_switches_ssh_off_after_a_yes_with_sudo_asking_in_this_terminal(self):
+        screen, sudo, opened = self.press_s(True, ('s', 'j', 'q'))
+        self.assertEqual(sudo, self.sudo_argvs(False))
+        self.assertEqual(opened, [])
+        self.assertTrue(any('Fortfahren? [j/N]' in prompt for prompt in self.prompts))
+        self.assertRegex(screen.split('KONTROLLTERMINAL')[-1], r'SSH aus · \[s\] einschalten')     # the redraw re-reads the real state
+
+    def test_key_s_does_nothing_to_a_running_ssh_unless_the_user_says_yes(self):
+        for answer in ('n', ''):
+            with self.subTest(answer=answer):
+                screen, sudo, opened = self.press_s(True, ('s', answer, 'q'))
+                self.assertEqual((sudo, opened), ([], []))
+                self.assertNotIn('SSH aus', screen)
+                self.assertTrue(any('Fortfahren? [j/N]' in prompt for prompt in self.prompts))
+
+    def test_key_s_switches_ssh_on_without_asking(self):
+        screen, sudo, opened = self.press_s(False, ('s', 'q'))             # a confirmation would swallow the 'q' and fail the run
+        self.assertEqual(sudo, self.sudo_argvs(True))
+        self.assertEqual(opened, [])
+        self.assertFalse(any('Fortfahren?' in prompt for prompt in self.prompts))
+        self.assertRegex(screen.split('KONTROLLTERMINAL')[-1], r'SSH an · \[s\] ausschalten')
+
+    def test_key_s_opens_the_sharing_settings_when_sudo_fails_and_stops_after_the_first_failure(self):
+        screen, sudo, opened = self.press_s(False, ('s', 'x', 'q'), works=False)
+        self.assertEqual(sudo, self.sudo_argvs(True)[:1])
+        self.assertEqual(opened, [(('/usr/bin/open', r.SHARING_PANE), {'check': False})])
+        self.assertIn('Fehler: SSH ließ sich nicht umschalten', screen)
+
+    def test_key_s_opens_the_sharing_settings_without_a_terminal_because_nothing_could_ask_for_the_password(self):
+        _, sudo, opened = self.press_s(True, ('s', 'q'), terminal=False)
+        self.assertEqual(sudo, [])
+        self.assertEqual(opened, [(('/usr/bin/open', r.SHARING_PANE), {'check': False})])
 
     def test_local_ai_that_is_not_set_up_is_reported_instead_of_started(self):
         screen, calls = self.switches(local=None, keys=('2', 'x', 'q'))

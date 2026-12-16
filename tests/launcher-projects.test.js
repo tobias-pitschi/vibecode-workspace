@@ -21,7 +21,12 @@ function fixture(t) {
     const files = {
         dir, a, b,
         script: path.join(dir, 'VibeCode Workspace.command'),
-        workspace: path.join(dir, 'Vibe-Session.code-workspace'),
+        // Der lokale Workspace liegt pro Auswahl in einer eigenen Datei; gemeint ist der zuletzt geschriebene.
+        get workspace() {
+            const found = fs.readdirSync(dir).filter((name) => /^Vibe-Session - .*\.code-workspace$/.test(name))
+                .map((name) => path.join(dir, name)).sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs);
+            return found[0] ?? path.join(dir, 'Vibe-Session - none.code-workspace');
+        },
         last: path.join(dir, 'last-selection.txt'),
         log: path.join(dir, 'osascript.log'),
     };

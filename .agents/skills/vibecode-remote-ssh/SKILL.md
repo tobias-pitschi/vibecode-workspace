@@ -124,7 +124,8 @@ own check; anything else belongs to the remote command.
     Against the real CLI (1.104.7, Homebrew) verified: logged out = `BackendState` `NeedsLogin`, `AuthURL` exists (empty), `Peer` is `null`.
   - The Homebrew daemon runs as root: a normal user gets *Access denied* until `sudo tailscale set --operator="$USER"` ran once. That is why
     `setup` exists; it is a fixed `/bin/sh` script (`TAILSCALE_SETUP`, nothing interpolated, `sudo` only for `services start` and `set --operator`),
-    run in Terminal, and refuses when `/Applications/Tailscale.app` exists. VibeCode itself never runs sudo.
+    run in Terminal, and refuses when `/Applications/Tailscale.app` exists. VibeCode itself never runs sudo, with one exception: the control
+    terminal key `[s]` (`ssh_toggle`, `SSH_JOBS`) — see the next bullet.
   - Settings live in `tailscale.json` (`{"version": 1, "auto": bool}`), **not** `config.json`. A corrupt file raises in `show` (the window warns)
     but `ensure` treats it as off and never fails a launch.
   - `ensure` (called by core before every workspace launch, `tailscale_autostart`) only acts when `auto` is on and Tailscale is controllable
@@ -176,6 +177,13 @@ own check; anything else belongs to the remote command.
   "python3 fehlt"). Read-only on the other Mac. Only on an explicit click in the window, never when the overview opens. Over a non-interactive ssh the PATH is minimal, so
   the other Mac runs `/usr/bin/python3` (3.9): the scanner and everything it imports must stay 3.9-compatible (no `match`, no `X | Y` types); the shell
   end-to-end test pins that PATH.
+- **Switching Remote Login from the control terminal** (key `[s]`, `ssh_toggle`): the only place VibeCode runs `sudo`. It happens only on that key press, as
+  a fixed argv from `SSH_JOBS` (`launchctl enable`+`bootstrap` / `disable`+`bootout` on `system/com.openssh.sshd`, nothing interpolated, `/usr/bin/sudo`
+  with inherited stdio so sudo asks for the password in the user's own terminal, VibeCode never sees it). Not `systemsetup -setremotelogin`: recent macOS
+  demands Full Disk Access for the calling app. Switching **off** asks `[j/N]` first because it cuts running sessions, including a Remote-SSH window from
+  the other Mac; the first failing command stops the sequence, and if the port did not change (wrong password, MDM) or there is no tty, the Sharing pane opens.
+  Never call it from an agent or a test: tests replace `subprocess.run` for `/usr/bin/sudo` (`press_s`). **Not verified against a real sudo/launchd**
+  (it needs the password and would cut live SSH); `Remote Login` in System Settings reading the same launchd override is assumed, not confirmed.
 - **Sharing a window with the other Macs** (control terminal key `[4] Freigabe`): the control terminal exists once per local VibeCode window and
   knows its projects (`VIBECODE_WORKSPACE_PROJECTS`; `VIBECODE_WORKSPACE_SHARE=1` = start shared, `VIBECODE_WORKSPACE_NAME` = display name, both set by the
   launcher from `--share` / `--workspace`). Sharing = the file `BASE/share-sessions/<pid>.json` `{version, name, paths}`; no file, no sharing. `share_session()`

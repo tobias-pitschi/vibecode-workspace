@@ -63,6 +63,11 @@ const testApp = {
         [files.projects, files.saved, files.output]);
 }
 
+// Der lokale Workspace liegt pro Auswahl in einer eigenen Datei ("<Ausgabe> - A+B.code-workspace"), wie der SSH-Workspace pro Host.
+const localFile = (base, ...names) => `${base} - ${[...names].sort().join('+')}.code-workspace`;
+const newestLocalWorkspace = dir => fs.readdirSync(dir).filter(name => /^Vibe-Session - .*\.code-workspace$/.test(name))
+    .map(name => path.join(dir, name)).sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs)[0];
+
 function workspace(files, { selected = ['A', 'B'], autoStart = 'true', all = false, env = {} } = {}) {
     const selection = path.join(files.dir, 'selection.txt');
     const defaults = path.join(files.dir, 'defaults.tsv');
@@ -75,9 +80,9 @@ function workspace(files, { selected = ['A', 'B'], autoStart = 'true', all = fal
     const list = path.join(files.dir, 'workspace-list.txt');
     jxa(workspaceSource, [selection, files.projects, defaults, files.output, files.saved, list],
         { AUTO_START_VALUE: autoStart, ...env });
-    if (all) return fs.readFileSync(list, 'utf8').trim().split('\n')
-        .map(file => ({ file, ...JSON.parse(fs.readFileSync(file, 'utf8')) }));
-    return JSON.parse(fs.readFileSync(files.output, 'utf8'));
+    const written = fs.readFileSync(list, 'utf8').trim().split('\n');
+    if (all) return written.map(file => ({ file, ...JSON.parse(fs.readFileSync(file, 'utf8')) }));
+    return JSON.parse(fs.readFileSync(written[0], 'utf8'));
 }
 
 function openedUrls(files, result) {
@@ -406,6 +411,8 @@ test('workspace keeps legacy defaults, respects selection and can disable autost
 test('malformed saved configuration fails without replacing existing output', (t) => {
     const files = fixture(t);
     fs.writeFileSync(files.output, 'unchanged');
+    const previous = localFile(files.output, 'A', 'B');
+    fs.writeFileSync(previous, 'unchanged');
     for (const contents of ['{broken', '{"version":3,"projects":{}}',
         JSON.stringify({ version: 1, projects: { [files.a]: 'invalid' } }),
         JSON.stringify({ version: 2, projects: { [files.a]: { terminals: [], urls: 'invalid' } } })]) {
@@ -413,7 +420,7 @@ test('malformed saved configuration fails without replacing existing output', (t
         assert.throws(() => setup(files, [['A'], '0']));
         assert.equal(fs.readFileSync(files.output, 'utf8'), 'unchanged');
         assert.throws(() => workspace(files));
-        assert.equal(fs.readFileSync(files.output, 'utf8'), 'unchanged');
+        assert.equal(fs.readFileSync(previous, 'utf8'), 'unchanged');
     }
 });
 
@@ -507,7 +514,7 @@ source "$1"
             env: { ...process.env, DEFAULTS_CAPTURE: defaultsCapture,
                 SELECTION_CANCELLED_VALUE: String(cancelled) },
         });
-        return JSON.parse(fs.readFileSync(path.join(files.dir, 'Vibe-Session.code-workspace')));
+        return JSON.parse(fs.readFileSync(newestLocalWorkspace(files.dir)));
     };
     const defaultWorkspace = launch();
     const defaults = defaultWorkspace.tasks.tasks;
@@ -529,10 +536,11 @@ source "$1"
         [files.a, files.b]);
     launch();
     assert.equal(fs.readFileSync(defaultsCapture, 'utf8'), 'A\nB\n');
-    const previousWorkspace = fs.readFileSync(path.join(files.dir, 'Vibe-Session.code-workspace'), 'utf8');
+    const bothFile = path.join(files.dir, 'Vibe-Session - A+B.code-workspace');
+    const previousWorkspace = fs.readFileSync(bothFile, 'utf8');
     const previousSelection = fs.readFileSync(path.join(files.dir, 'last-selection.txt'), 'utf8');
     launch(true);
-    assert.equal(fs.readFileSync(path.join(files.dir, 'Vibe-Session.code-workspace'), 'utf8'), previousWorkspace);
+    assert.equal(fs.readFileSync(bothFile, 'utf8'), previousWorkspace);
     assert.equal(fs.readFileSync(path.join(files.dir, 'last-selection.txt'), 'utf8'), previousSelection);
     fs.writeFileSync(path.join(files.dir, 'last-selection.txt'), 'A\n');
     launch();
@@ -759,7 +767,7 @@ test('each selection on an SSH host gets its own workspace file, so VS Code open
     const host = 'vscode-remote://ssh-remote+spark/home/user/';
     fs.appendFileSync(files.projects, `X [SSH: spark]\t${host}X\nY [SSH: spark]\t${host}Y\nZ/2\t${host}Z\n`);
     const file = selected => workspace(files, { selected, all: true })[0].file;
-    assert.ok(file(['X [SSH: spark]']).endsWith('Vibe-Session-SSH-spark - X.code-workspace'));
+    assert.equal(file(['X [SSH: spark]']), `${files.output}-SSH-spark - X.code-workspace`);
     assert.notEqual(file(['Y [SSH: spark]']), file(['X [SSH: spark]']));
     assert.equal(file(['Y [SSH: spark]', 'X [SSH: spark]']), file(['X [SSH: spark]', 'Y [SSH: spark]']));   // dieselbe Auswahl: dasselbe Fenster
     assert.ok(path.basename(file(['Z/2'])).endsWith('spark - Z-2.code-workspace'));
@@ -768,6 +776,17 @@ test('each selection on an SSH host gets its own workspace file, so VS Code open
     const name = path.basename(file(long));
     assert.ok(name.length < 120 && name.includes('…'));
     assert.notEqual(name, path.basename(file(long.slice(1))));
+});
+
+test('each local selection gets its own workspace file, so VS Code opens a new window for it', t => {
+    const files = fixture(t);
+    const file = selected => workspace(files, { selected, all: true })[0].file;
+    assert.equal(file(['A']), localFile(files.output, 'A'));
+    assert.equal(file(['A', 'B']), localFile(files.output, 'A', 'B'));
+    assert.notEqual(file(['B']), file(['A']));
+    assert.notEqual(file(['A']), file(['A', 'B']));                               // eine andere Auswahl ersetzt das offene Fenster nicht
+    assert.equal(file(['B', 'A']), file(['A', 'B']));                             // dieselbe Auswahl: dasselbe Fenster
+    assert.ok(fs.existsSync(localFile(files.output, 'A')));                        // das erste Fenster bleibt unberührt, wenn ein zweites kommt
 });
 
 test('--share and --workspace reach the control terminal of local windows only', t => {
@@ -817,7 +836,7 @@ source "$1"
     assert.deepEqual(fs.readFileSync(editorCapture, 'utf8').trim().split('\n'),
         ['--list-extensions', '--install-extension', 'ms-vscode-remote.remote-ssh']);
     assert.deepEqual(fs.readFileSync(capture, 'utf8').trim().split('\n'), [
-        '-a', path.join(files.dir, 'Editor.app'), path.join(files.dir, 'Vibe-Session.code-workspace'),
+        '-a', path.join(files.dir, 'Editor.app'), path.join(files.dir, 'Vibe-Session - A+B.code-workspace'),
         path.join(files.dir, 'Vibe-Session-SSH-spark - Remote.code-workspace'),
     ]);
     const result = JSON.parse(fs.readFileSync(path.join(files.dir, 'Vibe-Session-SSH-spark - Remote.code-workspace')));
@@ -830,12 +849,13 @@ source "$1"
 
 test('malformed remote URIs and escaping terminal directories leave previous workspaces intact', t => {
     const files = fixture(t);
-    fs.writeFileSync(files.output, 'unchanged');
+    const previous = localFile(files.output, 'A');
+    fs.writeFileSync(previous, 'unchanged');
     for (const remote of ['vscode-remote://ssh-remote+spark/home/user/%0Aapp',
         'vscode-remote://ssh-remote+spark/home/user/../app', 'vscode-remote://ssh-remote+spark/home/user/app?query']) {
         fs.writeFileSync(files.projects, `A\t${files.a}\nRemote\t${remote}\n`);
         assert.throws(() => workspace(files, { selected: ['A', 'Remote'], all: true }));
-        assert.equal(fs.readFileSync(files.output, 'utf8'), 'unchanged');
+        assert.equal(fs.readFileSync(previous, 'utf8'), 'unchanged');
     }
     const remote = 'vscode-remote://ssh-remote+spark/home/user/app';
     fs.writeFileSync(files.projects, `A\t${files.a}\nRemote\t${remote}\n`);
@@ -843,7 +863,7 @@ test('malformed remote URIs and escaping terminal directories leave previous wor
         terminals: [{ name: 'Shell', command: 'exec bash -l', cwd: '../outside' }], urls: [],
     } } }));
     assert.throws(() => workspace(files, { selected: ['A', 'Remote'], all: true }));
-    assert.equal(fs.readFileSync(files.output, 'utf8'), 'unchanged');
+    assert.equal(fs.readFileSync(previous, 'utf8'), 'unchanged');
 });
 
 test('remote host dialogs accept a server home root and cancel without saving', t => {

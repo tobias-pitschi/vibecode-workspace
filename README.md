@@ -470,7 +470,7 @@ Das Repository muss bereits auf dem Server liegen. Dort müssen Git, `/bin/bash`
 
 VS Code öffnet die **Remote-Dateien**: Änderungen der Agenten erscheinen dadurch in der normalen **Quellcodeverwaltung/Git-Ansicht** dieses Fensters, einschließlich Diffs, Staging und Commits. Das entspricht dem [VS-Code-Modell für Remote SSH](https://code.visualstudio.com/docs/remote/ssh).
 
-Lokale Projekte öffnen zusammen in einem lokalen Fenster; Remote-Projekte werden **pro SSH-Host** in einem weiteren Fenster zusammengefasst. Eine andere Auswahl auf demselben Host öffnet ein neues Fenster, statt das offene zu ersetzen; dieselbe Auswahl holt ihr Fenster nach vorne. Dasselbe Repository lässt sich als lokales und als Remote-Projekt getrennt eintragen und auswählen. Die Workspace-Dateien liegen unter `~/.vibe-workspaces/`, für SSH z. B. `Vibe-Session-SSH-spark - api+web.code-workspace`. Das macOS-Kontrollterminal für Wachhalten und Apps startet nur im lokalen Workspace; es ist separat über „Wachhalten & Apps“ erreichbar.
+Lokale Projekte einer Auswahl öffnen zusammen in einem lokalen Fenster; Remote-Projekte werden **pro SSH-Host** in einem weiteren Fenster zusammengefasst. Eine andere Auswahl öffnet ein neues Fenster, statt das offene zu ersetzen (lokal wie auf demselben Host); dieselbe Auswahl holt ihr Fenster nach vorne. Dasselbe Repository lässt sich als lokales und als Remote-Projekt getrennt eintragen und auswählen. Die Workspace-Dateien liegen unter `~/.vibe-workspaces/`, pro Auswahl eine, lokal z. B. `Vibe-Session - api+web.code-workspace`, für SSH z. B. `Vibe-Session-SSH-spark - api+web.code-workspace`. Nicht mehr benötigte Dateien kannst du dort löschen. Mehrere lokale Fenster haben je ein Kontrollterminal, aber nur das erste bietet die Schalter (Wachhalten, Mobil, Tailscale, SSH); die weiteren zeigen nur **Freigabe**. Das macOS-Kontrollterminal für Wachhalten und Apps startet nur im lokalen Workspace; es ist separat über „Wachhalten & Apps“ erreichbar.
 
 Browser-Tabs werden wie bisher pro Projekt konfiguriert. Remote-URLs wie `http://localhost:5173` werden über [VS Codes Portweiterleitung](https://code.visualstudio.com/api/advanced-topics/remote-extensions#forwarding-localhost) in den eingebetteten Tab geladen. So dürfen mehrere Hosts denselben Server-Port nutzen. Die gebündelte Erweiterung läuft lokal und wird durch den Launcher installiert; eine separate Installation dieser Erweiterung auf dem Server ist nicht erforderlich.
 
@@ -574,6 +574,18 @@ Eine Zahl wie `3` steht für Stunden. Du kannst auch `90m` oder `2h` eingeben. D
 Kontrollterminal weiter. **6** hebt den Timer oder den automatischen Wechsel auf und behält den aktuellen Zustand bei.
 Nach dem Ruhezustand setzt VibeCode den Zeitplan entsprechend der Uhrzeit fort. Wechsel, die in den Ruhezustand
 fallen, werden übersprungen.
+
+Taste **s** schaltet SSH (*Entfernte Anmeldung*) dieses Macs ein oder aus; die Tailscale-Zeile zeigt den Zustand. Das ist ein
+Systemdienst, daher fragt `sudo` direkt im Kontrollterminal nach deinem Admin-Passwort (VibeCode sieht es nie). Vor dem Ausschalten kommt
+eine Rückfrage, weil es laufende SSH-Verbindungen trennt, auch ein Remote-SSH-Fenster von einem anderen Mac. Klappt es nicht oder gibt es
+kein Terminal, öffnen sich die Systemeinstellungen. Tailscale aus schließt SSH nicht: Port 22 bleibt im lokalen Netz offen.
+
+Taste **m** (**Mobil**) ist der Handy-Modus in einem Druck: Wachhalten an und die App-Auswahl auf **Claude Code** (läuft per Remote Control
+im Terminal, die Claude-App ist nicht nötig) plus die **Codex-App** (die Handy-Anbindung von Codex wird in der Desktop-App eingerichtet). Ein
+zweiter Druck schaltet aus. Die Zeile ist AN, solange Wachhalten läuft und genau diese zwei Apps gewählt sind; es gibt keine eigene Einstellung,
+und die Auswahl bleibt danach auch für **1** bestehen. Sitzungen in VS-Code-Terminals sind fürs Handy erst erreichbar, wenn Claude Code
+Remote Control für sie an hat (`/remote-control` oder in `/config` „Enable Remote Control for all sessions“); der von VibeCode gestartete
+Remote-Control-Server ist ein eigener Prozess.
 
 #### SSH vom Client-Mac zum Remote-Mac
 

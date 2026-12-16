@@ -19,7 +19,7 @@ changing behaviour — several of these look like obvious one-liners and are not
 | Setup wizard (JXA dialogs) | `workspaces/terminal-setup.js` |
 | Auto-open-tabs extension | `workspaces/vscode-extension/auto-open-tabs/` |
 | Per-project config (user data) | `~/.config/vibecode-workspace/terminals.json` |
-| Generated workspace | `~/.vibe-workspaces/Vibe-Session.code-workspace` |
+| Generated workspace | `~/.vibe-workspaces/Vibe-Session - A+B.code-workspace` (one file per selection) |
 | Tests | `tests/terminals.test.js` |
 
 ## Rules that always apply
@@ -275,10 +275,14 @@ python3 -c "import json;d=json.load(open('$d/out.json'));print(d['settings'].get
   handles setup dialogs and `--add-remote HOST /path [name]`. Never stat these
   paths on the Mac or discard them because the host is offline.
 - Generate one workspace per SSH authority and a separate local workspace.
-  An SSH workspace file is named after host **and** selection
-  (`Vibe-Session-SSH-HOST - A+B.code-workspace`): VS Code only focuses a window
-  whose workspace file is already open, so one fixed name per host made a new
-  selection replace the open remote window instead of opening a new one.
+  Every workspace file is named after its selection, an SSH one also after the host
+  (`Vibe-Session - A+B.code-workspace`, `Vibe-Session-SSH-HOST - A+B.code-workspace`; one `workspaceFile()` builds both):
+  VS Code only focuses a window whose workspace file is already open, so one fixed name
+  made a new selection replace the open window instead of opening a new one. The local
+  file used to be the single `Vibe-Session.code-workspace`; an old copy may remain in
+  `~/.vibe-workspaces/` and is harmless. The Tailscale heartbeat only checks the folder
+  `.vibe-workspaces`, never the file name. Several local windows each start a control terminal,
+  and only the first (it holds `control.lock`) has the switches, the others run `share_loop`.
   Remote files need both `folders[].uri` **and** top-level `remoteAuthority`;
   VS Code reads that authority from the local `.code-workspace` when opening it.
   Pass all generated workspace files together to `open -a` so window reuse

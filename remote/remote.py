@@ -30,6 +30,7 @@ PLIST = Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')
 DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
 PLATFORM_PRESETS = ['Claude', 'Claude Code', 'Codex', 'OpenCode']
 CLI_PLATFORMS = {'Claude Code': 'claude', 'OpenCode': 'opencode'}
+MOBILE_APPS = ['Claude Code', 'Codex']        # phone mode: Claude over Remote Control in a terminal (no app), Codex as the Mac app
 CODEX_APP_ID = 'com.openai.codex'
 MANUAL_END = 253402300799  # 9999-12-31 23:59:59 UTC; displayed as "bis AUS".
 WAKE_SETTINGS = ('keep_awake', 'start_apps', 'apps', 'close_apps_on_off', 'switch_at', 'cycle')
@@ -1265,6 +1266,32 @@ def ssh_listening(port=22):
         return False
 
 
+# Remote Login is the launchd job com.openssh.sshd. Fixed argv, keyed by the state we want; nothing is interpolated.
+# (`systemsetup -setremotelogin` is avoided: recent macOS demands Full Disk Access for the calling app.)
+SSH_JOBS = {True: (('/bin/launchctl', 'enable', 'system/com.openssh.sshd'),
+                   ('/bin/launchctl', 'bootstrap', 'system', '/System/Library/LaunchDaemons/ssh.plist')),
+            False: (('/bin/launchctl', 'disable', 'system/com.openssh.sshd'),
+                    ('/bin/launchctl', 'bootout', 'system/com.openssh.sshd'))}
+
+
+def ssh_toggle(listening, ask):
+    """Control terminal key [s]: switch Remote Login. It needs an admin password, and sudo asks for it in this very terminal.
+    Without a terminal (nothing could ask) or when it did not work, the Sharing settings open instead."""
+    if not sys.stdin.isatty():
+        run('/usr/bin/open', SHARING_PANE, check=False)
+        return
+    if listening and ask('Ausschalten trennt auch laufende SSH-Verbindungen (z. B. Remote-SSH von einem anderen Mac). '
+                         'Fortfahren? [j/N] ').strip().lower() != 'j':
+        return
+    print('macOS braucht dafür dein Admin-Passwort (sudo fragt hier).')
+    for argv in SSH_JOBS[not listening]:
+        if subprocess.run(['/usr/bin/sudo', *argv]).returncode:
+            break
+    if ssh_listening() == listening:
+        run('/usr/bin/open', SHARING_PANE, check=False)
+        raise ValueError('SSH ließ sich nicht umschalten. Die Systemeinstellungen sind geöffnet (Teilen → Entfernte Anmeldung).')
+
+
 def wake_active():
     c, state, now = config(), read('request.json', {}), time.time()
     health = read('health.json', {})
@@ -2290,12 +2317,16 @@ def control_loop(input_fn=input, output=print, key_fn=None):
         requested, active, awake = wake_status()
         local = local_ai_running()
         tailscale = tailscale_kind(tailscale_state())
+        ssh = ssh_listening()
         output(switch_row(1, 'Wachhalten', 'on' if active else 'busy' if requested else 'off',
                           'Mac bleibt wach' if awake else ''))
         output(switch_row(2, 'Local AI', 'n/a' if local is None else 'on' if local else 'off', text='nicht eingerichtet' if local is None else None))
         output(switch_row(3, 'Tailscale', {'running': 'on', 'off': 'off', 'missing': 'n/a'}[tailscale],
-                          style('SSH an', '32') if ssh_listening() else style('SSH aus', '33') + ' · [s] Einstellungen',
+                          (style('SSH an', '32') + ' · [s] ausschalten') if ssh else (style('SSH aus', '33') + ' · [s] einschalten'),
                           'nicht installiert' if tailscale == 'missing' else None))
+        c = config()
+        mobile = bool(requested and c['start_apps'] and set(c['apps']) == set(MOBILE_APPS))      # derived: no setting of its own
+        output(switch_row('m', 'Mobil', ('on' if active else 'busy') if mobile else 'off', 'Claude RC + Codex'))
         if share_available():
             output(share_row())
         wake_notes(output)
@@ -2317,10 +2348,17 @@ def control_loop(input_fn=input, output=print, key_fn=None):
                 choose('Weiter mit einer Taste ...')
             elif answer == '3':
                 tailscale_down() if tailscale == 'running' else tailscale_up()
+            elif answer == 'm':
+                if mobile:
+                    deactivate()
+                else:
+                    save_settings(apps=list(MOBILE_APPS))
+                    activate()
+                changed = True
             elif answer == '4' and share_available():
                 share_set(not share_on())
             elif answer == 's':
-                run('/usr/bin/open', SHARING_PANE, check=False)        # Remote Login needs admin rights: the user switches it there
+                ssh_toggle(ssh, choose)
             elif answer == 'a':
                 platforms_menu(input_fn, output, choose)
             elif answer == 't':
