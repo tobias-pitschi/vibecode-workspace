@@ -27,7 +27,7 @@ is already authorized, without writing anything.
 ## Role A — this Mac grants access ("gib Zugriff frei")
 
 1. Run `"$W" remote ssh share`. Add `--wake` to also keep the Mac awake — ask first: it is
-   the same switch as `workspace remote on` and also starts the configured apps.
+   the same switch as `workspace remote on` (plain `caffeinate`, it starts no apps).
    Without keep-awake the remote Mac may sleep and SSH is gone.
 2. If it says Remote Login is **AUS**, it has already opened System Settings. Tell the user to
    switch on *Entfernte Anmeldung* (needs their admin rights — you do not), then run `share` again.
@@ -99,7 +99,8 @@ own check; anything else belongs to the remote command.
 - Code: `remote/remote.py` — `ssh_share`, `ssh_info`, `ssh_allow`, `ssh_join`,
   `pin_host_key`, `checked_public_key`, `ssh_connect`, `ssh_command`, `ssh_target`.
 - The target lives in **`ssh.json`, not `config.json`.** `simple_config()` and
-  `normalize_settings()` treat `config.json` as exactly `{keep_awake, apps}` and rewrite it,
+  `save_settings()` treat `config.json` as exactly the wake settings (`keep_awake`, `switch_at`, `cycle`;
+  the retired `start_apps`/`apps`/`close_apps_on_off` of old files are still accepted) and rewrite it,
   silently dropping any extra key.
 - Keep these invariants (all have tests): host/user patterns never start with `-`; a key line
   must start with a key type (no `command="…"` prefix); the host key is pinned only when its

@@ -919,7 +919,7 @@ function workspaceRows(state) {
     if (state.agents && state.agents.available) agentRows(state.agents).forEach((row) => rows.push(row));
     const wake = state.settings && state.settings.wake;
     if (wake) {
-        rows.push({ type: "section", text: "Wachhalten & Apps" }, ...wakeRows(wake));
+        rows.push({ type: "section", text: "Wachhalten" }, ...wakeRows(wake));
     }
     return rows;
 }
@@ -1090,18 +1090,10 @@ function wakeButton(wake, name, enabled) {
 }
 
 function wakeRows(wake) {
-    const withApps = wake.withApps !== false;
-    const wakeOnly = wake.enabled && !withApps;
-    const appsRunning = wake.enabled && withApps;
-    const apps = (wake.apps || []).join(" · ");
     return [
-        { type: "item", title: "Nur wachhalten", level: wakeOnly || wake.enabled === null ? wake.level : "off",
-            detail: wake.level === "warn" && !appsRunning ? wake.text : wakeOnly ? "Aktiv" : "",
-            buttons: wakeButton(wake, "keep-awake", wakeOnly) },
-        { type: "item", title: "Wachhalten mit Apps", level: appsRunning ? wake.level : "off",
-            detail: appsRunning && wake.level === "warn" ? wake.text : apps || "Keine Apps ausgewählt",
-            buttons: wakeButton(wake, "keep-awake-apps", appsRunning)
-                .concat([{ label: "Apps wählen…", action: { action: "open", id: "remote" } }]) },
+        { type: "item", title: "Mac wach halten", level: wake.enabled === false ? "off" : wake.level,
+            detail: wake.level === "warn" ? wake.text : wake.enabled ? "Aktiv" : "",
+            buttons: wakeButton(wake, "keep-awake", wake.enabled) },
     ];
 }
 

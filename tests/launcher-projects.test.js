@@ -138,13 +138,13 @@ test('--share and --workspace are read next to --project and a missing name is a
     const result = launch(files, '--project', 'A', '--share', '--workspace', 'Mein Demo', '--project', 'B');
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(folders(files).sort(), [files.a, files.b].sort());
-    const control = JSON.parse(fs.readFileSync(files.workspace, 'utf8')).tasks.tasks.find((task) => task.label === 'VibeCode · Wachhalten + Apps');
+    const control = JSON.parse(fs.readFileSync(files.workspace, 'utf8')).tasks.tasks.find((task) => task.label === 'VibeCode · Wachhalten');
     assert.equal(control.options.env.VIBECODE_WORKSPACE_SHARE, '1');
     assert.equal(control.options.env.VIBECODE_WORKSPACE_NAME, 'Mein Demo');
     assert.equal(launch(files, '--workspace').status, 2);
     assert.match(launch(files, '--workspace').stderr, /--workspace braucht einen Namen/);
     assert.equal(launch(files, '--project', 'A').status, 0);                         // ohne die Flags: nicht freigegeben
-    const plain = JSON.parse(fs.readFileSync(files.workspace, 'utf8')).tasks.tasks.find((task) => task.label === 'VibeCode · Wachhalten + Apps');
+    const plain = JSON.parse(fs.readFileSync(files.workspace, 'utf8')).tasks.tasks.find((task) => task.label === 'VibeCode · Wachhalten');
     assert.deepEqual([plain.options.env.VIBECODE_WORKSPACE_SHARE, plain.options.env.VIBECODE_WORKSPACE_NAME], ['0', '']);
 });
 

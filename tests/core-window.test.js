@@ -712,13 +712,13 @@ test('Remote: die Entfernen-Bestätigung sagt, was vergessen wird, und lässt de
     assert.doesNotMatch(out.seen[2][1], /Repository-Suche/);                              // nur Ziel: keine Suche erwähnt
 });
 
-test('Wachhalten & Apps steht nur im Reiter Workspaces', () => {
-    const wake = { enabled: true, text: 'An', level: 'ok', withApps: false };
+test('Wachhalten steht nur im Reiter Workspaces', () => {
+    const wake = { enabled: true, text: 'An', level: 'ok' };
     const state = STATE({ ssh: SSH, tailscale: TS(), settings: { wake } });
     const pages = JSON.parse(widgets(`return JSON.stringify(dashboardModel(${JSON.stringify(state)}));`));
-    const tabsWithWakeSection = pages.filter((page) => page.rows.some((row) => row.type === 'section' && row.text === 'Wachhalten & Apps'));
+    const tabsWithWakeSection = pages.filter((page) => page.rows.some((row) => row.type === 'section' && row.text === 'Wachhalten'));
     const tabsWithWakeControls = pages.filter((page) => page.rows.some((row) => (row.buttons || [])
-        .some((button) => ['keep-awake', 'keep-awake-apps'].includes(button.action.name))));
+        .some((button) => button.action.name === 'keep-awake')));
     assert.deepEqual(tabsWithWakeSection.map((page) => page.id), ['workspaces']);
     assert.deepEqual(tabsWithWakeControls.map((page) => page.id), ['workspaces']);
 });
@@ -1524,24 +1524,21 @@ test('App-Einstellungen: Schalter bleiben im Fenster, lesen den Zustand neu und 
     assert.deepEqual(failed.find((c) => c[0] === 'error'), ['error', 'Wachhalten konnte nicht geändert werden.']);
 });
 
-test('Wachhalten: Workspaces zeigt beide Modi und die App-Auswahl', () => {
+test('Wachhalten: Workspaces zeigt einen Schalter ohne App-Auswahl', () => {
     const model = (wake) => JSON.parse(widgets(`return JSON.stringify(dashboardModel(${JSON.stringify(
         Object.assign(ssh(), { settings: { wake } }))}));`));
-    const wakeItem = (pages, title) => pages.find((page) => page.id === 'workspaces').rows.find((row) => row.title === title);
-    const apps = ['Claude Code (Remote Control)', 'Codex App'];
-    const pure = model({ enabled: true, withApps: false, apps, text: 'AN', level: 'ok' });
-    const only = wakeItem(pure, 'Nur wachhalten');
-    const combined = wakeItem(pure, 'Wachhalten mit Apps');
-    assert.deepEqual(only.buttons[0].action, { action: 'setting', name: 'keep-awake', enabled: false });
-    assert.deepEqual(combined.buttons[0].action, { action: 'setting', name: 'keep-awake-apps', enabled: true });
-    assert.equal(combined.detail, apps.join(' · '));
-    assert.equal(combined.buttons[1].label, 'Apps wählen…');
-    const withApps = model({ enabled: true, withApps: true, apps, text: 'AN', level: 'ok' });
-    assert.equal(wakeItem(withApps, 'Wachhalten mit Apps').buttons[0].label, 'Ausschalten');
-    assert.equal(wakeItem(withApps, 'Nur wachhalten').buttons[0].label, 'Einschalten');
-    const unknown = { enabled: null, text: 'Status nicht lesbar', level: 'warn' };
-    assert.deepEqual(wakeItem(model(unknown), 'Wachhalten mit Apps').buttons.map((b) => b.label), ['Apps wählen…']);
-    assert.equal(wakeItem(model(null), 'Nur wachhalten'), undefined);
+    const wakeItem = (pages) => pages.find((page) => page.id === 'workspaces').rows.find((row) => row.title === 'Mac wach halten');
+    const on = wakeItem(model({ enabled: true, text: 'AN', level: 'ok' }));
+    assert.deepEqual(on.buttons.map((b) => b.label), ['Ausschalten']);
+    assert.deepEqual(on.buttons[0].action, { action: 'setting', name: 'keep-awake', enabled: false });
+    assert.equal(on.level, 'ok');
+    const off = wakeItem(model({ enabled: false, text: 'AUS', level: 'off' }));
+    assert.deepEqual(off.buttons[0].action, { action: 'setting', name: 'keep-awake', enabled: true });
+    assert.equal(off.level, 'off');
+    const unknown = wakeItem(model({ enabled: null, text: 'Status nicht lesbar', level: 'warn' }));
+    assert.deepEqual(unknown.buttons, []);
+    assert.equal(unknown.detail, 'Status nicht lesbar');
+    assert.equal(wakeItem(model(null)), undefined);
 });
 
 test('App-Einstellungen: Backend setzt gezielt ein oder aus', () => {
@@ -1635,7 +1632,7 @@ test('Übersicht: echte Knöpfe lösen beim Klick genau die Aktion ihrer Zeile a
         return JSON.stringify({ titles: built.buttons.map((b) => b.title), clicked, escape,
             title: ObjC.unwrap(built.window.title), afterClose: dashboardAction });`));
     assert.deepEqual(out.titles, ['Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…', 'Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…',
-        'Workspace anlegen…', 'Einmaliger Workspace…', 'Shortcuts erneuern', 'Alle Workspaces', 'Einschalten', 'Einschalten', 'Apps wählen…', 'Verbinden', 'Entfernen', 'Verbinden', 'Entfernen',
+        'Workspace anlegen…', 'Einmaliger Workspace…', 'Shortcuts erneuern', 'Alle Workspaces', 'Einschalten', 'Verbinden', 'Entfernen', 'Verbinden', 'Entfernen',
         'Neue Verbindung…', 'Geführte Einrichtung…', 'Diesen Mac freigeben…', 'Einstellen…', 'Öffnen', 'Schließen']);
     for (const click of out.clicked) assert.deepEqual(click.action, click.expected, click.title);
     assert.deepEqual(out.clicked[out.clicked.length - 1].action, { action: 'close' });
@@ -2057,7 +2054,7 @@ test('Projekte: lokale und entfernte Suchordner zeigen jeweils Repository-Zahl u
     const rows = JSON.parse(widgets(`return JSON.stringify(dashboardRows(${JSON.stringify(
         Object.assign(ssh(), { folders: FOLDERS }))}));`));
     assert.deepEqual(rows.filter((row) => row.type === 'section').map((row) => row.text),
-        ['Workspaces', 'Wachhalten & Apps', 'Lokale Suchordner', 'Remote-Suchordner', 'Verbindungen von diesem Mac',
+        ['Workspaces', 'Wachhalten', 'Lokale Suchordner', 'Remote-Suchordner', 'Verbindungen von diesem Mac',
             'Zugriff auf diesen Mac', 'Anbieter, Modell und CLI']);
     const start = rows.findIndex((row) => row.text === 'Lokale Suchordner');
     const items = rows.slice(start).filter((row) => row.type === 'item').slice(0, 6);
@@ -2096,7 +2093,7 @@ test('Übersicht: ohne Suchordner steht ein kurzer Hinweis da, und fehlende Modu
     const sections = (folders) => model(folders).filter((row) => row.type === 'section').map((row) => row.text);
     assert.ok(!sections({ canAddLocal: false, canAddRemote: false, local: [], remote: [], errors: [] }).includes('Lokale Suchordner'));
     assert.deepEqual(JSON.parse(widgets(`return JSON.stringify(dashboardRows(STATE).filter((row) => row.type === 'section')
-        .map((row) => row.text));`)), ['Workspaces', 'Wachhalten & Apps', 'Anbieter, Modell und CLI']);
+        .map((row) => row.text));`)), ['Workspaces', 'Wachhalten', 'Anbieter, Modell und CLI']);
 });
 
 test('Übersicht: die Knöpfe der Repository-Suche lösen ihre Aktion aus', () => {
@@ -2704,7 +2701,7 @@ test('Übersicht: Presets pro Repository zeigen, was gilt, und was nach einem Um
     const rows = JSON.parse(widgets(`return JSON.stringify(dashboardRows(${JSON.stringify(
         Object.assign(ssh(), { folders: FOLDERS, presets: PRESETS }))}));`));
     assert.deepEqual(rows.filter((row) => row.type === 'section').map((row) => row.text),
-        ['Workspaces', 'Wachhalten & Apps', 'Lokale Suchordner', 'Remote-Suchordner', 'Presets pro Repository',
+        ['Workspaces', 'Wachhalten', 'Lokale Suchordner', 'Remote-Suchordner', 'Presets pro Repository',
             'Verbindungen von diesem Mac', 'Zugriff auf diesen Mac', 'Anbieter, Modell und CLI']);
     const start = rows.findIndex((row) => row.text === 'Presets pro Repository');
     const after = rows.slice(start + 1, rows.findIndex((row, index) => index > start && row.type === 'section'));

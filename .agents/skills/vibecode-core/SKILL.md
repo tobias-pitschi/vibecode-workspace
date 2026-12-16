@@ -69,7 +69,7 @@ Shared windows with multiple tabs, a manual caller's shell and other commands re
 regeneration and `execv` routes still retain their status. `open_in_terminal()` starts the wrapper with `exec`;
 the remote script wraps itself (also its automatic control terminal), and direct shell scripts bootstrap it
 before their work begins. `VIBECODE_TERMINAL_SESSION_TTY` prevents nested wrappers on the same TTY; a new tab
-gets its own wrapper. Don't add per-script delayed closers or discard the exit status in `_cli_host`.
+gets its own wrapper. Don't add per-script delayed closers or discard the exit status of the wrapped command.
 
 Test with `python3 -m unittest tests.test_terminal_session`: real child processes, a pseudo-terminal failure
 that waits for Enter, direct script bootstraps, and the actual AppleScript against isolated window/tab records.
@@ -84,11 +84,13 @@ The dialogs for editing a workspace, entering a pasted line and confirming a key
 
 - **No duplicate module entry points.** `launch` is offered as **Einmaliger Workspace…** (a one-off selection, nothing saved) in the Workspaces footer next to **Workspace anlegen…** (a saved, named selection);
   `setup` stays available through the CLI, while folders/presets/SSH have their own sections. Only extras such as
-  Local Dev use `menu: true`. The bottom section has a direct control for **Wachhalten & Apps**. (A Desktop alias for the app itself was a setting here once and
+  Local Dev use `menu: true`. The bottom section has a direct control for **Wachhalten**. (A Desktop alias for the app itself was a setting here once and
   was removed on purpose: whoever wants one makes a Finder alias of the root `VibeCode Workspace.command` by hand, never a copy.)
 - **Wake switch.** `settings keep-awake on|off` calls the remote module's existing on/off commands without closing the
   overview. `remote wake-state` returns the requested `enabled` mode separately from controller health, so a failed
-  controller start still offers **Ausschalten**. Config/status errors remain visible. This mode also starts/stops selected apps.
+  controller start still offers **Ausschalten**. Config/status errors remain visible. Wake is plain `caffeinate` and never starts or
+  stops an app (the Codex app has its own key `[m]` in the control terminal). A controller that predates a change keeps running its old code
+  until `CONTROLLER_VERSION` is bumped: `install()` only restarts it when `health.json` reports another version.
 
 - **Model and rendering are separate.** `dashboardModel(state)` returns plain rows (`title`, `section`, `item`, `note`,
   `footer`) and is tested as data; `buildDashboard(rows)` makes the views. `perform()` / `flow()` turn the chosen action

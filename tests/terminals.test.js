@@ -548,8 +548,8 @@ source "$1"
     fs.writeFileSync(path.join(files.dir, 'last-selection.txt'), 'old name\n');
     launch();
     assert.equal(fs.readFileSync(defaultsCapture, 'utf8'), '');
-    const defaultProjectTasks = defaults.filter((task) => task.label !== 'VibeCode · Wachhalten + Apps');
-    const controlTask = defaults.find((task) => task.label === 'VibeCode · Wachhalten + Apps');
+    const defaultProjectTasks = defaults.filter((task) => task.label !== 'VibeCode · Wachhalten');
+    const controlTask = defaults.find((task) => task.label === 'VibeCode · Wachhalten');
     assert.equal(defaults.length, 11);
     assert.deepEqual(defaultProjectTasks.slice(0, 5).map((task) => task.label), [
         'A · Frontend', 'A · Storybook', 'A · Claude',
@@ -580,7 +580,7 @@ source "$1"
     assert.equal(fs.existsSync(path.join(files.dir, 'remote', 'config.json')), false);
     fs.writeFileSync(files.saved, JSON.stringify({ version: 1, projects: { [files.a]: [] } }));
     const tasks = launch().tasks.tasks;
-    const projectTasks = tasks.filter((task) => task.label !== 'VibeCode · Wachhalten + Apps');
+    const projectTasks = tasks.filter((task) => task.label !== 'VibeCode · Wachhalten');
     assert.equal(tasks.length, 6);
     assert.equal(projectTasks.length, 5);
     assert.ok(projectTasks.every((task) => task.label.startsWith('B · ')));
@@ -603,9 +603,9 @@ source "$1"
     assert.deepEqual(openedUrls(files, globalWorkspace), ['http://localhost:5173']);
     fs.appendFileSync(path.join(files.dir, 'config.local.zsh'), '\nAUTO_START_TERMINALS=false\n');
     const controlOnly = launch();
-    assert.deepEqual(controlOnly.settings['vibecodeWorkspace.autoStartTasks'], ['VibeCode · Wachhalten + Apps']);
+    assert.deepEqual(controlOnly.settings['vibecodeWorkspace.autoStartTasks'], ['VibeCode · Wachhalten']);
     assert.deepEqual(controlOnly.settings['vibecodeWorkspace.autoStartTerminals'].map(terminal => terminal.name),
-        ['VibeCode · Wachhalten + Apps']);
+        ['VibeCode · Wachhalten']);
     fs.appendFileSync(path.join(files.dir, 'config.local.zsh'), '\nAUTO_START_TERMINALS=true\n');
 
     // Three selected folders, each with several tasks, must have three colors.
@@ -740,7 +740,7 @@ test('workspaces group remote repos by SSH host with matching Git folders and te
     assert.equal(local.remoteAuthority, undefined);
     assert.deepEqual(local.folders, [{ name: 'A', path: files.a }]);
     assert.equal(local.settings['vibecodeWorkspace.autoOpenUrls'], undefined);
-    assert.equal(local.tasks.tasks.at(-1).label, 'VibeCode · Wachhalten + Apps');
+    assert.equal(local.tasks.tasks.at(-1).label, 'VibeCode · Wachhalten');
     assert.equal(spark.remoteAuthority, 'ssh-remote+spark');
     assert.deepEqual(spark.folders, [{ name: 'Remote A', uri: a }, { name: 'Remote B', uri: b }]);
     assert.deepEqual(spark.tasks.tasks.map(task => task.options.cwd), ['/home/user/Repo A#/src #1', '/home/user/B/src #1']);
@@ -795,11 +795,11 @@ test('--share and --workspace reach the control terminal of local windows only',
     fs.appendFileSync(files.projects, `Remote A\t${a}\n`);
     const results = workspace(files, { selected: ['A', 'B', 'Remote A'], all: true, env: {
         CONTROL_TERMINAL_ENABLED_VALUE: 'true', CONTROL_SCRIPT_VALUE: '/local/remote.py', SHARE_VALUE: 'true', SHARE_NAME_VALUE: "Mein 'Demo'" } });
-    const control = results[0].tasks.tasks.find(task => task.label === 'VibeCode · Wachhalten + Apps');
+    const control = results[0].tasks.tasks.find(task => task.label === 'VibeCode · Wachhalten');
     assert.equal(control.options.env.VIBECODE_WORKSPACE_SHARE, '1');
     assert.equal(control.options.env.VIBECODE_WORKSPACE_NAME, "Mein 'Demo'");   // der Name kommt unverändert an (Anzeige, nie Befehl)
     assert.deepEqual(JSON.parse(control.options.env.VIBECODE_WORKSPACE_PROJECTS).map(project => project.name), ['A', 'B']);
-    assert.ok(results[1].tasks.tasks.every(task => task.label !== 'VibeCode · Wachhalten + Apps'));   // ein SSH-Fenster hat kein Kontrollterminal
+    assert.ok(results[1].tasks.tasks.every(task => task.label !== 'VibeCode · Wachhalten'));   // ein SSH-Fenster hat kein Kontrollterminal
 });
 
 test('full launcher keeps offline remote entries, installs Remote SSH and opens each workspace through LaunchServices', t => {

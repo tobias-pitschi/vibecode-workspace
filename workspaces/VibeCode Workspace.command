@@ -180,7 +180,7 @@ AUTO_START_TERMINALS=true
 # false = für jedes Projekt die globalen AUTO_TERMINALS verwenden; URLs bleiben aktiv.
 USE_PROJECT_TERMINALS=true
 
-# true = das Kontrollterminal für Wachhalten + Apps automatisch im
+# true = das Kontrollterminal für Wachhalten automatisch im
 # integrierten Terminal des geöffneten VS-Code-Workspaces starten.
 OPEN_CONTROL_TERMINAL=true
 
@@ -823,7 +823,7 @@ function run(argv) {
         const localControlEnabled = controlEnabled && !authority;
         if (localControlEnabled) {
             tasks.push({
-                label: "VibeCode · Wachhalten + Apps",
+                label: "VibeCode · Wachhalten",
                 type: "process",
                 command: "/usr/bin/env",
                 args: ["python3", controlScript, "control"],
@@ -862,7 +862,7 @@ function run(argv) {
         // Die Erweiterung startet die Tasks einzeln bis zum Prozessstart. folderOpen
         // würde die Terminals parallel und damit in wechselnder Reihenfolge anlegen.
         const autoStartTasks = autoStart ? tasks.map((task) => task.label)
-            : localControlEnabled ? ["VibeCode · Wachhalten + Apps"] : [];
+            : localControlEnabled ? ["VibeCode · Wachhalten"] : [];
         if (autoStartTasks.length) settings["vibecodeWorkspace.autoStartTasks"] = autoStartTasks;
         // Direkte Terminal-Splits hängen am jeweils letzten Terminal. Der Task-Runner
         // würde neue Splits immer hinter dem ersten Terminal derselben Gruppe einfügen.

@@ -28,12 +28,11 @@ BASE = Path(os.environ.get(
 LABEL = 'com.vibecode-workspace.remote'
 PLIST = Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')
 DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
-PLATFORM_PRESETS = ['Claude', 'Claude Code', 'Codex', 'OpenCode']
-CLI_PLATFORMS = {'Claude Code': 'claude', 'OpenCode': 'opencode'}
 CODEX_APP_ID = 'com.openai.codex'
 MANUAL_END = 253402300799  # 9999-12-31 23:59:59 UTC; displayed as "bis AUS".
-WAKE_SETTINGS = ('keep_awake', 'start_apps', 'apps', 'close_apps_on_off', 'switch_at', 'cycle')
-CONTROLLER_VERSION = 4
+WAKE_SETTINGS = ('keep_awake', 'switch_at', 'cycle')
+LEGACY_APP_SETTINGS = ('start_apps', 'apps', 'close_apps_on_off')   # Wachhalten used to start apps; old config.json files still carry these
+CONTROLLER_VERSION = 5
 INTERNAL_DEFAULTS = {
     # Kept internally so installations from the former scheduled mode can be
     # detected and safely migrated/cancelled. They are not user-facing config.
@@ -45,7 +44,6 @@ INTERNAL_DEFAULTS = {
     'open_workspace': False,
     'open_terminals': False,
     'open_control_terminal': False,
-    'start_apps': True,
 }
 
 
@@ -86,8 +84,6 @@ def config(overrides=None):
             raise ValueError(k + ' muss true oder false sein.')
     if not isinstance(c['days'], list) or not c['days'] or any(d not in DAYS for d in c['days']):
         raise ValueError('days benötigt englische Wochentage.')
-    if not isinstance(c['apps'], list) or any(not isinstance(a, str) or not a.strip() for a in c['apps']):
-        raise ValueError('apps benötigt eine Liste von App-Namen.')
     if 'switch_at' in c and (type(c['switch_at']) is not int or not 0 <= c['switch_at'] < MANUAL_END):
         raise ValueError('Ungültiger Zeitpunkt für den Wachhalten-Timer.')
     cycle = c['cycle']
@@ -105,8 +101,7 @@ def config(overrides=None):
 
 def simple_config(saved=None):
     saved = read('config.json') if saved is None else saved
-    return (isinstance(saved, dict) and set(saved) <= set(WAKE_SETTINGS) and
-            'keep_awake' in saved and 'apps' in saved)
+    return isinstance(saved, dict) and set(saved) <= {*WAKE_SETTINGS, *LEGACY_APP_SETTINGS} and 'keep_awake' in saved
 
 
 def slots(c, now):
@@ -223,166 +218,6 @@ def quit_apps(apps):
                 pass
 
 
-def cli_executable(platform):
-    command = CLI_PLATFORMS[platform]
-    candidates = [shutil.which(command)]
-    candidates += [
-        str(Path.home() / f'.local/bin/{command}'),
-        str(Path.home() / f'.npm-global/bin/{command}'),
-        str(Path.home() / f'.opencode/bin/{command}'),
-    ]
-    nvm_candidates = list((Path.home() / '.nvm/versions/node').glob(f'*/bin/{command}'))
-    candidates += [str(path) for path in sorted(
-        nvm_candidates, key=lambda path: path.stat().st_mtime, reverse=True)]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
-            return str(Path(candidate).resolve())
-    raise ValueError(f'{platform} ist optional und derzeit nicht installiert.')
-
-
-def process_rows():
-    result = run('/bin/ps', '-axww', '-o', 'pid=,tty=,command=', check=False)
-    rows = []
-    for line in result.stdout.splitlines():
-        parts = line.strip().split(None, 2)
-        if len(parts) == 3 and parts[0].isdigit():
-            rows.append((int(parts[0]), parts[1], parts[2]))
-    return rows
-
-
-def valid_cli_handle(handle):
-    return (isinstance(handle, dict) and isinstance(handle.get('tty'), str) and
-            re.fullmatch(r'/dev/tty[\w.-]+', handle['tty']) is not None and
-            isinstance(handle.get('token'), str) and
-            re.fullmatch(r'[0-9a-f]{32}', handle['token']) is not None)
-
-
-def cli_handle_alive(handle):
-    if not valid_cli_handle(handle):
-        return False
-    tty = Path(handle['tty']).name
-    return any(row_tty == tty and handle['token'] in command
-               for _pid, row_tty, command in process_rows())
-
-
-def cli_handles():
-    saved = read('cli-terminals.json', {})
-    if not isinstance(saved, dict):
-        return {}
-    return {name: handle for name, handle in saved.items()
-            if name in CLI_PLATFORMS and valid_cli_handle(handle)}
-
-
-def save_cli_handles(handles):
-    write('cli-terminals.json', handles)
-
-
-def saved_managed_apps():
-    saved = read('managed-apps.json', [])
-    if not isinstance(saved, list):
-        return set()
-    return {name for name in saved if isinstance(name, str) and name.strip()}
-
-
-def save_managed_apps(apps):
-    write('managed-apps.json', sorted(apps))
-
-
-def close_terminal_tab(tty_path):
-    run('/usr/bin/osascript', '-e', 'on run argv',
-        '-e', 'set targetTTY to item 1 of argv',
-        '-e', 'tell application "Terminal"',
-        '-e', 'repeat with terminalWindow in windows',
-        '-e', 'repeat with terminalTab in tabs of terminalWindow',
-        '-e', 'if (tty of terminalTab) is targetTTY then',
-        '-e', 'if (count of tabs of terminalWindow) is 1 then close terminalWindow saving no',
-        '-e', 'return',
-        '-e', 'end if',
-        '-e', 'end repeat',
-        '-e', 'end repeat',
-        '-e', 'end tell',
-        '-e', 'end run', tty_path, check=False)
-
-
-def launch_cli_platform(platform):
-    """Open a selected terminal-only platform in an owned Apple Terminal tab."""
-    executable = cli_executable(platform)
-    token = os.urandom(16).hex()
-    host = [sys.executable, str(ROOT / 'remote.py'), '_cli_host', token, executable]
-    if platform == 'Claude Code':
-        host.append('remote-control')
-    command = 'exec ' + shlex.join(host)
-    result = run(
-        '/usr/bin/osascript',
-        '-e', 'on run argv',
-        '-e', 'tell application "Terminal"',
-        '-e', 'activate',
-        '-e', 'set platformTab to do script (item 1 of argv)',
-        '-e', 'repeat 20 times',
-        '-e', 'set terminalTTY to tty of platformTab',
-        '-e', 'if terminalTTY is not "" then return terminalTTY',
-        '-e', 'delay 0.1',
-        '-e', 'end repeat',
-        '-e', 'error "Terminal-TTY konnte nicht ermittelt werden."',
-        '-e', 'end tell',
-        '-e', 'end run',
-        command,
-    )
-    tty = result.stdout.strip()
-    handle = {'tty': tty, 'token': token}
-    if not valid_cli_handle(handle):
-        raise ValueError(f'Ungültige Terminal-Kennung für {platform}: {tty or "leer"}')
-    deadline = time.monotonic() + 3
-    while not cli_handle_alive(handle) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    if not cli_handle_alive(handle):
-        close_terminal_tab(tty)
-        raise ValueError(f'{platform} konnte im Terminal nicht gestartet werden.')
-    return handle
-
-
-def close_cli_platform(handle):
-    """Terminate only the CLI tab carrying our random ownership token."""
-    if not cli_handle_alive(handle):
-        return
-    tty_path = handle['tty']
-    tty = Path(tty_path).name
-    pids = [pid for pid, row_tty, _command in process_rows() if row_tty == tty]
-    for signal_number, wait_seconds in ((signal.SIGTERM, 2), (signal.SIGKILL, 0)):
-        for pid in pids:
-            try:
-                os.kill(pid, signal_number)
-            except ProcessLookupError:
-                pass
-        if not wait_seconds:
-            break
-        deadline = time.monotonic() + wait_seconds
-        while time.monotonic() < deadline:
-            time.sleep(0.2)
-            live_pids = {pid for pid, row_tty, _command in process_rows() if row_tty == tty}
-            pids = [pid for pid in pids if pid in live_pids]
-            if not pids:
-                break
-
-    # Once all processes have gone, close the exact tab that VibeCode opened.
-    close_terminal_tab(tty_path)
-
-
-def platform_running(name):
-    if name in CLI_PLATFORMS:
-        return cli_handle_alive(cli_handles().get(name, {}))
-    return app_running(name)
-
-
-def platform_label(name):
-    if name == 'Claude Code':
-        return 'Claude Code (Remote Control)'
-    if name in CLI_PLATFORMS:
-        optional = 'optional, ' if name == 'OpenCode' else ''
-        return f'{name} ({optional}Terminal)'
-    return f'{name} App'
-
-
 def stamp(value):
     if value == MANUAL_END:
         return 'manuell (bis AUS)'
@@ -437,20 +272,8 @@ def status_rows(output=print):
     wake_notes(output)
 
 
-def apps_status(output=print):
-    c = config()
-    output(style('APPS', '1') + ('  werden beim Einschalten gestartet' if c['start_apps']
-                                  else '  werden nicht gestartet (nur wachhalten)'))
-    for name in dict.fromkeys([*PLATFORM_PRESETS, *c['apps']]):
-        running = platform_running(name)
-        output(f'  {dot(running)} {platform_label(name):<31}' + (style('läuft', '32') if running else style('aus', '2')) +
-               (' · gewählt' if name in c['apps'] else ''))
-
-
 def status(output=print):
     status_rows(output)
-    output('')
-    apps_status(output)
 
 
 LOCAL_AI_SCRIPT = ROOT.parent / 'local-dev' / 'launcher.zsh'
@@ -1217,11 +1040,7 @@ def ssh_pair(verify=False):
 def summary():
     """One status line for the VibeCode window: {"text", "level"}."""
     active = wake_active()
-    c = config()
-    apps = ', '.join(c['apps']) or 'keine Apps gewählt'
-    mode = f'Apps: {apps}' if c['start_apps'] else 'Nur wachhalten'
-    print(json.dumps({'text': f'Wachhalten {"AN" if active else "AUS"} · {mode}',
-                      'level': 'ok' if active else 'off'}, ensure_ascii=False))
+    print(json.dumps({'text': f'Wachhalten {"AN" if active else "AUS"}', 'level': 'ok' if active else 'off'}, ensure_ascii=False))
 
 
 def wake_state():
@@ -1229,18 +1048,13 @@ def wake_state():
     c = config()
     enabled = bool(window(c, read('request.json', {}), time.time()))
     active = wake_active()
-    apps = [platform_label(app) for app in c['apps']]
     text = f'Wachhalten {"AN" if enabled else "AUS"}'
-    if c['start_apps']:
-        text += ' · Apps: ' + (', '.join(c['apps']) or 'keine Apps gewählt')
-    else:
-        text += ' · Nur wachhalten'
     if enabled and not active:
         text += ' · Controller startet oder ist nicht erreichbar'
-    error = read('health.json', {}).get('error', '') if active and enabled and c['start_apps'] else ''
+    error = read('health.json', {}).get('error', '') if active and enabled else ''
     if error:
         text += ' · ' + error
-    print(json.dumps({'enabled': enabled, 'active': active, 'withApps': c['start_apps'], 'apps': apps, 'text': text,
+    print(json.dumps({'enabled': enabled, 'active': active, 'text': text,
                       'level': 'warn' if enabled and (not active or error) else 'ok' if enabled else 'off'},
                      ensure_ascii=False))
 
@@ -1379,14 +1193,14 @@ def clipboard(text):
 def ssh_share(args):
     """Prepare THIS Mac to be reached over SSH and print the one line the other Mac needs.
 
-    --wake keeps the Mac awake (like `workspace remote on --wake-only`). --json prints the state as JSON for the VibeCode window instead of
+    --wake keeps the Mac awake (like `workspace remote on`). --json prints the state as JSON for the VibeCode window instead of
     text. --no-open does not open System Settings again (the window's "check again")."""
     flags = set(args)
     if flags - {'--wake', '--json', '--no-open'} or len(flags) != len(args):
         raise ValueError('Aufruf: workspace remote ssh share [--wake] [--json] [--no-open]')
     waking = '--wake' in flags
     if waking:
-        activate(start_apps=False)
+        activate()
     if '--json' in flags:
         facts = ssh_facts(waking)
         opened = copied = False
@@ -2050,7 +1864,7 @@ def stop(disable=False):
 
 
 def save_settings(**changes):
-    """Persist one snapshot of the mode, timer and app settings."""
+    """Persist one snapshot of the mode and timer settings."""
     BASE.mkdir(parents=True, exist_ok=True)
     with (BASE / 'settings.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -2065,9 +1879,9 @@ def save_settings(**changes):
         return c
 
 
-def activate(*, start_apps=True):
-    """Enable indefinite wake/app mode until the user explicitly turns it off."""
-    save_settings(keep_awake=True, start_apps=start_apps, switch_at=0, cycle=None)
+def activate():
+    """Enable indefinite wake mode until the user explicitly turns it off."""
+    save_settings(keep_awake=True, switch_at=0, cycle=None)
     install()
 
 
@@ -2145,54 +1959,6 @@ def read_key(prompt):
     key = data.decode('utf-8', 'ignore') or '?'
     print(key.strip())
     return key.strip()
-
-
-def platforms_menu(input_fn, output, choose=None):
-    choose = choose or input_fn
-    while True:
-        c = config()
-        output('')
-        output(style('APPS', '1') + '  gewählte Apps werden beim Einschalten geöffnet und überwacht')
-        for index, name in enumerate(PLATFORM_PRESETS, 1):
-            output(option(index, f'[{"x" if name in c["apps"] else " "}] {platform_label(name)}' + (' · läuft' if platform_running(name) else '')))
-        custom = [name for name in c['apps'] if name not in PLATFORM_PRESETS]
-        output(option('e', f'Eigene App-Liste: {", ".join(custom) if custom else "keine"}'))
-        output(option('0', 'Keine App wählen'))
-        output(option('s', f'Beim Einschalten starten: {"JA" if c["start_apps"] else "NEIN (nur wachhalten)"}'))
-        output(option('c', f'Beim Ausschalten schließen: {"JA" if c["close_apps_on_off"] else "NEIN"}'))
-        output(option('b', 'Zurück'))
-        answer = choose('Auswahl: ').strip().lower()
-        if answer in ('b', ''):
-            return
-        if answer == '0':
-            save_settings(apps=[])
-            continue
-        if answer == 's':
-            save_settings(start_apps=not c['start_apps'])
-            continue
-        if answer == 'c':
-            save_settings(close_apps_on_off=not c['close_apps_on_off'])
-            continue
-        if answer == 'e':
-            raw = input_fn(
-                'Alle App-Namen, Komma-getrennt ("-" = keine, Enter = unverändert): '
-            ).strip()
-            if not raw:
-                continue
-            names = [] if raw == '-' else [name.strip() for name in raw.split(',') if name.strip()]
-            # Preserve the entered order while avoiding duplicate app launches.
-            save_settings(apps=list(dict.fromkeys(names)))
-            continue
-        if answer.isdigit() and 1 <= int(answer) <= len(PLATFORM_PRESETS):
-            name = PLATFORM_PRESETS[int(answer) - 1]
-            apps = list(c['apps'])
-            if name in apps:
-                apps.remove(name)
-            else:
-                apps.append(name)
-            save_settings(apps=apps)
-            continue
-        output('Ungültige Auswahl.')
 
 
 def timer_menu(input_fn, output, choose=None):
@@ -2291,7 +2057,7 @@ def share_loop(input_fn=input, output=print, key_fn=None):
     while True:
         clear_screen(output)
         output(style('VIBECODE KONTROLLTERMINAL', '1'))
-        output('Wachhalten, Apps und Tailscale steuerst du im Kontrollterminal des ersten Fensters.')
+        output('Wachhalten, Mobil, Tailscale und SSH steuerst du im Kontrollterminal des ersten Fensters.')
         if share_available():
             output(share_row())
         output('')
@@ -2342,14 +2108,14 @@ def control_loop(input_fn=input, output=print, key_fn=None):
         wake_notes(output)
         window_status(output)
         output('')
-        output('  ' + '   '.join(option(key, text).lstrip() for key, text in (('a', 'Apps …'), ('t', 'Timer …'), ('q', 'Schließen'))))
+        output('  ' + '   '.join(option(key, text).lstrip() for key, text in (('t', 'Timer …'), ('q', 'Schließen'))))
         try:
             answer = choose('Auswahl (Enter = aktualisieren): ').strip().lower()
             if answer == '1':
                 if requested:
                     deactivate()
                 else:
-                    activate(start_apps=config()['start_apps'])
+                    activate()
                 changed = True
             elif answer == '2':
                 if local is None:
@@ -2364,8 +2130,6 @@ def control_loop(input_fn=input, output=print, key_fn=None):
                 share_set(not share_on())
             elif answer == 's':
                 ssh_toggle(ssh, choose)
-            elif answer == 'a':
-                platforms_menu(input_fn, output, choose)
             elif answer == 't':
                 timer_menu(input_fn, output, choose)
                 changed = True
@@ -2413,13 +2177,7 @@ def controller():
             alive = False
         signal.signal(signal.SIGTERM, terminate)
         signal.signal(signal.SIGINT, terminate)
-        coffee, previous, last_check, coffee_key = None, 0, 0, None
-        active_platforms = ()
-        managed_apps = saved_managed_apps()
-        terminal_handles = cli_handles()
-        service_error = ''
-        close_apps_on_off = True
-        start_apps = False
+        coffee, previous, coffee_key = None, 0, None
 
         def release():
             nonlocal coffee, coffee_key
@@ -2429,24 +2187,12 @@ def controller():
             coffee = None
             coffee_key = None
 
-        def close_managed_platforms():
-            if managed_apps:
-                quit_apps(sorted(managed_apps))
-                managed_apps.clear()
-                save_managed_apps(managed_apps)
-            for platform, handle in list(terminal_handles.items()):
-                close_cli_platform(handle)
-                del terminal_handles[platform]
-                save_cli_handles(terminal_handles)
-
         try:
             write('health.json', {'version': CONTROLLER_VERSION})
             while alive:
                 error, end = '', 0
                 try:
                     c, state, now = config(), read('request.json', {}), time.time()
-                    close_apps_on_off = c['close_apps_on_off']
-                    start_apps = c['start_apps']
                     end = window(c, state, now)
                     if end:
                         wanted_coffee = ('manual',) if end == MANUAL_END else ('until', end)
@@ -2459,86 +2205,26 @@ def controller():
                             coffee = subprocess.Popen(command)
                             coffee_key = wanted_coffee
 
-                        if start_apps:
-                            configured_platforms = tuple(c['apps'])
-                            removed_platforms = set(active_platforms) - set(configured_platforms)
-                            configured_apps = set(configured_platforms) - set(CLI_PLATFORMS)
-                            removed_apps = ((removed_platforms - set(CLI_PLATFORMS) - {'Codex'}) |
-                                            (managed_apps - configured_apps))
-                            if removed_apps:
-                                quit_apps(sorted(removed_apps))
-                                managed_apps.difference_update(removed_apps)
-                                save_managed_apps(managed_apps)
-                            handles_changed = False
-                            removed_cli = ((removed_platforms & set(CLI_PLATFORMS)) |
-                                           (set(terminal_handles) - set(configured_platforms)))
-                            for platform in removed_cli:
-                                handle = terminal_handles.pop(platform, None)
-                                if handle:
-                                    close_cli_platform(handle)
-                                    handles_changed = True
-                            if handles_changed:
-                                save_cli_handles(terminal_handles)
-
-                            platforms_changed = configured_platforms != active_platforms
-                            added_platforms = set(configured_platforms) - set(active_platforms)
-                            active_platforms = configured_platforms
-                            previous_managed_apps = set(managed_apps)
-                            managed_apps.update(configured_apps - {'Codex'})
-                            if managed_apps != previous_managed_apps:
-                                save_managed_apps(managed_apps)
-                            if not previous or platforms_changed or now - last_check >= 60:
-                                last_check = now
-                                errors = []
-                                for platform in active_platforms:
-                                    try:
-                                        if platform in CLI_PLATFORMS:
-                                            handle = terminal_handles.get(platform)
-                                            if not handle or not cli_handle_alive(handle):
-                                                if handle:
-                                                    close_cli_platform(handle)
-                                                terminal_handles[platform] = launch_cli_platform(platform)
-                                                save_cli_handles(terminal_handles)
-                                        elif platform == 'Codex':
-                                            running = app_running(platform)
-                                            if not running or platform in added_platforms:
-                                                run('/usr/bin/open', '-b', CODEX_APP_ID)
-                                            if not running:
-                                                managed_apps.add(platform)
-                                                save_managed_apps(managed_apps)
-                                        elif not app_running(platform):
-                                            run('/usr/bin/open', '-g', '-a', platform)
-                                    except Exception as exc:
-                                        errors.append(f'{platform}: {exc}')
-                                service_error = '; '.join(errors)
-                        else:
-                            active_platforms = ()
-                            service_error = ''
                         if not previous:
                             # Mark the transition before UI side effects to avoid duplicate windows on errors.
                             previous = end
-                            if start_apps and c['open_control_terminal'] and not c.get('switch_at'):
+                            if c['open_control_terminal'] and not c.get('switch_at'):
                                 try:
                                     terminal()
                                 except Exception as exc:
-                                    service_error += ' ' + str(exc)
-                            if start_apps and c['open_workspace']:
+                                    error += ' ' + str(exc)
+                            if c['open_workspace']:
                                 env = dict(os.environ, VIBE_REMOTE_TERMINALS=str(c['open_terminals']).lower())
                                 with (BASE / 'workspace.log').open('a') as log:
                                     subprocess.Popen([str(ROOT / 'VibeCode Workspace.command'), '--remote-workspace'],
                                                      env=env, stdout=log, stderr=log)
                         previous = end
-                        error = service_error
                     else:
                         release()
                         previous = 0
-                        active_platforms = ()
-                        service_error = ''
-                        if start_apps and close_apps_on_off:
-                            close_managed_platforms()
                 except Exception as exc:
                     error = str(exc)
-                    # Invalid config releases our assertion; normal app errors retain the bounded window.
+                    # Invalid config releases our assertion; other errors retain the bounded window.
                     if not end:
                         release()
                         previous = 0
@@ -2549,30 +2235,22 @@ def controller():
                 time.sleep(2)
         finally:
             release()
-            if start_apps and close_apps_on_off:
-                close_managed_platforms()
             write('health.json', {'version': CONTROLLER_VERSION, 'updated': time.time(),
                                  'until': 0, 'awake': False})
 
 
 def main(args):
     cmd = args[0] if args else 'control'
-    if cmd == '_cli_host':
-        if (len(args) < 3 or args[3:] not in ([], ['remote-control']) or re.fullmatch(r'[0-9a-f]{32}', args[1]) is None or
-                not Path(args[2]).is_file() or not os.access(args[2], os.X_OK)):
-            raise ValueError('Ungültiger interner CLI-Start.')
-        # Preserve failures so the shared terminal wrapper can keep their diagnosis visible.
-        raise SystemExit(subprocess.call(args[2:]))
-    elif cmd == 'controller':
+    if cmd == 'controller':
         controller()
     elif cmd == 'status':
         status()
     elif cmd in ('menu', 'control', 'config'):
         control(key_fn=read_key)
     elif cmd == 'on':
-        if args[1:] not in ([], ['--wake-only']):
-            raise ValueError('Aufruf: workspace remote on [--wake-only]')
-        activate(start_apps='--wake-only' not in args)
+        if args[1:]:
+            raise ValueError('Aufruf: workspace remote on')
+        activate()
         time.sleep(2.2)
         status()
     elif cmd == 'install':
@@ -2634,9 +2312,8 @@ def main(args):
     elif cmd == 'wake-state':
         wake_state()
     elif cmd == 'off':
-        c = deactivate()
-        apps_action = 'werden beendet' if c['start_apps'] and c['close_apps_on_off'] else 'bleiben geöffnet'
-        print(f'AUS. Wachhaltesperre gelöst. Ausgewählte Apps {apps_action}.')
+        deactivate()
+        print('AUS. Wachhaltesperre gelöst.')
     elif cmd == 'uninstall':
         stop(disable=True)
         deactivate()

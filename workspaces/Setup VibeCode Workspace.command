@@ -113,7 +113,7 @@ else
 on run argv
     set existingCount to item 1 of argv
     set dialogText to "Aktuell sind " & existingCount & " Projekte eingerichtet." & return & return & "Lokale Ordner oder Remote-Repositories hinzufügen, die Liste ersetzen oder Terminals und Browser-Tabs ändern?"
-    set chosenMode to choose from list {"Hinzufügen", "Remote-Verbindung einrichten", "Remote-Host hinzufügen", "Remote-Repository hinzufügen", "Ersetzen", "Terminals ändern", "Wachhalten & Apps"} with title "VibeCode Workspace Setup" with prompt dialogText default items {"Hinzufügen"}
+    set chosenMode to choose from list {"Hinzufügen", "Remote-Verbindung einrichten", "Remote-Host hinzufügen", "Remote-Repository hinzufügen", "Ersetzen", "Terminals ändern", "Wachhalten"} with title "VibeCode Workspace Setup" with prompt dialogText default items {"Hinzufügen"}
     if chosenMode is false then return ""
     return item 1 of chosenMode
 end run
@@ -124,7 +124,7 @@ MODE_APPLESCRIPT
 
 fi
 
-if [[ "$setup_mode" == "Wachhalten & Apps" ]]; then
+if [[ "$setup_mode" == "Wachhalten" ]]; then
   "$SCRIPT_DIR/workspace" remote menu
   exit 0
 fi

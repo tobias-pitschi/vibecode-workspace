@@ -704,11 +704,8 @@ def model_action(action, name):
 def setting_action(name, enabled):
     if type(enabled) is not bool:
         raise ValueError('Die Einstellung muss ein- oder ausgeschaltet werden.')
-    if name in ('keep-awake', 'keep-awake-apps'):
-        args = ['on'] if enabled else ['off']
-        if enabled and name == 'keep-awake':
-            args.append('--wake-only')
-        result = call_module('remote', args, timeout=30)
+    if name == 'keep-awake':
+        result = call_module('remote', ['on' if enabled else 'off'], timeout=30)
         if result['code']:
             raise ValueError(result['err'] or result['out'] or 'Wachhalten konnte nicht geändert werden.')
     elif name == 'share-all':
@@ -1469,7 +1466,7 @@ def usage(entries):
              '  vibecode save --name N --project P [--project Q] [--shortcut]',
              '  vibecode delete --name N      Workspace samt Shortcut löschen',
              '  vibecode shortcuts sync       Schreibtisch-Shortcuts neu anlegen',
-             '  vibecode settings keep-awake|keep-awake-apps on|off',
+             '  vibecode settings keep-awake on|off',
              '  vibecode agents local|remote  was die Coding-Agenten gerade tun (JSON; remote nur auf Anfrage, per SSH)',
              '  vibecode tailscale up|down|login|logout|auto-on|auto-off|setup   Tailscale steuern (Fenster: Bereich Remote)',
              '  vibecode projects             Projekte, die der Launcher kennt',
@@ -1510,7 +1507,7 @@ def main(argv):
         return 0
     if command == 'settings':
         parser = argparse.ArgumentParser(prog='vibecode settings', add_help=False)
-        parser.add_argument('name', choices=['keep-awake', 'keep-awake-apps', 'share-all'])
+        parser.add_argument('name', choices=['keep-awake', 'share-all'])
         parser.add_argument('value', choices=['on', 'off'])
         options = parser.parse_args(rest)
         setting_action(options.name, options.value == 'on')

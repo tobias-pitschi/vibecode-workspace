@@ -55,7 +55,7 @@ class RemoteTests(unittest.TestCase):
         wait.start()
         self.addCleanup(wait.stop)
         self.c = r.config()
-        self.c.update(enabled=True, keep_awake=True, open_control_terminal=False, apps=[])
+        self.c.update(enabled=True, keep_awake=True, open_control_terminal=False)
         r.write('config.json', self.c)
 
     def ts(self, day, hour, minute=0):
@@ -134,105 +134,39 @@ class RemoteTests(unittest.TestCase):
         coffee.terminate.assert_called_once()
         self.assertFalse(r.read('health.json')['awake'])
 
-    def test_apps_closed_after_window_ends(self):
-        self.c.update(apps=['Claude', 'Cursor'])
-        r.write('config.json', self.c)
-        coffee = Mock()
-        coffee.poll.return_value = None
-        now = self.ts(8, 18, 59)
-        loops = [now, self.ts(8, 19)]
-        def advance(_):
-            if len(loops) > 1:
-                loops.pop(0)
-            else:
-                raise KeyboardInterrupt
-        with patch.object(r.time, 'time', side_effect=lambda: loops[0]), \
-             patch.object(r.time, 'sleep', side_effect=advance), \
-             patch.object(r.subprocess, 'Popen', return_value=coffee), \
-             patch.object(r, 'app_running', return_value=True), \
-             patch.object(r, 'quit_apps') as quit_apps:
-            with self.assertRaises(KeyboardInterrupt):
-                r.controller()
-        quit_apps.assert_called_once_with(['Claude', 'Cursor'])
-        self.assertEqual(r.read('managed-apps.json'), [])
-
-    def test_apps_never_open_while_wake_mode_is_off(self):
-        self.c.update(apps=['Codex', 'Claude'], keep_awake=False)
+    def test_wake_off_starts_no_caffeinate_and_touches_no_app(self):
+        self.c.update(keep_awake=False)
         r.write('config.json', self.c)
         with patch.object(r.time, 'time', return_value=self.ts(8, 15)), \
              patch.object(r.time, 'sleep', side_effect=KeyboardInterrupt), \
-             patch.object(r, 'app_running') as app_running, \
-             patch.object(r, 'quit_apps') as quit_apps, \
+             patch.object(r, 'run') as run, patch.object(r, 'quit_apps') as quit_apps, \
              patch.object(r.subprocess, 'Popen') as launch:
             with self.assertRaises(KeyboardInterrupt):
                 r.controller()
-        app_running.assert_not_called()
-        quit_apps.assert_not_called()
-        launch.assert_not_called()
+        for operation in (run, quit_apps, launch):
+            operation.assert_not_called()
 
-    def test_wake_only_never_manages_or_starts_apps(self):
-        r.save_settings(keep_awake=True, start_apps=False, apps=['Claude Code', 'Codex'])
-        handle = {'tty': '/dev/ttys999', 'token': 'a' * 32}
-        r.save_cli_handles({'Claude Code': handle})
-        r.save_managed_apps({'Codex'})
+    def test_wake_is_only_caffeinate_even_with_a_config_left_from_the_app_mode(self):
+        legacy = {'keep_awake': True, 'start_apps': True, 'apps': ['Claude Code', 'Codex'], 'close_apps_on_off': True,
+                  'switch_at': 0, 'cycle': None}
+        r.write('config.json', legacy)
+        r.write('managed-apps.json', ['Codex'])
+        self.assertTrue(r.simple_config())
+        self.assertEqual(r.window(r.config(), {}, self.ts(8, 15)), r.MANUAL_END)          # still on: not mistaken for the old schedule
         coffee = Mock()
         coffee.poll.return_value = None
         with patch.object(r.time, 'sleep', side_effect=KeyboardInterrupt), \
              patch.object(r.subprocess, 'Popen', return_value=coffee) as launch, \
-             patch.object(r, 'run') as run, patch.object(r, 'launch_cli_platform') as cli, \
-             patch.object(r, 'close_cli_platform') as close, patch.object(r, 'quit_apps') as quit_apps, \
+             patch.object(r, 'run') as run, patch.object(r, 'quit_apps') as quit_apps, \
              patch.object(r, 'terminal') as terminal:
             with self.assertRaises(KeyboardInterrupt):
                 r.controller()
         launch.assert_called_once()
         self.assertEqual(launch.call_args.args[0][:2], ['/usr/bin/caffeinate', '-is'])
-        for operation in (run, cli, close, quit_apps, terminal):
+        for operation in (run, quit_apps, terminal):
             operation.assert_not_called()
-        self.assertEqual(r.cli_handles(), {'Claude Code': handle})
-        self.assertEqual(r.saved_managed_apps(), {'Codex'})
-        self.assertEqual(r.config()['apps'], ['Claude Code', 'Codex'])
-
-    def test_wake_with_apps_opens_codex_desktop_and_starts_claude_code_in_terminal(self):
-        r.save_settings(keep_awake=True, start_apps=True, close_apps_on_off=False, apps=['Claude Code', 'Codex'])
-        handle = {'tty': '/dev/ttys999', 'token': 'a' * 32}
-        with patch.object(r.time, 'sleep', side_effect=KeyboardInterrupt), \
-             patch.object(r.subprocess, 'Popen', return_value=Mock(poll=Mock(return_value=None))), \
-             patch.object(r, 'app_running', return_value=False), patch.object(r, 'run') as run, \
-             patch.object(r, 'launch_cli_platform', return_value=handle) as cli, patch.object(r, 'terminal'):
-            with self.assertRaises(KeyboardInterrupt):
-                r.controller()
-        run.assert_called_once_with('/usr/bin/open', '-b', 'com.openai.codex')
-        cli.assert_called_once_with('Claude Code')
-
-    def test_wake_with_apps_brings_existing_codex_forward_once_without_owning_it(self):
-        r.save_settings(keep_awake=True, start_apps=True, apps=['Codex'])
-        now = self.ts(8, 15)
-        loops = [now, now + 60]
-
-        def advance(_):
-            if len(loops) == 1:
-                raise KeyboardInterrupt
-            loops.pop(0)
-
-        with patch.object(r.time, 'time', side_effect=lambda: loops[0]), \
-             patch.object(r.time, 'sleep', side_effect=advance), \
-             patch.object(r.subprocess, 'Popen', return_value=Mock(poll=Mock(return_value=None))), \
-             patch.object(r, 'app_running', return_value=True), patch.object(r, 'run') as run, \
-             patch.object(r, 'quit_apps') as quit_apps:
-            with self.assertRaises(KeyboardInterrupt):
-                r.controller()
-        run.assert_called_once_with('/usr/bin/open', '-b', 'com.openai.codex')
-        quit_apps.assert_not_called()
-
-    def test_off_cleans_persisted_apps_after_controller_restart(self):
-        r.write('config.json', {'keep_awake': False, 'apps': ['Claude']})
-        r.write('managed-apps.json', ['Claude'])
-        with patch.object(r.time, 'sleep', side_effect=KeyboardInterrupt), \
-             patch.object(r, 'quit_apps') as quit_apps:
-            with self.assertRaises(KeyboardInterrupt):
-                r.controller()
-        quit_apps.assert_called_once_with(['Claude'])
-        self.assertEqual(r.read('managed-apps.json'), [])
+        r.save_settings(switch_at=0)
+        self.assertEqual(set(r.read('config.json')), set(r.WAKE_SETTINGS))                # the app keys are gone after the next save
 
     def test_on_off_state_is_indefinite_and_persisted(self):
         r.save_settings(keep_awake=False, switch_at=int(self.ts(8, 16)))
@@ -249,22 +183,18 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(r.config()['switch_at'], 0)
         self.assertEqual(r.window(r.config(), {}, self.ts(8, 19)), 0)
 
-    def test_control_terminal_preserves_app_choice_when_setting_a_timer(self):
-        self.c.update(keep_awake=False, apps=[])
+    def test_control_terminal_sets_a_timer(self):
+        self.c.update(keep_awake=False)
         r.write('config.json', self.c)
-        answers = iter(['a', '1', '2', '3', '4', 'c', 'b', 't', '1', '90m', 'q'])
+        answers = iter(['t', '1', '90m', 'q'])
         output = []
         now = self.ts(8, 15)
         with patch.object(r.time, 'time', return_value=now), patch.object(r, 'install'):
             r.control(lambda _prompt: next(answers), output.append)
         c = r.config()
-        self.assertEqual(c['apps'], ['Claude', 'Claude Code', 'Codex', 'OpenCode'])
-        self.assertFalse(c['close_apps_on_off'])
         self.assertEqual(r.window(c, {}, now), now + 5400)
         self.assertEqual(r.window(c, {}, now + 5400), 0)
-        rendered = '\n'.join(output)
-        self.assertRegex(rendered, r'Timer +AUS am')
-        self.assertIn('Beim Ausschalten schließen: NEIN', rendered)
+        self.assertRegex('\n'.join(output), r'Timer +AUS am')
 
     def test_control_terminal_schedules_and_cancels_a_delayed_restart(self):
         begin = self.ts(8, 15)
@@ -283,7 +213,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_control_terminal_cycles_from_off_with_different_durations(self):
         begin = self.ts(8, 15)
-        r.save_settings(keep_awake=False, apps=[])
+        r.save_settings(keep_awake=False)
         with patch.object(r.time, 'time', return_value=begin) as clock, patch.object(r, 'install'):
             answers = iter(['t', '3', '1m', '2m', 'q'])
             r.control_loop(lambda _: next(answers), lambda _: None)
@@ -307,7 +237,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_control_terminal_cycles_from_on_with_the_same_duration(self):
         begin = self.ts(8, 15)
-        r.save_settings(keep_awake=True, apps=[])
+        r.save_settings(keep_awake=True)
         with patch.object(r.time, 'time', return_value=begin), patch.object(r, 'install'):
             answers = iter(['t', '3', '90m', '', 'q'])
             r.control_loop(lambda _: next(answers), lambda _: None)
@@ -321,7 +251,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_status_leads_with_wake_and_how_the_mac_can_be_reached(self):
         now = self.ts(8, 15)
-        r.save_settings(keep_awake=True, apps=[])
+        r.save_settings(keep_awake=True)
         r.write('health.json', {'updated': now, 'until': now + 600, 'awake': True})
         cases = [('Tailscale an, SSH an', 'running', True, r'Fernzugriff +SSH an · Tailscale verbunden'),
                  ('Tailscale aus, SSH aus', 'off', False, r'Fernzugriff +SSH aus · Tailscale nicht verbunden'),
@@ -342,7 +272,7 @@ class RemoteTests(unittest.TestCase):
         self.assertRegex('\n'.join(output), r'Wachhalten +○ AUS\n +Mac +kann einschlafen')
 
     def test_the_window_waits_for_the_controller_after_switching_on_before_it_draws(self):
-        r.save_settings(keep_awake=False, apps=[])
+        r.save_settings(keep_awake=False)
         now = self.ts(8, 15)
         ticks = []
 
@@ -373,7 +303,7 @@ class RemoteTests(unittest.TestCase):
         return '\n'.join(output), calls
 
     def test_the_screen_is_three_switches_with_their_state(self):
-        r.save_settings(keep_awake=False, apps=[])
+        r.save_settings(keep_awake=False)
         screen, _ = self.switches(local=True, tailscale='Stopped', ssh=False)
         self.assertRegex(screen, r'\[1\] ○ Wachhalten +AUS')
         self.assertRegex(screen, r'\[2\] ● Local AI +AN')
@@ -383,14 +313,15 @@ class RemoteTests(unittest.TestCase):
         screen, _ = self.switches(local=None, tailscale='missing')
         self.assertRegex(screen, r'\[2\] ○ Local AI +nicht eingerichtet')
         self.assertRegex(screen, r'\[3\] ○ Tailscale +nicht installiert')
-        self.assertIn('[a] Apps …   [t] Timer …   [q] Schließen', screen)
+        self.assertIn('[t] Timer …   [q] Schließen', screen)
+        self.assertNotIn('Apps', screen.replace('Codex-App', ''))
 
     def test_mobile_row_shows_whether_the_codex_app_runs(self):
         self.assertRegex(self.switches(codex=False)[0], r'\[m\] ○ Mobil +AUS +Codex-App')
         self.assertRegex(self.switches(codex=True)[0], r'\[m\] ● Mobil +AN +Codex-App')
 
     def test_key_m_opens_the_codex_app_when_it_is_not_running_and_leaves_wake_mode_alone(self):
-        r.save_settings(keep_awake=False, apps=['Claude'])
+        r.save_settings(keep_awake=False)
         state, calls, output, answers = [False], [], [], iter(('m', 'q'))
 
         def fake_run(*args, **kwargs):
@@ -403,15 +334,14 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(calls, [(('/usr/bin/open', '-b', r.CODEX_APP_ID), {})])
         quit_apps.assert_not_called()
         self.assertRegex('\n'.join(output).split('KONTROLLTERMINAL')[-1], r'\[m\] ● Mobil +AN')       # the redraw sees the app
-        c = r.config()
-        self.assertEqual((c['keep_awake'], c['apps']), (False, ['Claude']))
+        self.assertFalse(r.config()['keep_awake'])
 
     def test_key_m_quits_the_codex_app_when_it_is_running(self):
         self.switches(codex=True, keys=('m', 'q'))
         self.assertEqual(self.quit_calls, [['Codex']])
 
     def test_keys_2_and_3_flip_local_ai_and_tailscale(self):
-        r.save_settings(keep_awake=False, apps=[])
+        r.save_settings(keep_awake=False)
         for local, tailscale, want_local, want_tailscale in ((False, 'Stopped', True, True), (True, 'Running', False, False)):
             with self.subTest(local=local, tailscale=tailscale):
                 _, calls = self.switches(local=local, tailscale=tailscale, keys=('2', 'x', '3', 'q'))
@@ -503,25 +433,12 @@ class RemoteTests(unittest.TestCase):
         with patch.object(r.subprocess, 'call', side_effect=KeyboardInterrupt), self.assertRaisesRegex(ValueError, 'Abgebrochen'):
             r.set_local_ai(True)
 
-    def test_switch_honours_the_saved_start_choice_and_the_apps_menu_changes_it(self):
-        r.save_settings(keep_awake=False, start_apps=False, apps=['Claude'])
+    def test_switch_one_turns_wake_on_without_any_app_choice(self):
+        r.save_settings(keep_awake=False)
         answers = iter(['1', 'q'])
         with patch.object(r, 'activate') as activate:
             r.control_loop(lambda _: next(answers), lambda _: None)
-        activate.assert_called_once_with(start_apps=False)
-        answers = iter(['a', 's', 'b', 'q'])
-        r.control_loop(lambda _: next(answers), lambda _: None)
-        self.assertTrue(r.config()['start_apps'])
-
-    def test_status_lists_every_app_as_running_or_off_even_when_only_waking(self):
-        r.save_settings(keep_awake=False, start_apps=False, apps=['Claude'])
-        output = []
-        with patch.object(r, 'platform_running', side_effect=lambda name: name == 'Claude'):
-            r.status(output.append)
-        rendered = '\n'.join(output)
-        self.assertRegex(rendered, r'Claude App +läuft · gewählt')
-        self.assertRegex(rendered, r'Codex App +aus')
-        self.assertIn('werden nicht gestartet', rendered)
+        activate.assert_called_once_with()
 
     def window_output(self, projects, sessions=None):
         env = {'VIBECODE_WORKSPACE_PROJECTS': json.dumps(projects)} if projects is not None else {}
@@ -667,14 +584,9 @@ class RemoteTests(unittest.TestCase):
         with patch.object(r.sys, 'stdin', io.StringIO('q\n')):
             self.assertEqual(r.read_key(''), 'q')
 
-    def test_repeated_pauses_keep_apps_and_reuse_their_cli_session(self):
-        handle = {'tty': '/dev/ttys999', 'token': 'a' * 32}
+    def test_repeated_pauses_start_caffeinate_for_each_on_phase(self):
         now = self.ts(8, 15)
-        r.save_settings(keep_awake=False, switch_at=int(now + 60),
-                        cycle={'on_seconds': 120, 'off_seconds': 60},
-                        close_apps_on_off=False, apps=['Claude', 'OpenCode'])
-        r.save_cli_handles({'OpenCode': handle})
-        r.save_managed_apps({'Claude'})
+        r.save_settings(keep_awake=False, switch_at=int(now + 60), cycle={'on_seconds': 120, 'off_seconds': 60})
         coffee = Mock()
         coffee.poll.return_value = None
 
@@ -687,19 +599,10 @@ class RemoteTests(unittest.TestCase):
         with patch.object(r.time, 'time', side_effect=lambda: loops[0]), \
              patch.object(r.time, 'sleep', side_effect=advance), \
              patch.object(r.subprocess, 'Popen', return_value=coffee) as launch, \
-             patch.object(r, 'quit_apps') as quit_apps, \
-             patch.object(r, 'app_running', return_value=True), \
-             patch.object(r, 'launch_cli_platform') as launch_cli, \
-             patch.object(r, 'close_cli_platform') as close_cli, \
-             patch.object(r, 'cli_handle_alive', return_value=True) as cli_alive:
+             patch.object(r, 'quit_apps') as quit_apps:
             with self.assertRaises(KeyboardInterrupt):
                 r.controller()
         quit_apps.assert_not_called()
-        close_cli.assert_not_called()
-        launch_cli.assert_not_called()
-        self.assertEqual(cli_alive.call_args_list, [call(handle), call(handle)])
-        self.assertEqual(r.cli_handles(), {'OpenCode': handle})
-        self.assertEqual(r.saved_managed_apps(), {'Claude'})
         self.assertEqual([process.args[0][:4] for process in launch.call_args_list],
                          [['/usr/bin/caffeinate', '-is', '-t', '120']] * 2)
 
@@ -716,57 +619,6 @@ class RemoteTests(unittest.TestCase):
             call('/bin/launchctl', 'print', target, check=False),
         ])
         wake_plan.assert_not_called()
-
-    def test_optional_opencode_terminal_is_started_and_closed_with_wake_mode(self):
-        self.c.update(apps=['OpenCode'])
-        r.write('config.json', self.c)
-        handle = {'tty': '/dev/ttys999', 'token': 'a' * 32}
-        coffee = Mock()
-        coffee.poll.return_value = None
-        loops = [self.ts(8, 18, 59), self.ts(8, 19)]
-
-        def advance(_):
-            if len(loops) > 1:
-                loops.pop(0)
-            else:
-                raise KeyboardInterrupt
-
-        with patch.object(r.time, 'time', side_effect=lambda: loops[0]), \
-             patch.object(r.time, 'sleep', side_effect=advance), \
-             patch.object(r.subprocess, 'Popen', return_value=coffee), \
-             patch.object(r, 'launch_cli_platform', return_value=handle) as launch, \
-             patch.object(r, 'cli_handle_alive', return_value=False), \
-             patch.object(r, 'close_cli_platform') as close:
-            with self.assertRaises(KeyboardInterrupt):
-                r.controller()
-        launch.assert_called_once_with('OpenCode')
-        close.assert_called_once_with(handle)
-        self.assertEqual(r.read('cli-terminals.json'), {})
-
-    def test_stale_cli_handle_never_kills_an_unrelated_reused_tty(self):
-        handle = {'tty': '/dev/ttys999', 'token': 'a' * 32}
-        rows = [(123, 'ttys999', '/bin/zsh unrelated-command')]
-        with patch.object(r, 'process_rows', return_value=rows), \
-             patch.object(r.os, 'kill') as kill, \
-             patch.object(r, 'close_terminal_tab') as close_tab:
-            r.close_cli_platform(handle)
-        kill.assert_not_called()
-        close_tab.assert_not_called()
-
-    def test_cli_host_preserves_errors_for_the_terminal_wrapper(self):
-        executable = self.ssh_dir.parent / 'test-agent'
-        executable.write_text('#!/bin/sh\nexit 7\n')
-        executable.chmod(0o755)
-        with self.assertRaises(SystemExit) as result:
-            r.main(['_cli_host', 'a' * 32, str(executable)])
-        self.assertEqual(result.exception.code, 7)
-
-    def test_claude_code_terminal_starts_remote_control(self):
-        with patch.object(r, 'cli_executable', return_value='/example/claude'), \
-             patch.object(r, 'cli_handle_alive', return_value=True), \
-             patch.object(r, 'run', return_value=Mock(stdout='/dev/ttys999\n')) as run:
-            r.launch_cli_platform('Claude Code')
-        self.assertEqual(shlex.split(run.call_args.args[-1])[-2:], ['/example/claude', 'remote-control'])
 
     def test_automatic_control_terminal_uses_the_real_remote_entrypoint(self):
         with patch.object(r, 'control_running', return_value=False), patch.object(r, 'run') as run:
@@ -799,12 +651,12 @@ class RemoteTests(unittest.TestCase):
                 r.ssh_target('user@host', port)
 
     def test_ssh_set_persists_target_outside_config_json(self):
-        r.write('config.json', {'keep_awake': True, 'apps': ['Claude']})
+        r.write('config.json', {'keep_awake': True, 'switch_at': 0, 'cycle': None})
         r.ssh_set(['user@remote-mac.local', '2222'])
         self.assertEqual(r.read('ssh.json'),
                          {'user': 'user', 'host': 'remote-mac.local', 'port': 2222})
         # SSH settings must survive migration of the wake settings.
-        self.assertEqual(r.read('config.json'), {'keep_awake': True, 'apps': ['Claude']})
+        self.assertEqual(r.read('config.json'), {'keep_awake': True, 'switch_at': 0, 'cycle': None})
         self.assertEqual(r.ssh_command(r.saved_ssh_target())[-1], 'user@remote-mac.local')
         with self.assertRaises(ValueError):
             r.ssh_set(['user@remote-mac.local', 'abc'])
@@ -1176,11 +1028,11 @@ class RemoteTests(unittest.TestCase):
              patch.object(r, 'clipboard', return_value=False), \
              patch.object(r, 'activate') as activate:
             shown = self.out(r.ssh_share, ['--wake'])
-            activate.assert_called_once_with(start_apps=False)
+            activate.assert_called_once_with()
             self.assertIn('Wachhalten           AN', shown)
             with self.assertRaises(ValueError):
                 self.out(r.ssh_share, ['--wirklich'])
-            activate.assert_called_once_with(start_apps=False)
+            activate.assert_called_once_with()
 
     def share_json(self, args, listening=True, awake=True, fingerprint=FP, copied=True):
         with patch.object(r, 'ssh_listening', return_value=listening), patch.object(r, 'wake_active', return_value=awake), \
@@ -1217,7 +1069,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_share_json_with_wake_turns_keep_awake_on_and_reports_it(self):
         data, _, _, activate = self.share_json(['--json', '--wake'], awake=False)
-        activate.assert_called_once_with(start_apps=False)
+        activate.assert_called_once_with()
         self.assertTrue(data['awake'])                                                          # --wake gilt sofort als an
 
     def test_share_flags_are_checked_and_the_terminal_text_is_unchanged(self):
@@ -2294,27 +2146,20 @@ exit 0
                 self.out(r.tailscale_main, bad)
 
     def test_summary_is_one_json_line_for_the_window(self):
-        self.c.update(apps=['Codex', 'Claude'])
-        r.write('config.json', self.c)
-        for active, text, level in [(True, 'Wachhalten AN · Apps: Codex, Claude', 'ok'),
-                                    (False, 'Wachhalten AUS · Apps: Codex, Claude', 'off')]:
+        for active, text, level in [(True, 'Wachhalten AN', 'ok'), (False, 'Wachhalten AUS', 'off')]:
             with patch.object(r, 'wake_active', return_value=active):
                 shown = self.out(r.summary)
             self.assertEqual(json.loads(shown), {'text': text, 'level': level})
-        self.c.update(apps=[])
-        r.write('config.json', self.c)
-        with patch.object(r, 'wake_active', return_value=False):
-            self.assertIn('keine Apps gewählt', json.loads(self.out(r.summary))['text'])
 
     def test_window_switch_reflects_requested_mode_even_if_controller_is_down(self):
-        r.write('config.json', {'keep_awake': True, 'apps': ['Codex']})
+        r.write('config.json', {'keep_awake': True, 'switch_at': 0, 'cycle': None})
         with patch.object(r, 'wake_active', return_value=False):
             pending = json.loads(self.out(r.main, ['wake-state']))
         self.assertTrue(pending['enabled'])
         self.assertFalse(pending['active'])
         self.assertEqual(pending['level'], 'warn')
         self.assertIn('Controller', pending['text'])
-        self.assertIn('Apps: Codex', pending['text'])
+        self.assertNotIn('Apps', pending['text'])
         with patch.object(r, 'wake_active', return_value=True):
             active = json.loads(self.out(r.wake_state))
         self.assertEqual(active['level'], 'ok')
@@ -2323,23 +2168,6 @@ exit 0
             stopped = json.loads(self.out(r.wake_state))
         self.assertFalse(stopped['enabled'])
         self.assertEqual(stopped['level'], 'off')
-
-    def test_app_error_does_not_block_control_terminal(self):
-        self.c.update(apps=['Codex', 'Claude'], open_control_terminal=True)
-        r.write('config.json', self.c)
-        coffee = Mock()
-        coffee.poll.return_value = None
-        with patch.object(r.time, 'time', return_value=self.ts(8, 15)), \
-             patch.object(r.time, 'sleep', side_effect=KeyboardInterrupt), \
-             patch.object(r.subprocess, 'Popen', return_value=coffee), \
-             patch.object(r, 'app_running', return_value=False), \
-             patch.object(r, 'run', side_effect=ValueError('app missing')), \
-             patch.object(r, 'quit_apps'), \
-             patch.object(r, 'terminal') as terminal:
-            with self.assertRaises(KeyboardInterrupt):
-                r.controller()
-            terminal.assert_called_once()
-
 
 if __name__ == '__main__':
     unittest.main()

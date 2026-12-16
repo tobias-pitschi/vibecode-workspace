@@ -167,17 +167,14 @@ class CoreTests(unittest.TestCase):
                                  env=dict(os.environ), timeout=30)
             self.assertEqual(json.loads(out.stdout), ['run', name], out.stderr)
 
-    def test_wake_setting_supports_both_modes_and_reports_failures(self):
+    def test_wake_setting_switches_wake_and_reports_failures(self):
         with patch.object(core, 'call_module', return_value={'code': 0, 'out': '', 'err': ''}) as call:
             self.cli('settings', 'keep-awake', 'on')
-            call.assert_called_once_with('remote', ['on', '--wake-only'], timeout=30)
-            call.reset_mock()
-            self.cli('settings', 'keep-awake-apps', 'on')
             call.assert_called_once_with('remote', ['on'], timeout=30)
             call.reset_mock()
             core.setting_action('keep-awake', False)
             call.assert_called_once_with('remote', ['off'], timeout=30)
-            for name, value in [('unknown', True), ('keep-awake', 'yes')]:
+            for name, value in [('unknown', True), ('keep-awake-apps', True), ('keep-awake', 'yes')]:
                 with self.assertRaises(ValueError):
                     core.setting_action(name, value)
             self.assertEqual(call.call_count, 1)
@@ -540,7 +537,7 @@ class CoreTests(unittest.TestCase):
         entries = {e['id']: e for e in core.module_entries()}
         remote = core.entry_status(entries['remote'])
         self.assertEqual(remote['level'], 'off')
-        self.assertRegex(remote['text'], r'^Wachhalten AUS · Apps: ')
+        self.assertEqual(remote['text'], 'Wachhalten AUS')
         config = self.tmp / 'local-ai.json'
         with patch.dict(os.environ, {'LOCAL_DEV_CONFIG_FILE': str(config)}):
             self.assertEqual(core.entry_status(entries['local']), {'text': 'Noch nicht eingerichtet', 'level': 'off'})

@@ -27,7 +27,7 @@ Ein Doppelklick auf `VibeCode Workspace.command` öffnet die Übersicht auf **Wo
 
 | Reiter | Inhalt |
 |--------|--------|
-| **Workspaces** | Gespeicherte Workspaces starten und bearbeiten, Projekte spontan öffnen, Schreibtisch-Shortcuts, Agentenübersicht und Wachhalten & Apps. |
+| **Workspaces** | Gespeicherte Workspaces starten und bearbeiten, Projekte spontan öffnen, Schreibtisch-Shortcuts, Agentenübersicht und Wachhalten. |
 | **Projekte** | Lokale und entfernte Suchordner mit den gefundenen Repository-Zahlen sowie Terminal- und Browser-Presets. |
 | **Remote** | Tailscale, Verbindungen von diesem Mac zu anderen Macs und Servern (mit der Einrichtung) und der Zugriff auf diesen Mac (Freigaben, Einladungen). |
 | **Local Dev** | Anbieter, Modell und CLI als Vorauswahl festlegen, Ollama-Modelle verwalten (laden, entfernen), Kombinationen aus Modell und CLI speichern oder Local Dev öffnen. |
@@ -38,9 +38,7 @@ Terminal und schließen die Übersicht. Jedes Modul meldet seinen Status selbst 
 Die eigenen macOS-Terminal-Fenster der App, ihrer Shortcuts und Module schließen nach erfolgreichem Abschluss automatisch,
 auch nach einem Abbruch ohne Fehler. Bei Fehlern bleiben Ausgabe und Diagnose bis zur Bestätigung mit Enter sichtbar.
 Laufende Agenten und SSH-Sitzungen bleiben geöffnet. Fenster mit mehreren Tabs und manuell benutzte Shells bleiben erhalten.
-**Nur wachhalten** verhindert den automatischen Ruhezustand. **Wachhalten mit Apps** startet zusätzlich die unter **Apps wählen…**
-ausgewählten Programme. **Claude Code** startet mit Remote Control im Terminal, **Codex** als Mac-App. Die Einstellung zum
-Schließen von Apps beim Ausschalten gilt für den Modus mit Apps.
+**Wachhalten** verhindert per `caffeinate` den automatischen Ruhezustand und sonst nichts: Es startet und beendet keine Apps.
 
 Ein **Workspace** ist eine benannte Auswahl von Projekten, z. B. „Demo“ = example-api + example-web + example-docs.
 Es gibt zwei Wege, Projekte zu öffnen:
@@ -72,7 +70,7 @@ Namen des Workspaces auf dem Schreibtisch. Ein Doppelklick startet den Workspace
   gelöscht. Im Terminal: `./VibeCode\ Workspace.command save … --local-dev-provider=P --local-dev-model=M --local-dev-framework=F`
   (oder `--no-local-dev`); ohne diese Angaben bleibt Local Dev beim Bearbeiten unverändert.
 - **Fenster für deine anderen Macs freigeben** (z. B. vom Laptop auf dem Mac Studio arbeiten). Läuft auf dem Studio ein Workspace-Fenster,
-  zeigt das **Kontrollterminal** („VibeCode · Wachhalten + Apps“, dort stehen auch Wachhalten, Tailscale und SSH) die Zeile **[4] Freigabe**:
+  zeigt das **Kontrollterminal** („VibeCode · Wachhalten“, dort stehen auch Wachhalten, Tailscale und SSH) die Zeile **[4] Freigabe**:
   Taste 4 schaltet dieses Fenster für deine anderen Macs sichtbar oder unsichtbar. Sichtbar ist es nur, **solange das Fenster offen
   ist**: Schließt du es (oder das Terminal), verschwindet es überall, auch bei gespeicherten Workspaces. Wer die Freigabe nicht jedes
   Mal schalten will: das Kästchen **Freigeben** in der Zeile eines Workspaces (er startet dann freigegeben) oder unten **Alle
@@ -346,19 +344,17 @@ Modulordner, verschwinden seine Einträge; ein neues Modul braucht nur einen Ord
 ---
 
 ### 2️⃣ **Remote Management** (`remote/`)
-**Zweck:** Einen entfernten Mac wach halten, Claude/Codex darauf laufen
-lassen und sich von einem anderen Mac per SSH verbinden.
+**Zweck:** Einen entfernten Mac wach halten und sich von einem anderen Mac per SSH verbinden.
 
 | Feature | Beschreibung |
 |---------|-------------|
 | **Wachhalten** | Hält den Mac per `caffeinate` wach, bis der Timer abläuft oder du den Modus ausschaltest |
-| **Plattformen / Apps** | Startet die gewählten Apps beim Einschalten. Du stellst ein, ob sie beim Ausschalten geschlossen werden |
-| **Kontrollterminal** | Menü zum manuellen Ein-/Ausschalten, zur App-Auswahl und für Timer |
+| **Kontrollterminal** | Menü zum manuellen Ein-/Ausschalten und für Timer, dazu Schalter für Local AI, Tailscale, SSH und die Codex-App |
 | **SSH zum Remote-Mac** | Speichert das Ziel einmalig, prüft die Erreichbarkeit und verbindet |
 
 **Hauptdateien:**
 - `remote.py` – Hauptskript für Remote-Funktionen
-- `remote.example.json` – Standardwerte für Wachhalten und Apps
+- `remote.example.json` – Standardwerte für Wachhalten
 
 ---
 
@@ -470,7 +466,7 @@ Das Repository muss bereits auf dem Server liegen. Dort müssen Git, `/bin/bash`
 
 VS Code öffnet die **Remote-Dateien**: Änderungen der Agenten erscheinen dadurch in der normalen **Quellcodeverwaltung/Git-Ansicht** dieses Fensters, einschließlich Diffs, Staging und Commits. Das entspricht dem [VS-Code-Modell für Remote SSH](https://code.visualstudio.com/docs/remote/ssh).
 
-Lokale Projekte einer Auswahl öffnen zusammen in einem lokalen Fenster; Remote-Projekte werden **pro SSH-Host** in einem weiteren Fenster zusammengefasst. Eine andere Auswahl öffnet ein neues Fenster, statt das offene zu ersetzen (lokal wie auf demselben Host); dieselbe Auswahl holt ihr Fenster nach vorne. Dasselbe Repository lässt sich als lokales und als Remote-Projekt getrennt eintragen und auswählen. Die Workspace-Dateien liegen unter `~/.vibe-workspaces/`, pro Auswahl eine, lokal z. B. `Vibe-Session - api+web.code-workspace`, für SSH z. B. `Vibe-Session-SSH-spark - api+web.code-workspace`. Nicht mehr benötigte Dateien kannst du dort löschen. Mehrere lokale Fenster haben je ein Kontrollterminal, aber nur das erste bietet die Schalter (Wachhalten, Mobil, Tailscale, SSH); die weiteren zeigen nur **Freigabe**. Das macOS-Kontrollterminal für Wachhalten und Apps startet nur im lokalen Workspace; es ist separat über „Wachhalten & Apps“ erreichbar.
+Lokale Projekte einer Auswahl öffnen zusammen in einem lokalen Fenster; Remote-Projekte werden **pro SSH-Host** in einem weiteren Fenster zusammengefasst. Eine andere Auswahl öffnet ein neues Fenster, statt das offene zu ersetzen (lokal wie auf demselben Host); dieselbe Auswahl holt ihr Fenster nach vorne. Dasselbe Repository lässt sich als lokales und als Remote-Projekt getrennt eintragen und auswählen. Die Workspace-Dateien liegen unter `~/.vibe-workspaces/`, pro Auswahl eine, lokal z. B. `Vibe-Session - api+web.code-workspace`, für SSH z. B. `Vibe-Session-SSH-spark - api+web.code-workspace`. Nicht mehr benötigte Dateien kannst du dort löschen. Mehrere lokale Fenster haben je ein Kontrollterminal, aber nur das erste bietet die Schalter (Wachhalten, Mobil, Tailscale, SSH); die weiteren zeigen nur **Freigabe**. Das macOS-Kontrollterminal für Wachhalten startet nur im lokalen Workspace; es ist separat über „Wachhalten“ erreichbar.
 
 Browser-Tabs werden wie bisher pro Projekt konfiguriert. Remote-URLs wie `http://localhost:5173` werden über [VS Codes Portweiterleitung](https://code.visualstudio.com/api/advanced-topics/remote-extensions#forwarding-localhost) in den eingebetteten Tab geladen. So dürfen mehrere Hosts denselben Server-Port nutzen. Die gebündelte Erweiterung läuft lokal und wird durch den Launcher installiert; eine separate Installation dieser Erweiterung auf dem Server ist nicht erforderlich.
 
@@ -555,23 +551,21 @@ Repository-Ordner. Dev- und Storybook-Server benötigen dort passende npm-Skript
 ### Remote Management (`remote/`)
 | Datei | Zweck |
 |-------|-------|
-| `remote.example.json` | Standardwerte für Wachhalten und Apps. Deine Einstellungen liegen in `~/.config/vibecode-workspace/remote/config.json` |
+| `remote.example.json` | Standardwerte für Wachhalten. Deine Einstellungen liegen in `~/.config/vibecode-workspace/remote/config.json` |
 
 **Usage** (`workspace` steht hier für `./workspaces/workspace`):
 ```bash
-workspace remote on        # Wachhalten + gewählte Apps starten
-workspace remote off       # Wachhalten lösen, Apps je nach Einstellung beenden
+workspace remote on        # Wachhalten einschalten (caffeinate)
+workspace remote off       # Wachhalten lösen
 workspace remote status    # aktuellen Zustand zeigen
 workspace remote control   # Kontrollterminal (Menü)
 ```
 
-Im Kontrollterminal schaltet **1** den Modus dauerhaft ein oder aus. Unter **2** wählst du die Apps,
-die bei AN laufen sollen. Mit **3** legst du fest, ob sie bei AUS geschlossen werden.
-Mit **4** schaltest du für eine Dauer ein, mit **5** schaltest du für eine Dauer aus und danach einmal wieder ein.
-Unter **7** stellst du den automatischen Wechsel ein. Gib die AN-Dauer und die AUS-Dauer an. Enter bei der
+Im Kontrollterminal schaltet **1** den Modus dauerhaft ein oder aus. Unter **t** (Timer) schaltest du für eine Dauer ein, für eine Dauer
+aus und danach einmal wieder ein, oder stellst den automatischen Wechsel ein. Gib die AN-Dauer und die AUS-Dauer an. Enter bei der
 AUS-Dauer übernimmt die AN-Dauer. Der Wechsel beginnt mit dem aktuellen Zustand und wiederholt sich.
 Eine Zahl wie `3` steht für Stunden. Du kannst auch `90m` oder `2h` eingeben. Der Timer läuft bei geschlossenem
-Kontrollterminal weiter. **6** hebt den Timer oder den automatischen Wechsel auf und behält den aktuellen Zustand bei.
+Kontrollterminal weiter. Im Timer-Menü hebt **4** den Timer oder den automatischen Wechsel auf und behält den aktuellen Zustand bei.
 Nach dem Ruhezustand setzt VibeCode den Zeitplan entsprechend der Uhrzeit fort. Wechsel, die in den Ruhezustand
 fallen, werden übersprungen.
 
@@ -581,7 +575,7 @@ eine Rückfrage, weil es laufende SSH-Verbindungen trennt, auch ein Remote-SSH-F
 kein Terminal, öffnen sich die Systemeinstellungen. Tailscale aus schließt SSH nicht: Port 22 bleibt im lokalen Netz offen.
 
 Taste **m** (**Mobil**) startet oder beendet die **Codex-App**, mit der sich das Handy verbindet (einmalig in der App einrichten:
-Einstellungen → Connections → „Control this Mac or PC“). Die Taste ist unabhängig von Wachhalten (**1**) und von der App-Auswahl; der Mac muss
+Einstellungen → Connections → „Control this Mac or PC“). Die Taste ist unabhängig von Wachhalten (**1**), das nie Apps startet; der Mac muss
 für das Handy wach bleiben. Für **Claude Code** gibt es keinen Schalter: Schalte einmal in `/config` „Enable Remote Control for all sessions“
 ein (Schlüssel `remoteControlAtStartup` in `~/.claude/settings.json`), dann sind alle danach gestarteten Sitzungen am Handy erreichbar,
 auch die in VS-Code-Terminals. Bereits laufende Sitzungen brauchen einen Neustart oder einmal `/remote-control`.
@@ -598,8 +592,7 @@ zum anderen trägst (sie landet auch in der Zwischenablage, mit Universal Clipbo
 | 3 | **Remote-Mac** | die `allow`-Zeile einfügen, Fingerprint bestätigen | der Schlüssel des Client-Macs ist freigegeben |
 | 4 | **Client-Mac** | `workspace remote ssh join` | `✔ Verbunden` |
 
-`share --wake` hält den Remote-Mac zusätzlich wach (wie `workspace remote on`, startet also auch
-die gewählten Apps). Ohne Wachhalten kann der Remote-Mac einschlafen, dann ist SSH nicht erreichbar.
+`share --wake` hält den Remote-Mac zusätzlich wach (wie `workspace remote on`). Ohne Wachhalten kann der Remote-Mac einschlafen, dann ist SSH nicht erreichbar.
 
 **Danach:** `workspace remote ssh` (interaktiv) oder `workspace remote ssh run -- <befehl>`
 (ohne Terminal, für Agenten; bricht sofort ab statt auf ein Passwort zu warten).
@@ -758,7 +751,7 @@ vibecode-workspace/
 | Datei | Ort | Zweck |
 |-------|-----|-------|
 | `config.local.zsh` | `workspaces/` | Lokale Workspace-Einstellungen |
-| `config.json`, `ssh.json` | `~/.config/vibecode-workspace/remote/` | Wachhalten/Apps und SSH-Ziel |
+| `config.json`, `ssh.json` | `~/.config/vibecode-workspace/remote/` | Wachhalten und SSH-Ziel |
 | `workspaces.json` | `~/.config/vibecode-workspace/` | Gespeicherte Workspaces (Name, Projekte, Shortcut) |
 | `search-folders.json` | `~/.config/vibecode-workspace/` | Lokale Suchordner, je mit optionalem `quickOpen` für den Schreibtisch-Shortcut (Remote-Suchordner stehen in `remote-hosts.json`) |
 | `terminals.json` | `~/.config/vibecode-workspace/` | Presets pro Repository (`projects`) und der allgemeine Standard (`default`): Terminals und Browser-Tabs (Setup und Fenster schreiben dieselbe Datei) |
