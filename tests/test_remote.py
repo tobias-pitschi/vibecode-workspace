@@ -358,12 +358,15 @@ class RemoteTests(unittest.TestCase):
         self.assertRegex('\n'.join(output), r'\[1\] ● Wachhalten +AN +Mac bleibt wach')
         self.assertNotIn('◐', '\n'.join(output))
 
-    def switches(self, local=False, tailscale='Running', ssh=True, keys=('q',), **patches):
+    def switches(self, local=False, tailscale='Running', ssh=True, keys=('q',), codex=False, **patches):
         """Draw the control screen once per key; returns (output, calls) with the toggles replaced by recorders."""
         calls, output, answers = [], [], iter(keys)
+        self.quit_calls = []
         info = {'cli': '/example/tailscale' if tailscale != 'missing' else None, 'state': '' if tailscale == 'missing' else tailscale}
         with patch.object(r, 'local_ai_running', return_value=local), patch.object(r, 'tailscale_state', return_value=info), \
              patch.object(r, 'ssh_listening', return_value=ssh), patch.object(r, 'set_local_ai', side_effect=lambda on: calls.append(('local', on))), \
+             patch.object(r, 'app_running', return_value=codex), \
+             patch.object(r, 'quit_apps', side_effect=lambda apps: self.quit_calls.append(apps)), \
              patch.object(r, 'tailscale_up', side_effect=lambda: calls.append(('tailscale', True))), \
              patch.object(r, 'tailscale_down', side_effect=lambda: calls.append(('tailscale', False))):
             r.control_loop(lambda _: next(answers), output.append)
@@ -382,41 +385,30 @@ class RemoteTests(unittest.TestCase):
         self.assertRegex(screen, r'\[3\] ○ Tailscale +nicht installiert')
         self.assertIn('[a] Apps …   [t] Timer …   [q] Schließen', screen)
 
-    def test_mobile_row_is_on_only_for_wake_mode_with_exactly_claude_code_and_codex(self):
-        report = {'updated': time.time(), 'until': time.time() + 600, 'awake': True}
-        for label, settings, health, want in (
-                ('off', dict(keep_awake=False), None, r'\[m\] ○ Mobil +AUS +Claude RC \+ Codex'),
-                ('other apps', dict(keep_awake=True, apps=['Claude', 'Codex']), report, r'\[m\] ○ Mobil +AUS'),
-                ('apps not started', dict(keep_awake=True, start_apps=False, apps=r.MOBILE_APPS), report, r'\[m\] ○ Mobil +AUS'),
-                ('waiting for the controller', dict(keep_awake=True, apps=r.MOBILE_APPS), None, r'\[m\] ◐ Mobil +startet'),
-                ('on', dict(keep_awake=True, apps=['Codex', 'Claude Code']), report, r'\[m\] ● Mobil +AN +Claude RC \+ Codex')):
-            with self.subTest(label):
-                r.save_settings(**{'keep_awake': False, 'start_apps': True, 'apps': [], **settings})
-                (r.BASE / 'health.json').unlink(missing_ok=True)
-                if health:
-                    r.write('health.json', health)
-                screen, _ = self.switches()
-                self.assertRegex(screen, want)
+    def test_mobile_row_shows_whether_the_codex_app_runs(self):
+        self.assertRegex(self.switches(codex=False)[0], r'\[m\] ○ Mobil +AUS +Codex-App')
+        self.assertRegex(self.switches(codex=True)[0], r'\[m\] ● Mobil +AN +Codex-App')
 
-    def test_key_m_switches_phone_mode_on_with_claude_code_and_codex_and_a_second_press_ends_it(self):
-        r.save_settings(keep_awake=False, start_apps=False, apps=['Claude', 'OpenCode'])
-        with patch.object(r, 'install') as install, patch.object(r, 'wait_for_controller'):
-            screen, _ = self.switches(keys=('m', 'q'))
-            c = r.config()
-            self.assertEqual((c['keep_awake'], c['start_apps'], c['apps']), (True, True, ['Claude Code', 'Codex']))
-            install.assert_called_once()
-            self.assertRegex(screen.split('KONTROLLTERMINAL')[-1], r'\[m\] ◐ Mobil')           # redrawn from the saved state
-            self.switches(keys=('m', 'q'))
-        c = r.config()
-        self.assertFalse(c['keep_awake'])
-        self.assertEqual(c['apps'], ['Claude Code', 'Codex'])                                  # the app choice stays for key [1]
+    def test_key_m_opens_the_codex_app_when_it_is_not_running_and_leaves_wake_mode_alone(self):
+        r.save_settings(keep_awake=False, apps=['Claude'])
+        state, calls, output, answers = [False], [], [], iter(('m', 'q'))
 
-    def test_key_m_changes_the_apps_of_a_running_wake_mode_instead_of_toggling_it_off(self):
-        r.save_settings(keep_awake=True, start_apps=True, apps=['Claude', 'Codex'])
-        with patch.object(r, 'install'), patch.object(r, 'wait_for_controller'):
-            self.switches(keys=('m', 'q'))
+        def fake_run(*args, **kwargs):
+            calls.append((args, kwargs))
+            state[0] = True                                           # the app is up once `open` ran
+        with patch.object(r, 'app_running', side_effect=lambda name: state[0]), patch.object(r, 'run', side_effect=fake_run), \
+             patch.object(r, 'quit_apps') as quit_apps, patch.object(r, 'local_ai_running', return_value=False), \
+             patch.object(r, 'tailscale_state', return_value={'cli': None, 'state': ''}), patch.object(r, 'ssh_listening', return_value=False):
+            r.control_loop(lambda _: next(answers), output.append)
+        self.assertEqual(calls, [(('/usr/bin/open', '-b', r.CODEX_APP_ID), {})])
+        quit_apps.assert_not_called()
+        self.assertRegex('\n'.join(output).split('KONTROLLTERMINAL')[-1], r'\[m\] ● Mobil +AN')       # the redraw sees the app
         c = r.config()
-        self.assertEqual((c['keep_awake'], c['apps']), (True, ['Claude Code', 'Codex']))
+        self.assertEqual((c['keep_awake'], c['apps']), (False, ['Claude']))
+
+    def test_key_m_quits_the_codex_app_when_it_is_running(self):
+        self.switches(codex=True, keys=('m', 'q'))
+        self.assertEqual(self.quit_calls, [['Codex']])
 
     def test_keys_2_and_3_flip_local_ai_and_tailscale(self):
         r.save_settings(keep_awake=False, apps=[])
@@ -442,7 +434,8 @@ class RemoteTests(unittest.TestCase):
         with patch.object(r, 'ssh_listening', side_effect=lambda: state[0]), patch.object(r.subprocess, 'run', side_effect=fake_run), \
              patch.object(r, 'run', side_effect=lambda *a, **k: opened.append((a, k))), \
              patch.object(r.sys, 'stdin', types.SimpleNamespace(isatty=lambda: terminal)), \
-             patch.object(r, 'local_ai_running', return_value=False), patch.object(r, 'tailscale_state', return_value={'cli': None, 'state': ''}):
+             patch.object(r, 'local_ai_running', return_value=False), patch.object(r, 'app_running', return_value=False), \
+             patch.object(r, 'tailscale_state', return_value={'cli': None, 'state': ''}):
             r.control_loop(lambda prompt: self.prompts.append(prompt) or next(answers), output.append)
         return '\n'.join(output), sudo, opened
 

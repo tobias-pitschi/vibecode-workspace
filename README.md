@@ -580,12 +580,11 @@ Systemdienst, daher fragt `sudo` direkt im Kontrollterminal nach deinem Admin-Pa
 eine Rückfrage, weil es laufende SSH-Verbindungen trennt, auch ein Remote-SSH-Fenster von einem anderen Mac. Klappt es nicht oder gibt es
 kein Terminal, öffnen sich die Systemeinstellungen. Tailscale aus schließt SSH nicht: Port 22 bleibt im lokalen Netz offen.
 
-Taste **m** (**Mobil**) ist der Handy-Modus in einem Druck: Wachhalten an und die App-Auswahl auf **Claude Code** (läuft per Remote Control
-im Terminal, die Claude-App ist nicht nötig) plus die **Codex-App** (die Handy-Anbindung von Codex wird in der Desktop-App eingerichtet). Ein
-zweiter Druck schaltet aus. Die Zeile ist AN, solange Wachhalten läuft und genau diese zwei Apps gewählt sind; es gibt keine eigene Einstellung,
-und die Auswahl bleibt danach auch für **1** bestehen. Sitzungen in VS-Code-Terminals sind fürs Handy erst erreichbar, wenn Claude Code
-Remote Control für sie an hat (`/remote-control` oder in `/config` „Enable Remote Control for all sessions“); der von VibeCode gestartete
-Remote-Control-Server ist ein eigener Prozess.
+Taste **m** (**Mobil**) startet oder beendet die **Codex-App**, mit der sich das Handy verbindet (einmalig in der App einrichten:
+Einstellungen → Connections → „Control this Mac or PC“). Die Taste ist unabhängig von Wachhalten (**1**) und von der App-Auswahl; der Mac muss
+für das Handy wach bleiben. Für **Claude Code** gibt es keinen Schalter: Schalte einmal in `/config` „Enable Remote Control for all sessions“
+ein (Schlüssel `remoteControlAtStartup` in `~/.claude/settings.json`), dann sind alle danach gestarteten Sitzungen am Handy erreichbar,
+auch die in VS-Code-Terminals. Bereits laufende Sitzungen brauchen einen Neustart oder einmal `/remote-control`.
 
 #### SSH vom Client-Mac zum Remote-Mac
 

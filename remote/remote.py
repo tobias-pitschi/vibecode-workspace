@@ -30,7 +30,6 @@ PLIST = Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')
 DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
 PLATFORM_PRESETS = ['Claude', 'Claude Code', 'Codex', 'OpenCode']
 CLI_PLATFORMS = {'Claude Code': 'claude', 'OpenCode': 'opencode'}
-MOBILE_APPS = ['Claude Code', 'Codex']        # phone mode: Claude over Remote Control in a terminal (no app), Codex as the Mac app
 CODEX_APP_ID = 'com.openai.codex'
 MANUAL_END = 253402300799  # 9999-12-31 23:59:59 UTC; displayed as "bis AUS".
 WAKE_SETTINGS = ('keep_awake', 'start_apps', 'apps', 'close_apps_on_off', 'switch_at', 'cycle')
@@ -1292,6 +1291,18 @@ def ssh_toggle(listening, ask):
         raise ValueError('SSH ließ sich nicht umschalten. Die Systemeinstellungen sind geöffnet (Teilen → Entfernte Anmeldung).')
 
 
+def codex_toggle(running):
+    """Control terminal key [m]: the Codex app, which the phone connects to. Independent of Wachhalten and of the app list."""
+    if running:
+        quit_apps(['Codex'])
+        return
+    run('/usr/bin/open', '-b', CODEX_APP_ID)
+    for _ in range(15):                    # the app registers a moment after `open` returns; the redraw should already see it
+        if app_running('Codex'):
+            return
+        time.sleep(0.2)
+
+
 def wake_active():
     c, state, now = config(), read('request.json', {}), time.time()
     health = read('health.json', {})
@@ -2324,9 +2335,8 @@ def control_loop(input_fn=input, output=print, key_fn=None):
         output(switch_row(3, 'Tailscale', {'running': 'on', 'off': 'off', 'missing': 'n/a'}[tailscale],
                           (style('SSH an', '32') + ' · [s] ausschalten') if ssh else (style('SSH aus', '33') + ' · [s] einschalten'),
                           'nicht installiert' if tailscale == 'missing' else None))
-        c = config()
-        mobile = bool(requested and c['start_apps'] and set(c['apps']) == set(MOBILE_APPS))      # derived: no setting of its own
-        output(switch_row('m', 'Mobil', ('on' if active else 'busy') if mobile else 'off', 'Claude RC + Codex'))
+        codex = app_running('Codex')
+        output(switch_row('m', 'Mobil', 'on' if codex else 'off', 'Codex-App'))
         if share_available():
             output(share_row())
         wake_notes(output)
@@ -2349,12 +2359,7 @@ def control_loop(input_fn=input, output=print, key_fn=None):
             elif answer == '3':
                 tailscale_down() if tailscale == 'running' else tailscale_up()
             elif answer == 'm':
-                if mobile:
-                    deactivate()
-                else:
-                    save_settings(apps=list(MOBILE_APPS))
-                    activate()
-                changed = True
+                codex_toggle(codex)
             elif answer == '4' and share_available():
                 share_set(not share_on())
             elif answer == 's':
