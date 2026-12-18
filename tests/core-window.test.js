@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { runJxa } = require('./jxa');
 
 const root = path.resolve(__dirname, '..');
 const windowSource = fs.readFileSync(path.join(root, 'core', 'window.js'), 'utf8');
@@ -17,11 +18,7 @@ const PRESENT_DASHBOARD = library.slice(library.indexOf('function presentDashboa
 assert.ok(PRESENT_DASHBOARD.startsWith('function presentDashboard') && PRESENT_DASHBOARD.endsWith('}'),
     'presentDashboard() hook changed: update the test harness');
 
-function jxa(source, args = []) {
-    return execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-', ...args], {
-        input: source, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim();
-}
+const jxa = (source, args = []) => runJxa(source, args).trim();
 
 const STATE = (overrides = {}) => Object.assign({
     workspaces: [

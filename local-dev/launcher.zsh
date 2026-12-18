@@ -482,7 +482,7 @@ load_config() {
         (.providers[.provider].protocol | IN("openai-chat", "openai-responses", "anthropic")) and
         (.providers[.provider].provider_id | type == "string" and test("^[A-Za-z0-9._-]+$")) and
         (.providers[.provider].name | type == "string" and length > 0) and
-        (.frameworks[.framework].adapter | IN("opencode", "codex", "claude", "generic")) and
+        (.frameworks[.framework].adapter | IN("opencode", "codex", "claude", "continue", "generic")) and
         (.frameworks[.framework].name | type == "string" and length > 0) and
         (.frameworks[.framework].command | type == "string" and length > 0) and
         ((.frameworks[.framework].args // []) | type == "array") and
@@ -1093,6 +1093,37 @@ render_opencode_config() {
         }'
 }
 
+# Continue liest nur Dateien (--config); JSON ist gueltiges YAML. Kein Geheimnis: der Key ist ein Platzhalter.
+render_continue_config() {
+    local context_limit="$(effective_model_limit context 2>/dev/null || true)"
+    local output_limit="$(effective_model_limit output 2>/dev/null || true)"
+    "$JQ_BIN" -cn \
+        --arg name "$SOURCE_NAME" \
+        --arg model "$MODEL" \
+        --arg baseURL "$BASE_URL" \
+        --argjson contextLimit "${context_limit:-null}" \
+        --argjson outputLimit "${output_limit:-null}" \
+        '{
+            "name": "VibeCode Local Dev",
+            "version": "1.0.0",
+            "schema": "v1",
+            "models": [(
+                {
+                    "name": ($name + " / " + $model),
+                    "provider": "openai",
+                    "model": $model,
+                    "apiBase": $baseURL,
+                    "apiKey": "not-needed",
+                    "roles": ["chat", "edit", "apply"],
+                    "capabilities": ["tool_use"]
+                } +
+                if $contextLimit != null and $outputLimit != null then
+                    {"defaultCompletionOptions": {"contextLength": $contextLimit, "maxTokens": $outputLimit}}
+                else {} end
+            )]
+        }'
+}
+
 resolve_working_directory() {
     local configured_directory="${SELECTED_WORKING_DIRECTORY:-$WORKING_DIRECTORY}"
     local expanded="$(expand_home "$configured_directory")"
@@ -1235,6 +1266,10 @@ profiles_are_compatible() {
             ;;
         claude)
             [[ "$protocol" == "anthropic" ]]
+            return $?
+            ;;
+        continue)
+            [[ "$protocol" == "openai-chat" ]]
             return $?
             ;;
     esac
@@ -1476,6 +1511,9 @@ check_framework_compatibility() {
     if [[ "$FRAMEWORK_ADAPTER" == "codex" ]]; then
         fail "$FRAMEWORK_NAME braucht Ollama oder eine Responses-kompatible API; '$SOURCE_NAME' bietet $PROTOCOL. OpenCode funktioniert direkt damit."
     fi
+    if [[ "$FRAMEWORK_ADAPTER" == "continue" ]]; then
+        fail "$FRAMEWORK_NAME braucht eine OpenAI-Chat-kompatible API; '$SOURCE_NAME' bietet $PROTOCOL. OpenCode funktioniert direkt damit."
+    fi
     fail "$FRAMEWORK_NAME erwartet eine Anthropic-kompatible API; '$SOURCE_NAME' bietet $PROTOCOL. Nutze dafuer einen passenden Gateway oder OpenCode."
 }
 
@@ -1521,6 +1559,17 @@ launch_framework() {
                 -c "model_providers.${provider_id}.base_url=$quoted_url" \
                 -c "model_providers.${provider_id}.wire_api=\"responses\"" \
                 -c "model_providers.${provider_id}.requires_openai_auth=false"
+            ;;
+        continue)
+            mkdir -p "$STATE_DIR"
+            local continue_config="$STATE_DIR/continue-config.yaml"
+            render_continue_config > "$continue_config" || fail "Continue-Konfiguration konnte nicht erzeugt werden."
+            exec env \
+                "LOCAL_AI_SOURCE=$ACTIVE_SOURCE" \
+                "LOCAL_AI_PROVIDER=$PROVIDER" \
+                "LOCAL_AI_MODEL=$MODEL" \
+                "LOCAL_AI_BASE_URL=$BASE_URL" \
+                "$executable" "${args[@]}" --config "$continue_config"
             ;;
         claude)
             exec env \
@@ -1871,6 +1920,8 @@ Ohne Argument       Toggle: Wenn aus -> starten; wenn an -> stoppen & Speicher f
 --config-path        Pfad der lokalen Konfiguration ausgeben
 --render-opencode-config
                      Generierte OpenCode-Konfiguration ausgeben
+--render-continue-config
+                     Generierte Continue-Konfiguration ausgeben
 --help               Diese Hilfe anzeigen
 EOF
 }
@@ -1984,6 +2035,9 @@ main() {
             ;;
         --render-opencode-config)
             render_opencode_config
+            ;;
+        --render-continue-config)
+            render_continue_config
             ;;
         --help|-h)
             show_help

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { runJxa } = require('./jxa');
 
 const root = path.resolve(__dirname, '..');
 const workspacesRoot = path.join(root, 'workspaces');
@@ -33,11 +34,7 @@ function fixture(t) {
 }
 
 function jxa(source, args, env = {}) {
-    return execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-', ...args], {
-        input: source, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 10000,
-        env: { ...process.env, ...env },
-    }).trim();
+    return runJxa(source, args, { timeout: 10000, env: { ...process.env, ...env } }).trim();
 }
 
 function setup(files, answers) {

@@ -16,7 +16,7 @@ const PRESET_PLACEMENTS = [
 const PRESET_ROWS = { min: 6, max: 12 };
 // Anzeigenamen für die Kombinationen; ein unbekannter Anbieter oder eine unbekannte CLI erscheint unter ihrer ID.
 const PROVIDER_NAMES = { mlx: "MLX", ollama: "Ollama" };
-const FRAMEWORK_NAMES = { opencode: "OpenCode", codex: "Codex", claude: "Claude Code" };
+const FRAMEWORK_NAMES = { opencode: "OpenCode", codex: "Codex", claude: "Claude Code", continue: "Continue" };
 // Wie in terminal-setup.js (localDevParts): drei Wörter ohne Leerzeichen und Anführungszeichen, sie reisen im Prompt des Terminals.
 const COMBO_PART = /^[A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,150}$/;
 const comboValid = (combo) => ["provider", "model", "framework"].every((key) => COMBO_PART.test(String(combo[key])));

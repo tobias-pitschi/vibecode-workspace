@@ -100,6 +100,13 @@
       "command": "claude",
       "args": [],
       "working_directory": "."
+    },
+    "continue": {
+      "adapter": "continue",
+      "name": "Continue CLI",
+      "command": "cn",
+      "args": [],
+      "working_directory": "."
     }
   }
 }

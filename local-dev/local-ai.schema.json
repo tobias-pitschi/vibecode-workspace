@@ -112,7 +112,7 @@
         "type": "object",
         "required": ["adapter", "name", "command"],
         "properties": {
-          "adapter": { "enum": ["opencode", "codex", "claude", "generic"] },
+          "adapter": { "enum": ["opencode", "codex", "claude", "continue", "generic"] },
           "name": { "type": "string", "minLength": 1 },
           "command": { "type": "string", "minLength": 1 },
           "args": { "type": "array", "items": { "type": "string" } },

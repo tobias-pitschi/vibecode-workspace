@@ -48,6 +48,12 @@ class LocalDevLauncherTests(unittest.TestCase):
             timeout=10,
         )
 
+    @staticmethod
+    def machine_independent(data):
+        # --check beendet sich bei jeder Warnung mit 1: RAM dieses Macs und Projektliste des Nutzers gehören nicht zum Test.
+        data.pop("hardware_profile")
+        data["repository_selection"]["enabled"] = False
+
     def write_config(self, directory: Path, update=None) -> Path:
         config = json.loads(EXAMPLE.read_text())
         if update:
@@ -78,6 +84,19 @@ class LocalDevLauncherTests(unittest.TestCase):
                 {"auto": True, "prune": True, "reserved": 4096},
             )
             self.assertEqual(rendered["permission"], "allow")
+
+    def test_continue_config_points_at_the_selected_local_endpoint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            model = "mlx-community/Qwen-example-4bit"
+            config = self.write_config(Path(temp), lambda data: data.update(model=model))
+
+            result = self.run_launcher(config, "--render-continue-config")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            entry = json.loads(result.stdout)["models"][0]
+            self.assertEqual((entry["provider"], entry["model"], entry["apiBase"]), ("openai", model, "http://127.0.0.1:8000/v1"))
+            self.assertIn("tool_use", entry["capabilities"])                                      # ohne tool_use kein Agent-Modus
+            self.assertEqual(entry["defaultCompletionOptions"], {"contextLength": 32768, "maxTokens": 4096})
 
     def test_capability_tree_and_memory_plan_use_local_model_architecture(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -155,6 +174,7 @@ class LocalDevLauncherTests(unittest.TestCase):
         data["frameworks"]["opencode"]["command"] = "/usr/bin/true"
         data["frameworks"]["codex"]["command"] = "/usr/bin/true"
         data["frameworks"]["claude"]["command"] = "definitely-missing-local-ai-client"
+        data["frameworks"]["continue"]["command"] = "definitely-missing-local-ai-client"
         config.write_text(json.dumps(data))
         return config, {"HF_HOME": str(directory / "huggingface"), "OLLAMA_MODELS": str(directory / "ollama")}
 
@@ -212,6 +232,8 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertNotIn(("mlx", "XHToken/Spark-X2.5-4B", "codex"), summary)
             self.assertNotIn(("mlx", "XHToken/Spark-X2.5-4B", "claude"), summary)              # Claude braucht eine Anthropic-API
             self.assertEqual(summary[("ollama", "qwen:7b", "codex")], ("1", "1", "0"))
+            self.assertEqual(summary[("mlx", "XHToken/Spark-X2.5-4B", "continue")], ("0", "0", "0"))   # Continue spricht Chat Completions
+            self.assertEqual(summary[("ollama", "qwen:7b", "continue")], ("1", "0", "0"))
             self.assertFalse(any(row[0] == "mlx" for row in (line.split("\t") for line in startable.stdout.splitlines())))
             self.assertEqual(len(summary), len(rows))                                          # keine doppelten Zeilen
 
@@ -275,6 +297,7 @@ class LocalDevLauncherTests(unittest.TestCase):
             fake.write_text('#!/bin/sh\nprintf "%s|%s|%s\\n" "$PWD" "$*" "$LOCAL_AI_MODEL"\n')
             fake.chmod(0o755)
             data["frameworks"]["opencode"]["command"] = str(fake)
+            data["frameworks"]["continue"]["command"] = str(fake)
             config.write_text(json.dumps(data))
             environment.update({
                 "LOCAL_DEV_PROVIDER": "ollama", "LOCAL_DEV_MODEL": "qwen:7b", "LOCAL_DEV_FRAMEWORK": "opencode",
@@ -290,11 +313,16 @@ class LocalDevLauncherTests(unittest.TestCase):
             data["providers"]["ollama"]["port"] = server.server_address[1]
             config.write_text(json.dumps(data))
 
-            result = self.run_launcher(config, "start", extra_environment=environment)
+            for framework in ("opencode", "continue"):
+                environment["LOCAL_DEV_FRAMEWORK"] = framework
+                result = self.run_launcher(config, "start", extra_environment=environment)
 
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn(f"{repo.resolve()}|", result.stdout)
-            self.assertIn("|qwen:7b", result.stdout)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"{repo.resolve()}|", result.stdout)
+                self.assertIn("|qwen:7b", result.stdout)
+            generated = config.parent / "state" / "continue-config.yaml"
+            self.assertIn(f"--config {generated}", result.stdout)                                 # Continue bekommt die erzeugte Datei
+            self.assertEqual(json.loads(generated.read_text())["models"][0]["model"], "qwen:7b")
 
     @unittest.skipUnless(shutil.which("lsof"), "lsof required")
     def test_running_answers_silently_with_exit_0_when_the_provider_runs_and_10_when_it_does_not(self):
@@ -495,6 +523,7 @@ class LocalDevLauncherTests(unittest.TestCase):
                 data["provider"] = "ollama"
                 data["model"] = data["providers"]["ollama"]["default_model"]
                 data["framework"] = "codex"
+                self.machine_independent(data)
 
             config = self.write_config(Path(temp), select_codex_ollama)
 
@@ -520,6 +549,7 @@ class LocalDevLauncherTests(unittest.TestCase):
                 data["provider"] = "gateway"
                 data["model"] = "local-model"
                 data["framework"] = "claude"
+                self.machine_independent(data)
 
             config = self.write_config(Path(temp), add_gateway)
 

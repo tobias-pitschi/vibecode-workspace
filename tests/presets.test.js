@@ -4,7 +4,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
+const { runJxa } = require('./jxa');
 
 const root = path.resolve(__dirname, '..');
 const workspaces = path.join(root, 'workspaces');
@@ -30,8 +31,7 @@ const stored = (files) => JSON.parse(fs.readFileSync(files.file, 'utf8'));
 
 // Der Wizard selbst, direkt ausgewertet: so entsteht der erwartete Befehl, ohne ihn nachzubauen.
 function wizard(expression) {
-    return JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-'], {
-        input: `${wizardSource}\nfunction run() { return JSON.stringify(${expression}); }`, encoding: 'utf8' }).trim());
+    return JSON.parse(runJxa(`${wizardSource}\nfunction run() { return JSON.stringify(${expression}); }`).trim());
 }
 
 const TERMINALS = [

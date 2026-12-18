@@ -174,14 +174,15 @@ Frameworks liegen unabhängig davon unter `frameworks`. Dadurch kann derselbe Pr
 
 - `opencode`: bekommt eine temporäre `OPENCODE_CONFIG_CONTENT`-Konfiguration und `provider/model` übergeben.
 - `codex`: nutzt Ollama über die eingebauten `--oss --local-provider ollama`-Parameter. Andere Provider müssen die Responses API anbieten.
+- `continue`: startet die Continue-CLI (`cn`) mit `--config` auf eine bei jedem Start neu erzeugte `local-dev/.local-ai-state/continue-config.yaml` (Anbieter `openai` mit `apiBase`, Modell und `tool_use` für den Agent-Modus). Braucht eine OpenAI-Chat-kompatible API, also MLX und Ollama. Das globale `~/.continue/config.yaml` bleibt unberührt. Installation: `npm i -g @continuedev/cli`.
 - `claude`: nutzt `ANTHROPIC_BASE_URL` und benötigt deshalb einen Anthropic-kompatiblen Provider oder einen entsprechenden Gateway.
 - `generic`: bekommt standardisierte `OPENAI_*`- und `LOCAL_AI_*`-Umgebungsvariablen; Argumente können die Platzhalter verwenden.
 
 ## Abos und bestehende Konfigurationen
 
-Der Launcher verändert weder `~/.config/opencode`, `~/.codex/config.toml` noch Claude-Code-Einstellungen oder gespeicherte Logins. Alle Provider-Overrides gelten ausschließlich für den gestarteten Unterprozess.
+Der Launcher verändert weder `~/.config/opencode`, `~/.codex/config.toml`, `~/.continue/config.yaml` noch Claude-Code-Einstellungen oder gespeicherte Logins. Alle Provider-Overrides gelten ausschließlich für den gestarteten Unterprozess.
 
-Das bedeutet: Normal gestartetes Codex oder Claude Code verwendet weiterhin das jeweilige Abo und die normale Anmeldung. Nur ein über diesen Alias gestarteter Client wird auf den ausgewählten lokalen Provider geroutet.
+Das bedeutet: Normal gestartetes Codex, Continue oder Claude Code verwendet weiterhin das jeweilige Abo und die normale Anmeldung. Nur ein über diesen Alias gestarteter Client wird auf den ausgewählten lokalen Provider geroutet.
 
 Claude Code kann einen normalen OpenAI-kompatiblen MLX-/Ollama-Endpunkt nicht direkt verwenden. Dafür ist eine Anthropic-kompatible API beziehungsweise ein Gateway nötig. Codex benötigt bei benutzerdefinierten APIs die Responses API; Ollama wird nativ unterstützt. Der Launcher ändert deine Auswahl niemals heimlich, sondern meldet eine technisch inkompatible Kombination vor dem Start verständlich.
 
@@ -211,7 +212,7 @@ Ein Server, der außerhalb des Launchers gestartet wurde, wird von `--stop` absi
 - macOS mit Zsh, `curl` und `jq`
 - Für das MLX-Spark-Beispiel: `~/Spark-MLX-LLM/.venv/bin/spark-mlx-server`
 - Für Ollama: `ollama`
-- Je nach Framework: `opencode`, `codex` oder `claude`
+- Je nach Framework: `opencode`, `codex`, `claude` oder `cn` (Continue)
 
 Prüfen:
 
