@@ -1905,12 +1905,12 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.osa_error(''), '')
         self.assertEqual(core.osa_error(None), '')
 
-    def preset_replies(self, stored, defaults=None, general=None):
+    def preset_replies(self, stored, defaults=None, general=None, host_defaults=None):
         defaults = defaults or {'local': [{'name': 'Claude', 'type': 'Claude Code', 'prompt': '', 'cwd': ''}], 'remote': []}
 
         def reply(entry, args, timeout=60):
             self.assertEqual(entry, 'preset-store')
-            answer = {'defaults': defaults, 'general': general}.get(args[0], stored)
+            answer = {'defaults': defaults, 'general': general, 'host-defaults': host_defaults or {}}.get(args[0], stored)
             return {'code': 0, 'out': json.dumps(answer), 'err': ''}
         return patch.object(core, 'call_module', side_effect=reply)
 
@@ -2073,6 +2073,20 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(core.presets_state(known)['general']['terminals']), 2)       # abgelehnt: der alte Standard bleibt
         core.preset_action('reset-general', '')
         self.assertIsNone(core.presets_state(known)['general'])
+
+    def test_command_line_manages_independent_host_defaults(self):
+        data = json.dumps(self.PRESET)
+        self.cli('presets', 'save-host', '--path=spark', f'--data={data}', '--json')
+        self.cli('presets', 'save-host', '--path=studio', '--data={"terminals":[],"urls":[]}', '--json')
+        self.cli('presets', 'save-general', f'--data={data}', '--json')
+        info = core.presets_state([])
+        self.assertEqual(info['hostDefaults']['spark']['terminals'], self.PRESET['terminals'])
+        self.assertEqual(info['hostDefaults']['studio'], {'terminals': [], 'urls': []})
+        self.assertEqual(info['items'], [])
+        self.cli('presets', 'reset-host', '--path=spark')
+        info = core.presets_state([])
+        self.assertEqual(set(info['hostDefaults']), {'studio'})
+        self.assertIsNotNone(info['general'])
 
     def test_command_line_manages_presets(self):
         data = json.dumps(self.PRESET)

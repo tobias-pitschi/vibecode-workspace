@@ -1464,6 +1464,20 @@ test('Allgemeiner Standard: Bearbeiten beginnt mit dem gespeicherten Standard, Z
     assert.deepEqual(calls.filter((c) => c[0] === 'preset'), [['preset', 'reset-general', null]]);
 });
 
+test('SSH-Host-Standard: Host bearbeiten und Repository mit geerbtem Preset öffnen', () => {
+    const hostPreset = { terminals: [TERM('Remote Shell')], urls: ['https://remote.test'] };
+    const state = withPresets({ general: GENERAL, hostDefaults: { spark: hostPreset } });
+    const calls = flowRun({ state, dashboard: [{ action: 'editHostPreset', host: 'spark' },
+        { action: 'newPreset' }, { action: 'resetHostPreset', host: 'spark' }, back],
+        editPreset: [hostPreset, null], pickRepo: [PRESETS.repos[2]], confirmResetPreset: [true],
+        presetResults: [ok('gespeichert'), ok('zurückgesetzt')] });
+    const edits = calls.filter((c) => c[0] === 'editPreset');
+    assert.deepEqual(edits.map(c => c[2]), [hostPreset, hostPreset]);
+    assert.deepEqual(edits.map(c => c[3]), [true, false]);
+    assert.deepEqual(calls.filter(c => c[0] === 'preset'), [
+        ['preset', 'save-host', { path: 'spark', data: hostPreset }], ['preset', 'reset-host', { path: 'spark' }]]);
+});
+
 test('Allgemeiner Standard: die Übersicht setzt ihn zurück, nur nach Rückfrage', () => {
     const row = { action: 'resetGeneralPreset' };
     const calls = flowRun({
@@ -2709,16 +2723,20 @@ test('Übersicht: Presets pro Repository zeigen, was gilt, und was nach einem Um
     const items = after.filter((row) => row.type === 'item');
     assert.deepEqual(items.map((row) => [row.title, row.detail, row.level]), [
         ['Allgemeiner Standard', 'Eingebaut: Frontend, Claude', 'off'],
+        ['SSH-Standard · spark', 'Eingebaute Standard-Terminals', 'off'],
+        ['SSH-Standard · studio', 'Eingebaute Standard-Terminals', 'off'],
         ['alpha', 'Dev, Agent · 1 Browser-Tab', 'ok'],
         ['moved', '⚠︎ Repository nicht mehr gefunden · neuer Ort: /neu/moved · Shell · 0 Browser-Tabs', 'warn'],
         ['lost', '⚠︎ Repository nicht mehr gefunden · keine Terminals · 2 Browser-Tabs', 'warn']]);
     assert.deepEqual(items.map((row) => row.buttons.map((b) => b.label)),
-        [['Festlegen…'], ['Bearbeiten…', 'Zurücksetzen'], ['Übernehmen', 'Entfernen'], ['Entfernen']]);   // Übernehmen nur mit Vorschlag
+        [['Festlegen…'], ['Festlegen…'], ['Festlegen…'], ['Bearbeiten…', 'Zurücksetzen'], ['Übernehmen', 'Entfernen'], ['Entfernen']]);   // Übernehmen nur mit Vorschlag
     assert.deepEqual(items[0].buttons[0].action, { action: 'editGeneralPreset' });
-    assert.deepEqual(items[1].buttons[0].action, { action: 'editPreset', path: '/g/alpha' });
-    assert.deepEqual(items[2].buttons[0].action,
+    assert.deepEqual(items[1].buttons[0].action, { action: 'editHostPreset', host: 'spark' });
+    assert.deepEqual(items[2].buttons[0].action, { action: 'editHostPreset', host: 'studio' });
+    assert.deepEqual(items[3].buttons[0].action, { action: 'editPreset', path: '/g/alpha' });
+    assert.deepEqual(items[4].buttons[0].action,
         { action: 'movePreset', path: '/alt/moved', to: '/neu/moved', label: 'moved', toLabel: '/neu/moved' });
-    assert.deepEqual(items[3].buttons[0].action, { action: 'resetPreset', path: '/alt/lost', label: 'lost' });
+    assert.deepEqual(items[5].buttons[0].action, { action: 'resetPreset', path: '/alt/lost', label: 'lost' });
     assert.deepEqual(after.find((row) => row.type === 'footer').buttons.map((b) => b.label), ['Preset anlegen…']);
 });
 

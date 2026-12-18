@@ -155,13 +155,26 @@ function editLoop(ui, backend, state, existing) {
     }
 }
 
-// Der allgemeine Standard wird wie ein Repository-Preset bearbeitet, hat aber keinen Pfad: er gilt für jedes
-// Repository ohne eigenes Preset (lokal wie remote) und wird in terminals.json unter "default" gespeichert.
+// Der allgemeine Standard wird wie ein Repository-Preset bearbeitet und hat keinen Repository-Pfad.
 const GENERAL_REPO = { name: "Allgemeiner Standard", path: null, remote: false, general: true };
 
+function repoHost(path) {
+    return /^vscode-remote:\/\/ssh-remote\+([^/]+)\//.exec(path)?.[1];
+}
+
+function hostPreset(presets, host) {
+    const hosts = presets.hostDefaults || {};
+    return host && Object.prototype.hasOwnProperty.call(hosts, host) ? hosts[host] : null;
+}
+
+function hostRepo(host) {
+    return { name: `SSH-Standard · ${host}`, path: null, remote: true, host };
+}
+
 // Was nach dem Zurücksetzen gilt, für die Rückfrage.
-function resetEffect(presets, general) {
+function resetEffect(presets, general, path) {
     if (general) return "Danach gelten wieder die eingebauten Standard-Terminals ohne Browser-Tabs.";
+    if (hostPreset(presets, repoHost(path))) return "Danach gilt wieder der SSH-Host-Standard. Das Repository selbst bleibt unberührt.";
     return `Danach ${presets.general ? "gilt wieder der allgemeine Standard" : "starten wieder die Standard-Terminals"}. ` +
         "Das Repository selbst bleibt unberührt.";
 }
@@ -174,10 +187,11 @@ function localDevCombos(state, repo) {
 
 function presetLoop(ui, backend, state, repo) {
     const presets = state.presets;
-    const existing = repo.general ? presets.general || null : presets.items.find((item) => item.path === repo.path) || null;
+    const existing = repo.general ? presets.general || null : repo.host ? hostPreset(presets, repo.host) :
+        presets.items.find((item) => item.path === repo.path) || null;
     // Ohne eigenes Preset startet der Editor mit dem, was heute für dieses Repository wirklich läuft:
-    // dem allgemeinen Standard, sonst den eingebauten Terminals.
-    const base = existing || presets.general || { terminals: presets.defaults[repo.remote ? "remote" : "local"], urls: [] };
+    // dem SSH-Host-Standard, dem allgemeinen Standard oder den eingebauten Terminals.
+    const base = existing || hostPreset(presets, repoHost(repo.path)) || presets.general || { terminals: presets.defaults[repo.remote ? "remote" : "local"], urls: [] };
     let draft = { terminals: base.terminals.map((terminal) => Object.assign({}, terminal)), urls: base.urls.slice() };
     if (draft.terminals.length > PRESET_ROWS.max) {
         ui.error(`Dieses Preset hat mehr als ${PRESET_ROWS.max} Terminals. Ändere es im Setup (Terminals ändern).`);
@@ -188,8 +202,9 @@ function presetLoop(ui, backend, state, repo) {
         const result = ui.editPreset(repo, draft, Boolean(existing), note, localDevCombos(state, repo));
         if (!result) return;
         if (result.reset) {
-            if (ui.confirmResetPreset(repo.name, resetEffect(presets, repo.general))) {
+            if (ui.confirmResetPreset(repo.name, resetEffect(presets, repo.general, repo.path))) {
                 if (repo.general) backend.preset("reset-general");
+                else if (repo.host) backend.preset("reset-host", { path: repo.host });
                 else backend.preset("reset", { path: repo.path });
                 return;
             }
@@ -199,6 +214,7 @@ function presetLoop(ui, backend, state, repo) {
         try {
             const data = { terminals: result.terminals, urls: result.urls };
             if (repo.general) backend.preset("save-general", { data });
+            else if (repo.host) backend.preset("save-host", { path: repo.host, data });
             else backend.preset("save", { path: repo.path, data });
             return;
         } catch (error) {
@@ -531,6 +547,14 @@ function perform(ui, backend, state, choice) {
     case "editGeneralPreset":
         presetLoop(ui, backend, state, GENERAL_REPO);
         return false;
+    case "editHostPreset":
+        presetLoop(ui, backend, state, hostRepo(choice.host));
+        return false;
+    case "resetHostPreset":
+        if (ui.confirmResetPreset(hostRepo(choice.host).name, resetEffect(state.presets, false))) {
+            backend.preset("reset-host", { path: choice.host });
+        }
+        return false;
     case "newPreset":
     case "editPreset": {
         const repos = state.presets.repos;
@@ -539,7 +563,7 @@ function perform(ui, backend, state, choice) {
         return false;
     }
     case "resetPreset":
-        if (ui.confirmResetPreset(choice.label, resetEffect(state.presets, false))) backend.preset("reset", { path: choice.path });
+        if (ui.confirmResetPreset(choice.label, resetEffect(state.presets, false, choice.path))) backend.preset("reset", { path: choice.path });
         return false;
     case "resetGeneralPreset":
         if (ui.confirmResetPreset(GENERAL_REPO.name, resetEffect(state.presets, true))) backend.preset("reset-general");
@@ -977,7 +1001,7 @@ function projectRows(state) {
         rows.push({ type: "section", text: "Presets pro Repository" });
         const summary = (entry) => `${entry.terminals.map((terminal) => terminal.name).join(", ") || "keine Terminals"} · ` +
             `${entry.urls.length} ${entry.urls.length === 1 ? "Browser-Tab" : "Browser-Tabs"}`;
-        // Der allgemeine Standard gilt für jedes Repository ohne eigenes Preset: erst der eigene, sonst die eingebauten.
+        // Der allgemeine Standard ist der gemeinsame Rückfallwert.
         if (presets.general) {
             rows.push({
                 type: "item", title: GENERAL_REPO.name, detail: summary(presets.general), level: "ok",
@@ -992,6 +1016,16 @@ function projectRows(state) {
                 buttons: [{ label: "Festlegen…", action: { action: "editGeneralPreset" } }],
             });
         }
+        const hosts = new Set([...(folders?.remote || []).map((folder) => folder.host),
+            ...presets.repos.map((repo) => repoHost(repo.path)).filter(Boolean), ...Object.keys(presets.hostDefaults || {})]);
+        hosts.forEach((host) => {
+            const preset = hostPreset(presets, host);
+            rows.push({ type: "item", title: hostRepo(host).name, level: preset ? "ok" : "off",
+                detail: preset ? summary(preset) : presets.general ? "Allgemeiner Standard" : "Eingebaute Standard-Terminals",
+                buttons: [{ label: preset ? "Bearbeiten…" : "Festlegen…", action: { action: "editHostPreset", host } }]
+                    .concat(preset ? [{ label: "Zurücksetzen", action: { action: "resetHostPreset", host } }] : []),
+            });
+        });
         presets.items.forEach((item) => rows.push({
             type: "item", title: item.name, detail: summary(item), level: "ok",
             buttons: [{ label: "Bearbeiten…", action: { action: "editPreset", path: item.path } },
@@ -1356,8 +1390,8 @@ function buildPresetEditor(repo, draft, custom, note, combos) {
     view.addSubview(urls);
     const alert = $.NSAlert.alloc.init;
     alert.messageText = $(`Preset · ${repo.name}`);
-    const scope = repo.general
-        ? "Welche Terminals und Browser-Tabs starten für jedes Repository, das kein eigenes Preset hat? Ein Unterordner, den ein Repository nicht hat, wird dort übersprungen (Start im Repository-Ordner). "
+    const scope = repo.host ? "Welche Terminals und Browser-Tabs starten für Repositories dieses SSH-Hosts ohne eigenes Preset? " : repo.general
+        ? "Welche Terminals und Browser-Tabs starten für jedes Repository, das kein eigenes Preset hat und keinen SSH-Host-Standard nutzt? Ein Unterordner, den ein Repository nicht hat, wird dort übersprungen (Start im Repository-Ordner). "
         : "Welche Terminals und Browser-Tabs starten für dieses Repository? ";
     alert.informativeText = $(note || `${scope}Typ „–“ lässt die Zeile aus. ` +
         "Claude Code und Antigravity starten ohne Sicherheitsabfragen, beide Codex-Profile mit vollem Zugriff ohne Sandbox." +

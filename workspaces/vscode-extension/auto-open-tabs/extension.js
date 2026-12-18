@@ -139,6 +139,7 @@ function openTab(url) {
             await delay(RETRY_INTERVAL_MS);
         }
     })();
+    return panel;
 }
 
 function isSameTask(candidate, task) {
@@ -410,18 +411,154 @@ function startHeartbeat(context) {
     context.subscriptions.push({ dispose: () => stopHeartbeat() });
 }
 
+function rememberTab(panels, url) {
+    const panel = openTab(url);
+    const key = previewAddress(url) || url;
+    panels.set(key, panel);
+    panel.onDidDispose(() => { if (panels.get(key) === panel) panels.delete(key); });
+    return panel;
+}
+
+function previewAddress(value) {
+    try {
+        const address = value.trim();
+        const url = new URL(/^\d+$/.test(address) ? `http://localhost:${address}` : address);
+        if (["http:", "https:"].includes(url.protocol) && url.hostname) return url.toString();
+    } catch { /* Eingabe bleibt im Dialog, bis eine gültige Adresse gewählt ist. */ }
+    return null;
+}
+
+function registerPreviewSwitcher(context, panels, waitForTerminals) {
+    const commands = vscode.commands;
+    const groups = vscode.window.tabGroups;
+    const toggle = "vibecodeWorkspace.togglePreview";
+    const changeAddress = "vibecodeWorkspace.changePreviewAddress";
+    const button = vscode.window.createStatusBarItem("vibecodeWorkspace.preview", vscode.StatusBarAlignment.Right, 90);
+    button.name = "VibeCode Agenten und Vorschau";
+    button.command = toggle;
+    const addressButton = vscode.window.createStatusBarItem("vibecodeWorkspace.previewAddress", vscode.StatusBarAlignment.Right, 89);
+    addressButton.name = "VibeCode Vorschau-Adresse";
+    addressButton.command = changeAddress;
+    addressButton.text = "$(link) URL";
+    addressButton.tooltip = "Vorschau-Adresse ändern oder neu laden";
+    const configuredUrls = new Set(panels.keys());
+    let selectedUrl;
+    let selectedPanel;
+    let showing = false;
+    let switching = false;
+
+    function updateButtons() {
+        button.text = showing ? "$(terminal) Agenten" : "$(preview) Vorschau";
+        button.tooltip = showing ? "Zurück zur Agentenansicht (⌘⌥V)" : "Große Browser-Vorschau öffnen (⌘⌥V)";
+        button.show();
+        if (showing) addressButton.show();
+        else addressButton.hide();
+    }
+
+    async function showAgents() {
+        showing = false;
+        updateButtons();
+        const group = groups.all.find((entry) => entry.viewColumn === selectedPanel?.viewColumn);
+        const terminalIn = (tabs) => tabs.map((tab) => tab.input instanceof vscode.TabInputTerminal ? findTerminal(tab.label) : undefined).find(Boolean);
+        // Im Vorschau-Editor zuerst wieder das dort laufende Terminal anzeigen.
+        const terminal = terminalIn(group?.tabs || []) || terminalIn(groups.all.flatMap((entry) => entry.tabs)) ||
+            vscode.window.activeTerminal || vscode.window.terminals[0];
+        if (groups.all.length > 1) await commands.executeCommand("workbench.action.evenEditorWidths");
+        if (terminal) terminal.show();
+        else if (selectedPanel?.active) await commands.executeCommand("workbench.action.openPreviousRecentlyUsedEditorInGroup");
+    }
+
+    async function showPreview(editAddress) {
+        if (editAddress || !selectedUrl) {
+            const input = await vscode.window.showInputBox({
+                prompt: "HTTP(S)-Adresse oder Localhost-Port der Vorschau",
+                value: selectedUrl || configuredUrls.values().next().value || "http://localhost:5173",
+                validateInput: (value) => previewAddress(value) ? undefined : "Bitte eine HTTP(S)-URL oder Portnummer angeben.",
+            });
+            if (input === undefined) return;
+            const url = previewAddress(input);
+            if (!url) return;
+            if (editAddress && selectedPanel && (url === selectedUrl || !configuredUrls.has(selectedUrl))) {
+                // Eine eigene Vorschau ersetzen; dieselbe Adresse erneut bestätigen lädt sie neu.
+                const old = selectedPanel;
+                selectedPanel = undefined;
+                old.dispose();
+            }
+            selectedUrl = url;
+        }
+        showing = true;
+        updateButtons();
+        const panel = panels.get(selectedUrl) || rememberTab(panels, selectedUrl);
+        if (panel !== selectedPanel) {
+            selectedPanel = panel;
+            panel.onDidDispose(() => {
+                if (selectedPanel !== panel) return;
+                if (showing) void showAgents().catch(reportError);
+                selectedPanel = undefined;
+            });
+        }
+        // Reset stellt auch eine manuell maximierte Gruppe wieder her. Maximiere erst nach dem Reveal.
+        if (groups.all.length > 1) await commands.executeCommand("workbench.action.evenEditorWidths");
+        panel.reveal(panel.viewColumn, false);
+        // WebviewPanel.reveal() is asynchronous on the workbench side; wait for its active editor before maximizing.
+        const deadline = Date.now() + 3000;
+        while (!panel.active && selectedPanel === panel && Date.now() < deadline) await delay(50);
+        if (selectedPanel !== panel) return;
+        if (!panel.active) throw new Error("Der Vorschau-Tab konnte nicht aktiviert werden.");
+        await commands.executeCommand("workbench.action.closePanel");
+        if (groups.all.length > 1) {
+            try {
+                await commands.executeCommand("workbench.action.toggleMaximizeEditorGroup");
+            } catch {
+                // VS Code vor 1.84 kennt nur die erweiterte Editorgruppe.
+                await commands.executeCommand("workbench.action.minimizeOtherEditors");
+            }
+        }
+    }
+
+    function reportError(error) {
+        showing = false;
+        updateButtons();
+        vscode.window.showErrorMessage(`VibeCode: Vorschau konnte nicht umgeschaltet werden: ${error.message}`);
+    }
+
+    const switchView = async (editAddress = false) => {
+        if (switching) return;
+        switching = true;
+        try {
+            await waitForTerminals();
+            if (showing && !editAddress) await showAgents();
+            else await showPreview(editAddress);
+        } catch (error) {
+            if (showing) await showAgents().catch(() => {});
+            reportError(error);
+        } finally {
+            switching = false;
+        }
+    };
+    updateButtons();
+    context.subscriptions.push(button, addressButton,
+        commands.registerCommand(toggle, () => switchView()),
+        commands.registerCommand(changeAddress, () => switchView(true)));
+    void commands.executeCommand("setContext", "vibecodeWorkspace.previewAvailable", true);
+    return () => showing;
+}
+
 async function activate(context) {
     startHeartbeat(context);                      // vor allem Warten (Vertrauensfrage, Terminals): jedes Fenster meldet sich sofort
     const urls = vscode.workspace.getConfiguration("vibecodeWorkspace").get("autoOpenUrls", []);
+    const panels = new Map();
     for (const url of Array.isArray(urls) ? urls : []) {
         if (typeof url !== "string" || !url.trim()) continue;
-        openTab(url.trim());
+        rememberTab(panels, url.trim());
     }
     const tabGroups = vscode.window.tabGroups;
     let activeGroup = tabGroups.all.find((group) => group.isActive);
     let gridTerminalNames = new Set();
+    let starting;
+    const isPreview = isVibeCodeWindow() ? registerPreviewSwitcher(context, panels, () => starting) : () => false;
     const balanceGrid = async () => {
-        if (!gridTerminalNames.size || tabGroups.all.length < 2) return;
+        if (isPreview() || !gridTerminalNames.size || tabGroups.all.length < 2) return;
         const hasGridTerminal = tabGroups.all.some((group) => group.tabs.some((tab) =>
             tab.input instanceof vscode.TabInputTerminal &&
             (gridTerminalNames.has(tab.label) || gridTerminalNames.has(tab.label.replace(/ \(\d+\)$/, "")))));
@@ -453,7 +590,6 @@ async function activate(context) {
             vscode.window.showErrorMessage(`VibeCode: Terminals konnten nicht gestartet werden: ${error.message}`);
         }
     };
-    let starting;
     const start = () => starting ??= startConfigured().finally(() => { starting = undefined; });
     context.subscriptions.push(tabGroups.onDidChangeTabGroups(() => {
         const focused = tabGroups.all.find((group) => group.isActive);

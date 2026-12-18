@@ -247,3 +247,21 @@ test('allgemeiner Standard: eine beschädigte Angabe wird nie ersetzt, auch nich
     }
 });
 
+
+
+test('SSH-Host-Standards: ungültige Host-Daten werden abgelehnt und die Datei bleibt erhalten', (t) => {
+    const files = fixture(t);
+    const preset = { terminals: TERMINALS.slice(3), urls: [] };
+    fs.writeFileSync(files.preset, JSON.stringify(preset));
+    assert.notEqual(presets('save-host', files.dir, '-bad', files.preset).status, 0);
+    assert.ok(!fs.existsSync(files.file));
+    assert.equal(presets('save-host', files.dir, 'user@studio', files.preset).status, 0);
+    assert.equal(stored(files).hostDefaults['user@studio'].terminals[0].command, 'exec bash -l');
+    for (const hostDefaults of [null, [], { spark: null }, { spark: { terminals: 'bad' } }]) {
+        const before = JSON.stringify({ version: 2, projects: {}, hostDefaults });
+        fs.writeFileSync(files.file, before);
+        assert.notEqual(presets('reset-host', files.dir, 'spark').status, 0);
+        assert.notEqual(saveGeneral(files, preset).status, 0);
+        assert.equal(fs.readFileSync(files.file, 'utf8'), before);
+    }
+});

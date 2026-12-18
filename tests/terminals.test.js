@@ -1103,6 +1103,36 @@ function run(argv) { wizardRun(argv); return JSON.stringify(asked); }`,
     assert.ok(asked.includes('http://localhost:3000'));
 });
 
+test('SSH host defaults take precedence over general defaults, with repository overrides', t => {
+    const files = fixture(t);
+    const remote = (host, repo) => `vscode-remote://ssh-remote+${host}/home/user/${repo}`;
+    const projects = [['R', remote('spark', 'R')], ['Own', remote('spark', 'Own')],
+        ['Empty', remote('studio', 'Empty')], ['Other', remote('spark2', 'Other')]];
+    fs.appendFileSync(files.projects, projects.map(([name, uri]) => `${name}\t${uri}\n`).join(''));
+    const hostPreset = { terminals: [{ name: 'Remote Shell', type: 'Shell', prompt: '', command: 'exec bash -l', cwd: '' }], urls: ['https://remote.test'] };
+    const empty = { terminals: [], urls: [] };
+    const hostDefaults = { spark: hostPreset, studio: empty };
+    fs.writeFileSync(files.saved, JSON.stringify({ version: 2, default: GENERAL, hostDefaults,
+        projects: { [remote('spark', 'Own')]: { terminals: [], urls: ['https://own.test'] } } }));
+    const [local, spark, studio, other] = workspace(files, { selected: ['A', ...projects.map(([name]) => name)], all: true });
+    assert.deepEqual(labelsAndCwds(local).map(([label]) => label), ['A · Dev', 'A · Shell']);
+    assert.deepEqual(spark.tasks.tasks.map(task => [task.label, task.command]), [['R · Remote Shell', 'exec bash -l']]);
+    assert.deepEqual(openedUrls(files, spark), ['https://remote.test', 'https://own.test']);
+    assert.deepEqual(studio.tasks.tasks, []);
+    assert.deepEqual(openedUrls(files, studio), []);
+    assert.deepEqual(other.tasks.tasks.map(task => task.label), ['Other · Dev', 'Other · Shell']);
+    assert.deepEqual(openedUrls(files, other), GENERAL.urls);
+    const mock = `const testApp = {
+        chooseFromList: (items, options) => options.multipleSelectionsAllowed ? ['R'] : options.defaultItems,
+        displayDialog: (text, options) => ({ textReturned: options.defaultAnswer }),
+    };`;
+    assert.equal(jxa(mock + setupSource.replace('Application.currentApplication()', 'testApp'),
+        [files.projects, files.saved, files.output]), 'saved');
+    const saved = JSON.parse(fs.readFileSync(files.output, 'utf8'));
+    assert.deepEqual(saved.hostDefaults, hostDefaults);
+    assert.deepEqual(saved.projects[remote('spark', 'R')], hostPreset);
+});
+
 // ------------------------------------------------------------------ Local Dev als zusätzliches Terminal
 
 const LOCAL_DEV_ENV = { LOCAL_DEV_SCRIPT_VALUE: '/repo/local-dev/launcher.zsh', LOCAL_DEV_PROVIDER_VALUE: 'ollama',

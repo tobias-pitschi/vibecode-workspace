@@ -644,12 +644,21 @@ function run(argv) {
 
     let savedTerminals = {};
     let generalDefault = null;
+    let hostDefaults = Object.create(null);
     if ($.NSFileManager.defaultManager.fileExistsAtPath($(savedTerminalsFile))) {
         const saved = JSON.parse(readText(savedTerminalsFile));
         if (!saved || ![1, 2].includes(saved.version) || !saved.projects || typeof saved.projects !== "object" || Array.isArray(saved.projects)) {
             throw new Error("Ungültige Terminal-Konfiguration aus dem Setup.");
         }
         savedTerminals = saved.projects;
+        if (saved.hostDefaults !== undefined) {
+            if (!saved.hostDefaults || typeof saved.hostDefaults !== "object" || Array.isArray(saved.hostDefaults) ||
+                Object.entries(saved.hostDefaults).some(([host, entry]) =>
+                    !/^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/.test(host) || !entry || typeof entry !== "object" || Array.isArray(entry))) {
+                throw new Error("Ungültige SSH-Host-Standards in der Terminal-Konfiguration.");
+            }
+            hostDefaults = Object.assign(Object.create(null), saved.hostDefaults);
+        }
         if (saved.default !== undefined) {
             // Allgemeiner Standard für Projekte ohne eigenen Eintrag. Ungültiges wird abgelehnt, nie als "leer" gelesen
             // (auch "default": null nicht: das hieße stillschweigend wieder die eingebauten Terminals).
@@ -670,6 +679,10 @@ function run(argv) {
 
     // Bei aktivierten Projekt-Terminals ersetzt eine Setup-Auswahl sämtliche
     // Standard- und lokalen Zusatz-Terminals. Eine leere Liste bedeutet null Terminals.
+    const hostDefault = (project) => {
+        const authority = locations.get(project).authority;
+        return authority ? hostDefaults[authority.slice("ssh-remote+".length)] : undefined;
+    };
     const terminalDefinitions = [];
     for (const raw of nonEmptyLines(terminalsFile)) {
         const parts = raw.split("\t");
@@ -677,16 +690,17 @@ function run(argv) {
         const [project, terminalName, command, relativeCwd] = parts;
         if (!selected.includes(project)) continue;
         const hasOwnEntry = Object.prototype.hasOwnProperty.call(savedTerminals, projects[project]);
-        if (useProjectTerminals && (hasOwnEntry || generalDefault !== null)) continue;
+        if (useProjectTerminals && (hasOwnEntry || hostDefault(project) || generalDefault !== null)) continue;
         terminalDefinitions.push({ project, terminalName, command, relativeCwd });
     }
     const projectUrls = new Map();
     for (const project of selected) {
-        // Eigenes Preset, sonst der allgemeine Standard, sonst die eingebauten Terminals (AUTO_TERMINALS oben).
+        // Eigenes Preset, SSH-Host-Standard, allgemeiner Standard, eingebaute Terminals (AUTO_TERMINALS oben).
         const hasOwnEntry = Object.prototype.hasOwnProperty.call(savedTerminals, projects[project]);
-        if (!hasOwnEntry && generalDefault === null) continue;
-        const label = hasOwnEntry ? project : "den allgemeinen Standard";
-        const { terminals: entries, urls } = normalizeSavedEntry(hasOwnEntry ? savedTerminals[projects[project]] : generalDefault);
+        const hostEntry = hostDefault(project);
+        if (!hasOwnEntry && !hostEntry && generalDefault === null) continue;
+        const label = hasOwnEntry ? project : hostEntry ? `den SSH-Host-Standard von ${project}` : "den allgemeinen Standard";
+        const { terminals: entries, urls } = normalizeSavedEntry(hasOwnEntry ? savedTerminals[projects[project]] : hostEntry || generalDefault);
         if (!Array.isArray(entries) || entries.some((entry) => !entry ||
             typeof entry.name !== "string" || !entry.name.trim() ||
             typeof entry.command !== "string" || !entry.command.trim() ||
@@ -712,7 +726,7 @@ function run(argv) {
                 command = localDevTerminalCommand(entry, locations.get(project).path.replace(/\/$/, "") || "/", remoteProject);
                 if (!remoteProject) presetLocalDev.add(`${project}\t${entry.prompt}`);
             }
-            if (hasOwnEntry) {
+            if (hasOwnEntry || hostEntry) {
                 terminalDefinitions.push({ project, terminalName: entry.name, command, relativeCwd: entry.cwd,
                     placement: entry.placement });
                 continue;

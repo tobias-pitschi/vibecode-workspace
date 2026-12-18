@@ -107,6 +107,22 @@ function validateUrls(urls, projectName) {
     }
 }
 
+function normalizeHostDefaults(raw) {
+    if (raw === undefined) return Object.create(null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Ungültige SSH-Host-Standards.");
+    const hosts = Object.create(null);
+    for (const [host, entry] of Object.entries(raw)) {
+        if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/.test(host) || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+            throw new Error("Ungültiger SSH-Host-Standard.");
+        }
+        const { terminals, urls } = normalizeEntry(entry);
+        validateTerminals(terminals, host);
+        validateUrls(urls, host);
+        hosts[host] = { terminals, urls };
+    }
+    return hosts;
+}
+
 function configureProject(app, project, existing) {
     const title = `Terminals · ${project.name}`;
     const remoteHint = project.path.startsWith("vscode-remote://")
@@ -192,7 +208,9 @@ function run(argv) {
         validateUrls(urls, "den allgemeinen Standard");
         general = { terminals, urls };
     }
-    const result = { version: 2, ...(general ? { default: general } : {}), projects: {} };
+    const hostDefaults = normalizeHostDefaults(saved.hostDefaults);
+    const result = { version: 2, ...(general ? { default: general } : {}),
+        ...(Object.keys(hostDefaults).length ? { hostDefaults } : {}), projects: {} };
     for (const project of projects) {
         if (Object.prototype.hasOwnProperty.call(saved.projects, project.path)) {
             const { terminals, urls } = normalizeEntry(saved.projects[project.path]);
@@ -205,14 +223,15 @@ function run(argv) {
     try {
         const selected = app.chooseFromList(projects.map((project) => project.name), {
             withTitle: "VibeCode Workspace Setup",
-            withPrompt: "Für welche Repositories möchtest du Anzahl und Inhalt der Terminals sowie die automatisch geöffneten Browser-Tabs festlegen? Mehrfachauswahl mit ⌘. Nicht ausgewählte Ordner behalten ihre bisherige Konfiguration oder den allgemeinen Standard (ohne eigenen: die fünf Standard-Terminals). Bei USE_PROJECT_TERMINALS=false in config.local.zsh gelten die globalen Terminals; die Browser-Tabs bleiben projektspezifisch.",
+            withPrompt: "Für welche Repositories möchtest du Anzahl und Inhalt der Terminals sowie die automatisch geöffneten Browser-Tabs festlegen? Mehrfachauswahl mit ⌘. Nicht ausgewählte Ordner behalten ihre bisherige Konfiguration, den SSH-Host-Standard oder den allgemeinen Standard (sonst die fünf Standard-Terminals). Bei USE_PROJECT_TERMINALS=false in config.local.zsh gelten die globalen Terminals; die Browser-Tabs bleiben projektspezifisch.",
             defaultItems: [],
             multipleSelectionsAllowed: true,
         });
         if (selected === false) return "cancelled";
         for (const project of projects) {
             if (!selected.includes(project.name)) continue;
-            const existing = result.projects[project.path] || general || { terminals: defaultTerminals(project.path.startsWith("vscode-remote://")), urls: [] };
+            const host = /^vscode-remote:\/\/ssh-remote\+([^/]+)\//.exec(project.path)?.[1];
+            const existing = result.projects[project.path] || (host && hostDefaults[host]) || general || { terminals: defaultTerminals(project.path.startsWith("vscode-remote://")), urls: [] };
             const terminals = configureProject(app, project, existing.terminals);
             if (terminals === null) return "cancelled";
             const urls = configureUrls(app, project, existing.urls);

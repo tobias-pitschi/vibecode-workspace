@@ -15,7 +15,8 @@ async function activateWindow({ workspaceFile, trusted = true, folderExists = tr
     if (folderExists) fs.mkdirSync(folder);
     const timers = [];
     const vscode = {
-        commands: { registerCommand: () => ({ dispose() {} }) },
+        commands: { registerCommand: () => ({ dispose() {} }), executeCommand: async () => {} },
+        StatusBarAlignment: { Right: 2 },
         Uri: { parse: (value) => ({ toString: () => value }) },
         ViewColumn: { Active: 1 },
         env: { remoteName: remote ? 'ssh-remote' : undefined },
@@ -24,7 +25,7 @@ async function activateWindow({ workspaceFile, trusted = true, folderExists = tr
             getConfiguration: () => ({ get: (_key, fallback) => fallback }),
             onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
         },
-        window: { tabGroups: { all: [], onDidChangeTabGroups: () => ({ dispose() {} }) }, showErrorMessage() {} },
+        window: { createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }), tabGroups: { all: [], onDidChangeTabGroups: () => ({ dispose() {} }) }, showErrorMessage() {} },
         tasks: { fetchTasks: async () => [] },
     };
     const modules = { vscode, 'node:fs': fsApi, 'node:os': os, 'node:path': path, 'node:http': {}, 'node:https': {} };

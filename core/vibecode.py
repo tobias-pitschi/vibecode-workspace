@@ -1235,23 +1235,23 @@ def list_project_paths():
 def presets_state(projects=None):
     """Presets for the window: repos, their custom presets, presets of repos that moved, the defaults.
 
-    `general` is the user's general default ({terminals, urls}) for repos without a preset, or None while the
-    built-in `defaults` apply."""
+    `hostDefaults` maps SSH hosts to presets, `general` is the shared fallback or None while built-in defaults apply."""
     present = {e['id'] for e in module_entries()}
     info = {'available': 'preset-store' in present, 'repos': [], 'items': [], 'orphans': [],
-            'defaults': {'local': [], 'remote': []}, 'general': None, 'errors': []}
+            'defaults': {'local': [], 'remote': []}, 'general': None, 'hostDefaults': {}, 'errors': []}
     if not info['available']:
         return info
     try:
         config = str(config_dir())
         known = projects if projects is not None else list_project_paths()
-        defaults, stored, general = (call_module('preset-store', args, timeout=30)
-                                     for args in (['defaults'], ['list', config], ['general', config]))
-        for reply in (defaults, stored, general):
+        defaults, stored, general, host_defaults = (call_module('preset-store', args, timeout=30)
+                                                  for args in (['defaults'], ['list', config], ['general', config], ['host-defaults', config]))
+        for reply in (defaults, stored, general, host_defaults):
             if reply['code']:
                 raise ValueError(osa_error(reply['err'] or reply['out']))
         info['defaults'] = json.loads(defaults['out'])
         info['general'] = json.loads(general['out'])
+        info['hostDefaults'] = json.loads(host_defaults['out'])
         custom = {entry['path']: entry for entry in json.loads(stored['out'])}
     except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         info['errors'].append(f'Presets: {exc}')
@@ -1276,8 +1276,7 @@ def presets_state(projects=None):
 
 
 def preset_action(action, path, preset=None, to=None):
-    """Save, reset or move one repository's preset, or save/reset the general default (`save-general`,
-    `reset-general`, no path). Returns {'message'}; raises ValueError with a readable reason."""
+    """Save, reset or move a repository preset, or save/reset a host or general default. Returns {'message'}; raises ValueError with a readable reason."""
     config = str(config_dir())
 
     def checked(args):
@@ -1286,14 +1285,14 @@ def preset_action(action, path, preset=None, to=None):
             raise ValueError(osa_error(result['err'] or result['out']) or f'Status {result["code"]}')
         return result
 
-    def save(target, content):
+    def save(target, content, command='save'):
         if not isinstance(content, dict):
             raise ValueError('Das Preset fehlt.')
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as handle:
             json.dump(content, handle, ensure_ascii=False)
         try:
             # target None = der allgemeine Standard (kein Repository-Pfad)
-            return checked(['save', config, target, handle.name] if target is not None
+            return checked([command, config, target, handle.name] if target is not None
                            else ['save-general', config, handle.name])
         finally:
             os.unlink(handle.name)
@@ -1311,6 +1310,12 @@ def preset_action(action, path, preset=None, to=None):
     if action == 'reset-general':
         checked(['reset-general', config])
         return {'message': 'Allgemeiner Standard zurückgesetzt: es gelten wieder die eingebauten Standard-Terminals.'}
+    if action == 'save-host':
+        saved = json.loads(save(path, preset, 'save-host')['out'])
+        return {'message': f'SSH-Host-Standard gespeichert ({len(saved["terminals"])} Terminals, {len(saved["urls"])} Browser-Tabs).'}
+    if action == 'reset-host':
+        checked(['reset-host', config, path])
+        return {'message': 'SSH-Host-Standard zurückgesetzt.'}
     if action == 'move':
         if not to or to == path:
             raise ValueError('Bitte ein anderes Repository als Ziel wählen.')
@@ -1585,7 +1590,7 @@ def main(argv):
         return 0
     if command == 'presets':
         parser = argparse.ArgumentParser(prog='vibecode presets', add_help=False)
-        parser.add_argument('action', choices=['list', 'save', 'reset', 'move', 'save-general', 'reset-general'])
+        parser.add_argument('action', choices=['list', 'save', 'reset', 'move', 'save-general', 'reset-general', 'save-host', 'reset-host'])
         parser.add_argument('positional', nargs='*')
         for option in ('--path', '--to', '--data'):
             parser.add_argument(option)
@@ -1596,6 +1601,8 @@ def main(argv):
             if info['general']:
                 print(f'Allgemeiner Standard\t{", ".join(t["name"] for t in info["general"]["terminals"]) or "keine Terminals"}'
                       f'\t{len(info["general"]["urls"])} Browser-Tabs')
+            for host, preset in info['hostDefaults'].items():
+                print(f'SSH-Standard: {host}\t{", ".join(t["name"] for t in preset["terminals"]) or "keine Terminals"}\t{len(preset["urls"])} Browser-Tabs')
             for item in info['items']:
                 print(f'{item["name"]}\t{", ".join(t["name"] for t in item["terminals"]) or "keine Terminals"}\t{len(item["urls"])} Browser-Tabs')
             for orphan in info['orphans']:

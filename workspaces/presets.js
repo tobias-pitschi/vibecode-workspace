@@ -7,6 +7,9 @@
 //   general <config>                 der allgemeine Standard {terminals, urls} oder null (= eingebaute Terminals)
 //   save-general <config> <datei>    allgemeinen Standard speichern: gilt für Repositories ohne eigenes Preset
 //   reset-general <config>           allgemeinen Standard entfernen: es gelten wieder die eingebauten Terminals
+//   host-defaults <config>           SSH-Host-Standards als JSON
+//   save-host <config> <host> <datei> Standard für einen SSH-Host speichern
+//   reset-host <config> <host>        Standard des SSH-Hosts entfernen
 // Befehle und Prüfungen kommen aus terminal-setup.js selbst, nichts davon ist nachgebaut.
 ObjC.import("Foundation");
 
@@ -27,17 +30,17 @@ function exists(path) {
 function loadWizard(moduleDirectory) {
     const source = readText(`${moduleDirectory}/terminal-setup.js`);
     return new Function(`${source}
-return { terminalCommand, defaultTerminals, validateTerminals, validateUrls, normalizeEntry, localDevParts, TERMINAL_PLACEMENTS };`)();
+return { terminalCommand, defaultTerminals, validateTerminals, validateUrls, normalizeEntry, normalizeHostDefaults, localDevParts, TERMINAL_PLACEMENTS };`)();
 }
 
 function isRemote(path) {
     return path.startsWith("vscode-remote://");
 }
 
-// terminals.json: { version, default?: {terminals, urls}, projects: { <pfad>: {terminals, urls} } }
-// "default" ist der allgemeine Standard für Repositories ohne eigenen Eintrag in "projects".
+// terminals.json: { version, default?, hostDefaults?: { <host>: preset }, projects: { <pfad>: preset } }
+// Priorität: Repository-Preset, SSH-Host-Standard, allgemeiner Standard, eingebaute Terminals.
 function readStore(wizard, file) {
-    if (!exists(file)) return { version: 2, projects: {} };
+    if (!exists(file)) return { version: 2, projects: {}, hostDefaults: Object.create(null) };
     const saved = JSON.parse(readText(file));
     // Beschädigte Daten werden abgelehnt, nie ersetzt (wie im Setup-Assistenten).
     if (!saved || ![1, 2].includes(saved.version) || !saved.projects || typeof saved.projects !== "object" || Array.isArray(saved.projects)) {
@@ -50,7 +53,7 @@ function readStore(wizard, file) {
         wizard.validateUrls(urls, path);
         projects[path] = { terminals, urls };
     });
-    const store = { version: 2, projects };
+    const store = { version: 2, projects, hostDefaults: wizard.normalizeHostDefaults(saved.hostDefaults) };
     if (saved.default !== undefined) {
         // Wie bei den Projekten: Ungültiges wird abgelehnt, nie stillschweigend durch "nichts" ersetzt.
         check(saved.default && typeof saved.default === "object" && !Array.isArray(saved.default),
@@ -67,7 +70,7 @@ function writeStore(file, store) {
     // Auf einem frischen Mac gibt es ~/.config/vibecode-workspace noch nicht.
     $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(
         $(file.slice(0, file.lastIndexOf("/"))), true, $(), null);
-    const ordered = { version: store.version, ...(store.default ? { default: store.default } : {}), projects: store.projects };
+    const ordered = { version: store.version, ...(store.default ? { default: store.default } : {}), ...(Object.keys(store.hostDefaults).length ? { hostDefaults: store.hostDefaults } : {}), projects: store.projects };
     const written = $(JSON.stringify(ordered, null, 2) + "\n").writeToFileAtomicallyEncodingError(
         $(file), true, $.NSUTF8StringEncoding, null);
     if (!written) throw new Error(`Terminal-Konfiguration konnte nicht geschrieben werden: ${file}`);
@@ -140,6 +143,27 @@ function run(argv) {
         return JSON.stringify(store.default ? {
             terminals: store.default.terminals.map(visible), urls: store.default.urls } : null);
     }
+    if (command === "host-defaults") {
+        const store = readStore(wizard, terminalsFile);
+        return JSON.stringify(Object.fromEntries(Object.entries(store.hostDefaults).map(([host, entry]) =>
+            [host, { terminals: entry.terminals.map(visible), urls: entry.urls }])));
+    }
+    if (command === "save-host" || command === "reset-host") {
+        check(typeof path === "string" && /^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$/.test(path), "Ungültiger SSH-Host.");
+        const store = readStore(wizard, terminalsFile);
+        if (command === "reset-host") {
+            if (Object.prototype.hasOwnProperty.call(store.hostDefaults, path)) {
+                delete store.hostDefaults[path];
+                writeStore(terminalsFile, store);
+            }
+            return "ok";
+        }
+        check(file && exists(file), "Preset-Datei fehlt.");
+        const built = buildPreset(wizard, `vscode-remote://ssh-remote+${path}/`, JSON.parse(readText(file)));
+        store.hostDefaults[path] = built;
+        writeStore(terminalsFile, store);
+        return JSON.stringify({ terminals: built.terminals.map(visible), urls: built.urls });
+    }
     if (command === "save-general") {
         const source = path;                                      // dritter Parameter: die Preset-Datei
         check(source && exists(source), "Preset-Datei fehlt.");
@@ -176,5 +200,5 @@ function run(argv) {
         }
         return "ok";
     }
-    throw new Error("Befehle: list | defaults | save | reset | general | save-general | reset-general");
+    throw new Error("Befehle: list | defaults | save | reset | general | save-general | reset-general | host-defaults | save-host | reset-host");
 }

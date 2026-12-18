@@ -143,14 +143,15 @@ im Setup (`terminals.json`), nur im Fenster:
   Workspace stören sich, denn es läuft nur ein MLX-Server (bei Ollama nicht).
 - **Öffnen in** legt pro Terminal **Unteres Panel**, **Editor-Tab** oder **Editor-Raster** fest. **Standard** übernimmt die
   Einstellung aus VS Code. Die Auswahl wird im Preset gespeichert und gilt beim nächsten Workspace-Start.
-- **Allgemeiner Standard:** die erste Zeile des Bereichs. Er gilt für **jedes Repository ohne eigenes Preset**, lokal wie auf
-  SSH-Hosts. Solange du nichts festlegst, sind das die eingebauten **Standard-Terminals** (Frontend, Storybook, Claude, Codex 1,
-  Codex 2, ohne Browser-Tabs). **Festlegen…** öffnet dasselbe Formular, **Zurücksetzen** bringt die eingebauten zurück. Hat ein
+- **Allgemeiner Standard:** die erste Zeile des Bereichs. Er gilt für Repositories ohne eigenes Preset oder SSH-Host-Standard.
+  Solange du nichts festlegst, sind das die eingebauten **Standard-Terminals** (Frontend, Storybook, Claude, Codex 1, Codex 2, ohne Browser-Tabs). **Festlegen…** öffnet dasselbe Formular, **Zurücksetzen** bringt die eingebauten zurück. Hat ein
   Repository eigene Einstellungen (auch „keine Terminals“), gewinnen die. Ein Unterordner, den ein Repository nicht hat, wird dort
   übersprungen: das Terminal startet im Repository-Ordner. Auf SSH-Hosts läuft `bash` statt `zsh`.
-- **Preset anlegen…** wählt ein Repository und öffnet das Formular. Ohne Preset startet es mit dem **allgemeinen Standard**,
-  also mit dem, was dort heute wirklich läuft. Typ „–“ lässt eine Zeile aus.
-- **Bearbeiten…** ändert ein vorhandenes Preset, **Zurücksetzen** bringt den allgemeinen Standard zurück.
+- **SSH-Standard · Host:** legt pro SSH-Host fest, welche Terminals und Browser-Tabs seine Repositories ohne eigenes Preset öffnen.
+  **Festlegen…** ist auch bei einem noch nicht erreichbaren Suchhost verfügbar. **Zurücksetzen** stellt den allgemeinen Standard wieder her.
+- **Preset anlegen…** wählt ein Repository und öffnet das Formular. Es übernimmt die aktuellen Einstellungen des Repositories,
+  seines SSH-Hosts oder des allgemeinen Standards. Typ „–“ lässt eine Zeile aus.
+- **Bearbeiten…** ändert ein vorhandenes Preset. **Zurücksetzen** stellt den SSH-Host- oder allgemeinen Standard wieder her.
 - Der Startbefehl wird vom Setup-Assistenten selbst gebaut (inklusive sicherem Quoting des Prompts); das Fenster schreibt
   Typ, Name, Prompt, Unterordner und Öffnungsort. Ein ungültiges Preset (z. B. Unterordner mit `..`, Browser-Tab ohne `http://`) wird mit
   Grund abgelehnt, deine Eingaben bleiben stehen. Eine beschädigte `terminals.json` wird nie ersetzt.
@@ -175,6 +176,11 @@ individuelle Zuordnung auf.
 Lege beispielsweise Dev-Server ins Panel und Agenten ins Raster. Mit `⌘J` blendest du das untere Panel ein und aus.
 Die Agenten aller Projekte im selben Workspace bleiben dabei sichtbar. VS Code speichert die Wahl lokal. Sie greift
 beim nächsten Start der Projektterminals. Sind alle Projektterminals geschlossen, startet die Auswahl sie direkt neu.
+
+**Agenten und Vorschau wechseln.** In jedem VibeCode-Workspace erscheint unten rechts **Vorschau** (`⌘⌥V`).
+Beim ersten Öffnen wählst du eine HTTP(S)-Adresse oder einen Localhost-Port (z. B. `5173`). Die Vorschau füllt den Editorbereich,
+**Agenten** beziehungsweise dieselbe Tastenkombination stellt das Terminal-Layout wieder her. Laufende Terminals und der Browser-Tab
+bleiben erhalten. Mit **URL** änderst du die Adresse oder lädst die Vorschau neu. In SSH-Workspaces leitet VS Code den Port des Remote-Hosts weiter.
 
 ### SSH im Fenster
 
