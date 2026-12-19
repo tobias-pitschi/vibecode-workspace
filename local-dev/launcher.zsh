@@ -499,6 +499,7 @@ load_config() {
         ((.memory_management.app_choices // []) | type == "array") and
         all((.memory_management.app_choices // [])[]; type == "string" and length > 0) and
         ((.memory_management.restore_apps_on_stop // true) | type == "boolean") and
+        ((.memory_management.chrome_profile_directory // "Default") | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9 _.-]*$")) and
         ((.repository_selection // {}) | type == "object") and
         ((.repository_selection.enabled // false) | type == "boolean") and
         ((.repository_selection.projects_file // "~/.config/vibecode-workspace/projects.tsv") | type == "string" and length > 0) and
@@ -636,10 +637,118 @@ wait_for_chrome_process_exit() {
     ! chrome_process_running
 }
 
+# Sekunden seit dem Start des Chrome-Hauptprozesses; leer, wenn Chrome nicht laeuft oder das Alter unbekannt ist.
+chrome_process_age_seconds() {
+    if [[ -n "${LOCAL_DEV_OSASCRIPT_BIN:-}" ]]; then
+        printf '%s' "${LOCAL_DEV_CHROME_AGE_SECONDS:-}"
+        return 0
+    fi
+    local pid etime
+    pid="$(pgrep -x "Google Chrome" 2>/dev/null | head -n 1)"
+    [[ -n "$pid" ]] || return 1
+    etime="$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ')"
+    [[ -n "$etime" ]] || return 1
+    local days=0 rest="$etime" hours=0 minutes seconds
+    if [[ "$rest" == *-* ]]; then
+        days="${rest%%-*}"
+        rest="${rest#*-}"
+    fi
+    local -a parts
+    parts=("${(@s/:/)rest}")
+    if (( ${#parts} == 3 )); then
+        hours="${parts[1]}"; minutes="${parts[2]}"; seconds="${parts[3]}"
+    else
+        minutes="${parts[1]}"; seconds="${parts[2]}"
+    fi
+    printf '%s' $(( 10#$days * 86400 + 10#$hours * 3600 + 10#$minutes * 60 + 10#$seconds ))
+}
+
+# Nur ein Lauf darf Chrome gleichzeitig schliessen oder wiederherstellen. Sonst beendet ein neuer Start Chrome, waehrend
+# die Wiederherstellung noch laeuft, und Chrome speichert die halbe Sitzung als "letzte" (Fenster und Gruppen sind dann weg).
+apps_lock_dir() {
+    printf '%s/apps.lock\n' "$STATE_DIR"
+}
+
+acquire_apps_lock() {
+    local lock="$(apps_lock_dir)" attempt=0 holder
+    mkdir -p "$STATE_DIR"
+    until mkdir "$lock" 2>/dev/null; do
+        holder="$(<"$lock/pid" 2>/dev/null)"
+        if [[ "$holder" == <-> ]] && ! kill -0 "$holder" 2>/dev/null; then
+            rm -rf "$lock"                                   # Halter existiert nicht mehr
+            continue
+        fi
+        (( attempt == 0 )) && ui_step "Warte, bis ein anderer Chrome-Wechsel fertig ist"
+        (( attempt += 1 ))
+        if (( attempt > ${LOCAL_DEV_APPS_LOCK_WAIT_STEPS:-600} )); then
+            log "Chrome-Sperre nach langem Warten uebernommen."
+            rm -rf "$lock"
+            continue
+        fi
+        sleep 0.5
+    done
+    printf '%s\n' "$$" > "$lock/pid"
+}
+
+with_apps_lock() {
+    if [[ -n "${APPS_LOCK_HELD:-}" ]]; then                  # z. B. Signal-Handler waehrend des Schliessens
+        "$@"
+        return $?
+    fi
+    acquire_apps_lock
+    APPS_LOCK_HELD=1
+    "$@"
+    local result=$?
+    APPS_LOCK_HELD=""
+    rm -rf "$(apps_lock_dir)"
+    return $result
+}
+
+# Mit mehr als einem Profil zeigt Chrome beim frischen Start die Profilauswahl und stellt NICHTS wieder her, auch nicht mit
+# --restore-last-session. Ein angegebenes --profile-directory ueberspringt die Auswahl; Chrome oeffnet dann trotzdem alle
+# zuletzt offenen Profile mit ihrer letzten Sitzung. Das Profil nimmt nur den Platz des Startprofils ein: Umgebungsvariable,
+# Einstellung, "zuletzt benutzt" aus Chromes Local State, sonst Default. --ignore-profile-directory-if-not-exists
+# verhindert, dass ein falscher Name ein neues leeres Profil anlegt.
+# Gemessen: Mit --profile-directory laedt Chrome NUR dieses Profil. Der Wert "none" startet ohne Profilangabe; dann stellt
+# Chrome alle zuletzt offenen Profile selbst wieder her, aber nur, wenn die Profilauswahl beim Start ausgeschaltet ist.
+chrome_start_profile() {
+    local profile="${LOCAL_DEV_CHROME_PROFILE:-}"
+    [[ -n "$profile" ]] || profile="$("$JQ_BIN" -r '.memory_management.chrome_profile_directory // empty' "$CONFIG_FILE" 2>/dev/null)"
+    if [[ -z "$profile" ]]; then
+        local local_state="${LOCAL_DEV_CHROME_USER_DATA_DIR:-$HOME/Library/Application Support/Google/Chrome}/Local State"
+        profile="$("$JQ_BIN" -r '.profile.last_used // empty' "$local_state" 2>/dev/null)"   # macOS kann das Lesen verweigern
+    fi
+    [[ "$profile" =~ '^[A-Za-z0-9][A-Za-z0-9 _.-]*$' ]] || profile="Default"
+    printf '%s' "$profile"
+}
+
+# Chrome darf nicht beendet werden, solange es seine Sitzung noch wiederherstellt. Fenster anderer Profile oeffnen sich
+# nacheinander und sind per AppleScript nicht sichtbar. Deshalb gibt es ein Mindestalter des Prozesses plus die Pruefung.
+wait_for_chrome_to_settle() {
+    local min_age="${LOCAL_DEV_CHROME_MIN_AGE_SECONDS:-90}" age
+    age="$(chrome_process_age_seconds)"
+    if [[ "$age" == <-> ]] && (( age < min_age )); then
+        ui_step "Chrome laeuft erst seit ${age} s und stellt womoeglich noch Fenster wieder her; warte bis zu $(( min_age - age )) s"
+        sleep $(( min_age - age ))
+    fi
+    verify_chrome_windows "" loose
+}
+
 snapshot_chrome_windows() {
     local windows_file="$(chrome_windows_file)"
     local snapshot
     snapshot="$("$OSASCRIPT_BIN" -l JavaScript 2>/dev/null <<'CHROME_SNAPSHOT_JXA'
+// AppleScript listet nur einen Teil der Fenster. Der Window Server kennt alle grossen Chrome-Fenster, auch die anderer Profile.
+function chromeWindowCount() {
+    try {
+        ObjC.import("CoreGraphics");
+        const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, 0)));
+        return list.filter(w => w.kCGWindowOwnerName === "Google Chrome" && w.kCGWindowLayer === 0 &&
+            w.kCGWindowBounds.Width > 200 && w.kCGWindowBounds.Height > 200).length;
+    } catch (error) {
+        return -1;
+    }
+}
 function run() {
     const target = Application("Google Chrome");
     if (!target.running()) return "";
@@ -660,7 +769,7 @@ function run() {
             givenName: win.givenName() || ""
         });
     }
-    return JSON.stringify({ incognito: false, windows: windows });
+    return JSON.stringify({ incognito: false, windows: windows, chromeWindows: chromeWindowCount() });
 }
 CHROME_SNAPSHOT_JXA
 )" || return 1
@@ -681,10 +790,24 @@ CHROME_SNAPSHOT_JXA
 verify_chrome_windows() {
     local windows_file="$(chrome_windows_file)"
     [[ -s "$windows_file" ]] || return 0
-    local settle_ms="${1:-${LOCAL_DEV_CHROME_SETTLE_MS:-10000}}"
-    [[ "$settle_ms" == <-> ]] || settle_ms=10000
-    local result
-    result="$("$OSASCRIPT_BIN" -l JavaScript - "$windows_file" "$settle_ms" 2>/dev/null <<'CHROME_RESTORE_JXA'
+    local settle_ms="${1:-${LOCAL_DEV_CHROME_SETTLE_MS:-60000}}"
+    [[ "$settle_ms" == <-> ]] || settle_ms=60000
+    local stable_ms="${LOCAL_DEV_CHROME_STABLE_MS:-8000}"
+    [[ "$stable_ms" == <-> ]] || stable_ms=8000
+    # "loose" (Start-Sperre): Nur die Tabs zaehlen. Ein Fenster, das Chrome nie wiederherstellt, soll den Start nicht blockieren.
+    local mode="${2:-strict}" result
+    result="$("$OSASCRIPT_BIN" -l JavaScript - "$windows_file" "$settle_ms" "$stable_ms" "$mode" 2>/dev/null <<'CHROME_RESTORE_JXA'
+// AppleScript listet nur einen Teil der Fenster. Der Window Server kennt alle grossen Chrome-Fenster, auch die anderer Profile.
+function chromeWindowCount() {
+    try {
+        ObjC.import("CoreGraphics");
+        const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, 0)));
+        return list.filter(w => w.kCGWindowOwnerName === "Google Chrome" && w.kCGWindowLayer === 0 &&
+            w.kCGWindowBounds.Width > 200 && w.kCGWindowBounds.Height > 200).length;
+    } catch (error) {
+        return -1;
+    }
+}
 function run(argv) {
     ObjC.import("Foundation");
     const saved = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(
@@ -692,6 +815,8 @@ function run(argv) {
     )));
     const chrome = Application("Google Chrome");
     const deadline = Date.now() + Number(argv[1]);
+    const stableMs = Number(argv[2]);
+    const strict = argv[3] !== "loose";
 
     // Chrome kennt die Tabgruppen. Die macOS-Schnittstelle kann nur die Tabs prüfen.
     const expected = saved.windows.map(w => w.urls).sort((a, b) => b.length - a.length);
@@ -704,28 +829,50 @@ function run(argv) {
         }
         return true;
     }
-    function complete() {
-        if (!chrome.running()) return false;
-        const open = chrome.windows().filter(w => w.mode() !== "incognito")
-            .map(w => w.tabs().map(tab => tab.url()));
+    function matches(open) {
+        const left = open.slice();
         return expected.every(urls => {
-            const index = open.findIndex(tabs => containsTabs(tabs, urls));
+            const index = left.findIndex(tabs => containsTabs(tabs, urls));
             if (index < 0) return false;
-            open.splice(index, 1);
+            left.splice(index, 1);
             return true;
         });
     }
 
-    // Auch nach mehreren unveränderten Abfragen kann Chrome noch am Laden sein.
+    // Fertig ist Chrome erst, wenn alle Tabs da sind und sich Fenster- und Tabzahl eine Weile nicht mehr aendern.
+    // Fenster weiterer Profile oeffnen sich nacheinander und fehlen sonst im Moment der Pruefung noch.
+    let lastSignature = "";
+    let stableSince = Date.now();
     while (true) {
-        if (complete()) return "complete";
-        if (Date.now() >= deadline) return "incomplete";
+        let matched = false;
+        let signature = "chrome-aus";
+        try {
+            if (chrome.running()) {
+                const open = chrome.windows().filter(w => w.mode() !== "incognito")
+                    .map(w => w.tabs().map(tab => tab.url()));
+                const serverWindows = chromeWindowCount();
+                // Fenster anderer Profile sieht nur der Window Server: weniger als vor dem Schliessen heisst unvollstaendig.
+                matched = matches(open) && (!strict || serverWindows < 0 || !(Number(saved.chromeWindows) > serverWindows));
+                signature = open.length + "/" + open.reduce((sum, tabs) => sum + tabs.length, 0) + "/" + serverWindows;
+            }
+        } catch (error) {
+            matched = false;                                 // Chrome baut gerade Fenster auf oder beendet sich
+            signature = "fehler";
+        }
+        const now = Date.now();
+        if (signature !== lastSignature) {
+            lastSignature = signature;
+            stableSince = now;
+        }
+        if (matched && now - stableSince >= stableMs) return "complete " + signature;
+        if (now >= deadline) return (matched ? "unstable " : "incomplete ") + signature;
         delay(0.4);
     }
 }
 CHROME_RESTORE_JXA
 )" || return 1
-    [[ "$result" == "complete" ]] || return 1
+    [[ -n "$result" ]] && log "Chrome-Pruefung (Fenster/Tabs/Fenster laut Window Server): $result"
+    [[ "${result%% *}" == "complete" ]] || return 1
     rm -f "$windows_file"
 }
 
@@ -809,7 +956,7 @@ function run(argv) {
 JXA
 }
 
-suspend_configured_apps() {
+_suspend_configured_apps() {
     [[ "$APP_MANAGEMENT_ENABLED" != "0" ]] || return 0
     [[ "$("$JQ_BIN" -r 'if .memory_management.enabled == null then true else .memory_management.enabled end' "$CONFIG_FILE")" == "true" ]] || return 0
     local -a app_names
@@ -833,7 +980,7 @@ suspend_configured_apps() {
             continue
         fi
 
-        if [[ "$app_name" == "Google Chrome" ]] && ! verify_chrome_windows 0; then
+        if [[ "$app_name" == "Google Chrome" ]] && ! wait_for_chrome_to_settle; then
             ui_warn "Chrome bleibt offen, bis die zuvor gesicherten Fenster wieder da sind."
             continue
         fi
@@ -895,7 +1042,7 @@ suspend_configured_apps() {
     done
 }
 
-restore_suspended_apps() {
+_restore_suspended_apps() {
     [[ "$APP_MANAGEMENT_ENABLED" != "0" ]] || return 0
     local state_file="$(suspended_apps_file)"
     [[ -s "$state_file" ]] || return 0
@@ -921,7 +1068,12 @@ restore_suspended_apps() {
             ui_step "Oeffne $app_name wieder"
             if [[ "$app_name" == "Google Chrome" ]]; then
                 # Nur ein neuer Chrome-Prozess übernimmt --restore-last-session.
-                wait_for_chrome_process_exit && "$OPEN_BIN" -a "$app_name" --args --restore-last-session >/dev/null 2>&1
+                local chrome_profile="$(chrome_start_profile)"
+                local -a profile_args=("--profile-directory=$chrome_profile" --ignore-profile-directory-if-not-exists)
+                [[ "$chrome_profile" != none ]] || profile_args=()
+                log "Chrome wird mit dem Startprofil '$chrome_profile' geoeffnet."
+                wait_for_chrome_process_exit && "$OPEN_BIN" -a "$app_name" --args --restore-last-session \
+                    "${profile_args[@]}" >/dev/null 2>&1
             else
                 "$OPEN_BIN" -a "$app_name" >/dev/null 2>&1
             fi
@@ -947,6 +1099,14 @@ restore_suspended_apps() {
             log "$app_name wurde nach dem Stoppen wieder geoeffnet."
         fi
     done
+}
+
+suspend_configured_apps() {
+    with_apps_lock _suspend_configured_apps
+}
+
+restore_suspended_apps() {
+    with_apps_lock _restore_suspended_apps
 }
 
 health_ok() {
@@ -1671,7 +1831,6 @@ launch_framework() {
         args+=("$(expand_placeholders "$configured_arg")")
     done < <("$JQ_BIN" -r --arg profile "$ACTIVE_FRAMEWORK" '.frameworks[$profile].args[]?' "$CONFIG_FILE")
     local target_directory="$(resolve_working_directory)"
-    local model_reference="${PROVIDER}/${MODEL}"
     cd "$target_directory" || fail "Arbeitsordner konnte nicht geoeffnet werden."
     ui_step "Uebergebe $SOURCE_NAME an $FRAMEWORK_NAME"
     log "Starte Framework '$ACTIVE_FRAMEWORK' mit '$ACTIVE_SOURCE'."
@@ -1681,13 +1840,16 @@ launch_framework() {
             local opencode_config="$(render_opencode_config)"
             # Projekt-Skills kommen über skills.paths, der globale Katalog vergrößert jeden Ollama-Prompt.
             [[ "$SOURCE_TYPE" == ollama ]] && export OPENCODE_DISABLE_EXTERNAL_SKILLS=1
+            # Das Modell steckt in der Konfiguration ("model"); OpenCode 2.x kennt --model nur noch bei "run".
+            # Der gemeinsame Hintergrunddienst behielte die Umgebung seines ersten Starts, also privater Server.
+            [[ "$("$executable" --help 2>&1)" == *--standalone* ]] && args+=(--standalone)
             exec env \
                 "OPENCODE_CONFIG_CONTENT=$opencode_config" \
                 "LOCAL_AI_SOURCE=$ACTIVE_SOURCE" \
                 "LOCAL_AI_PROVIDER=$PROVIDER" \
                 "LOCAL_AI_MODEL=$MODEL" \
                 "LOCAL_AI_BASE_URL=$BASE_URL" \
-                "$executable" "${args[@]}" --model "$model_reference"
+                "$executable" "${args[@]}"
             ;;
         codex)
             if [[ "$SOURCE_TYPE" == "ollama" ]]; then
@@ -1785,10 +1947,6 @@ stop_source() {
                 fi
             done
         fi
-    fi
-
-    if command -v pkill >/dev/null 2>&1; then
-        pkill -f "opencode.*--model.*${MODEL}" 2>/dev/null || true
     fi
 
     if [[ "$stopped_any" == "true" ]]; then

@@ -295,7 +295,8 @@ class LocalDevLauncherTests(unittest.TestCase):
             repo.mkdir()
             data = json.loads(config.read_text())
             fake = directory / "agent"
-            fake.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s\\n%s\\n" "$PWD" "$*" "$LOCAL_AI_MODEL" '
+            fake.write_text('#!/bin/sh\n[ "$1" = --help ] && { [ -n "$FAKE_STANDALONE" ] && echo "--standalone"; exit 0; }\n'
+                            'printf "%s|%s|%s|%s\\n%s\\n" "$PWD" "$*" "$LOCAL_AI_MODEL" '
                             '"$OPENCODE_DISABLE_EXTERNAL_SKILLS" "$OPENCODE_CONFIG_CONTENT"\n')
             fake.chmod(0o755)
             data["frameworks"]["opencode"]["command"] = str(fake)
@@ -327,16 +328,20 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertEqual(json.loads(generated.read_text())["models"][0]["model"], "qwen:7b")
 
             environment["LOCAL_DEV_FRAMEWORK"] = "opencode"
-            for requested, skills in [("qwen:7b", []), ("", [".agents/skills", ".claude/skills"])]:
+            # OpenCode 2.x: kein --model am TUI (das Modell steckt in der Konfiguration), dafuer --standalone, sofern vorhanden.
+            for requested, skills, standalone in [("qwen:7b", [], ""), ("", [".agents/skills", ".claude/skills"], "1")]:
                 with self.subTest(requested=requested):
                     for folder in skills:
                         (repo / folder).mkdir(parents=True)
                     environment["LOCAL_DEV_MODEL"] = requested
+                    environment["FAKE_STANDALONE"] = standalone
                     result = self.run_launcher(config, "start", extra_environment=environment)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn(f"{repo.resolve()}|--model ollama/qwen:7b|qwen:7b|1", result.stdout)
+                    self.assertIn(f"{repo.resolve()}|{'--standalone' if standalone else ''}|qwen:7b|1", result.stdout)
+                    self.assertNotIn("--model", result.stdout.splitlines()[0])
                     self.assertNotIn("deepseek-coder", result.stdout)
                     rendered = json.loads(result.stdout.splitlines()[-1])
+                    self.assertEqual(rendered["model"], "ollama/qwen:7b")
                     self.assertTrue(rendered["agent"]["title"]["disable"])
                     self.assertEqual(rendered["skills"]["paths"], skills)
 
@@ -740,6 +745,9 @@ fi
             running_file = directory / "chrome-running"
             running_file.write_text("1")
             open_log = directory / "open.log"
+            chrome_data = directory / "chrome-data"
+            chrome_data.mkdir()
+            (chrome_data / "Local State").write_text(json.dumps({"profile": {"last_used": "Profile 7"}}))
 
             fake_osascript = directory / "fake-osascript"
             fake_osascript.write_text(
@@ -821,17 +829,24 @@ printf '1' > "$FAKE_APP_RUNNING_FILE"
                 "LOCAL_DEV_MANAGE_APPS": "1",
                 "LOCAL_DEV_OSASCRIPT_BIN": str(fake_osascript),
                 "LOCAL_DEV_OPEN_BIN": str(fake_open),
+                "LOCAL_DEV_CHROME_USER_DATA_DIR": str(chrome_data),
                 "FAKE_APP_RUNNING_FILE": str(running_file),
                 "FAKE_OPEN_LOG": str(open_log),
             }
 
             try:
+                # Ein gerade erst gestartetes Chrome stellt womoeglich noch Fenster wieder her: erst abwarten, dann schliessen.
                 started = self.run_launcher(
                     config,
                     "--start",
-                    extra_environment=app_environment,
+                    extra_environment={
+                        **app_environment,
+                        "LOCAL_DEV_CHROME_AGE_SECONDS": "89",
+                        "LOCAL_DEV_CHROME_MIN_AGE_SECONDS": "90",
+                    },
                 )
                 self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertIn("Chrome laeuft erst seit 89 s", started.stdout)
                 self.assertIn("Google Chrome wurde", started.stdout)
                 self.assertEqual(running_file.read_text(), "0")
                 self.assertEqual(
@@ -848,10 +863,29 @@ printf '1' > "$FAKE_APP_RUNNING_FILE"
                 self.assertIn("Google Chrome wurde wieder geoeffnet", stopped.stdout)
                 self.assertEqual(running_file.read_text(), "1")
                 self.assertFalse(app_state.exists())
-                self.assertIn(
-                    "-a Google Chrome --args --restore-last-session",
-                    open_log.read_text(),
-                )
+                # Mit mehreren Profilen zeigt Chrome sonst die Profilauswahl und stellt nichts wieder her:
+                # das Startprofil (hier aus Local State) wird mitgegeben, ein falscher Name legt kein neues Profil an.
+                reopened = ("-a Google Chrome --args --restore-last-session --profile-directory={} "
+                            "--ignore-profile-directory-if-not-exists")
+                self.assertEqual(open_log.read_text().splitlines()[-1], reopened.format("Profile 7"))
+
+                def reopen_with(**extra):
+                    environment = {**app_environment, **extra}
+                    self.assertEqual(self.run_launcher(config, "--start", extra_environment=environment).returncode, 0)
+                    self.assertEqual(self.run_launcher(config, "--stop", extra_environment=environment).returncode, 0)
+                    return open_log.read_text().splitlines()[-1]
+
+                self.assertEqual(reopen_with(LOCAL_DEV_CHROME_PROFILE="Work 2"), reopened.format("Work 2"))
+                self.assertEqual(reopen_with(LOCAL_DEV_CHROME_PROFILE="../evil"), reopened.format("Default"))
+                self.assertEqual(reopen_with(LOCAL_DEV_CHROME_USER_DATA_DIR=str(directory / "nicht-lesbar")), reopened.format("Default"))
+                with_profile = json.loads(config.read_text())
+                with_profile["memory_management"]["chrome_profile_directory"] = "Profile 3"
+                config.write_text(json.dumps(with_profile))
+                self.assertEqual(reopen_with(), reopened.format("Profile 3"))
+                # "none": ohne Profilangabe starten, damit Chrome (Profilauswahl aus) alle Profile selbst oeffnet.
+                self.assertEqual(reopen_with(LOCAL_DEV_CHROME_PROFILE="none"), "-a Google Chrome --args --restore-last-session")
+                with_profile["memory_management"].pop("chrome_profile_directory")
+                config.write_text(json.dumps(with_profile))
 
                 disabled_config = json.loads(config.read_text())
                 disabled_config["memory_management"]["enabled"] = False
@@ -1034,14 +1068,55 @@ fi
                     except (ProcessLookupError, ValueError):
                         pass
 
+    def test_chrome_changes_wait_for_a_running_one_and_ignore_stale_locks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config = directory / "local-ai.json"
+            config.write_text(json.dumps({
+                "config_version": 2, "provider": "test-api", "model": "vendor/test-model", "framework": "test-client",
+                "memory_management": {"enabled": True, "close_apps_on_start": ["Google Chrome"], "restore_apps_on_stop": True},
+                "providers": {"test-api": {
+                    "type": "openai-compatible", "protocol": "openai-chat", "provider_id": "test", "name": "Test API",
+                    "default_model": "vendor/test-model", "base_url": "http://127.0.0.1:9/v1", "health_url": "http://127.0.0.1:9/",
+                    "start_command": [sys.executable, "-m", "http.server", "9"],
+                }},
+                "frameworks": {"test-client": {"adapter": "generic", "name": "Test Client", "command": "/usr/bin/true",
+                                               "args": [], "working_directory": "."}},
+            }))
+            lock = directory / "state" / "apps.lock"
+            environment = {"LOCAL_DEV_MANAGE_APPS": "1"}
+
+            # Ein anderer Lauf haelt die Sperre noch: der neue wartet, bis der Halter fertig ist.
+            # Verwaist gestartet, damit das System den Halter nach seinem Ende aufraeumt (kein Zombie, der wie lebendig wirkt).
+            holder = subprocess.run(["sh", "-c", "sleep 2 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True)
+            lock.mkdir(parents=True)
+            (lock / "pid").write_text(holder.stdout.strip())
+            waited = self.run_launcher(config, "--stop", extra_environment=environment)
+            self.assertEqual(waited.returncode, 0, waited.stderr)
+            self.assertIn("Warte, bis ein anderer Chrome-Wechsel fertig ist", waited.stdout)
+            self.assertFalse(lock.exists())
+
+            # Eine Sperre ohne lebenden Halter (abgebrochener Lauf) blockiert nichts.
+            gone = subprocess.Popen(["true"])
+            gone.wait()
+            lock.mkdir()
+            (lock / "pid").write_text(str(gone.pid))
+            stale = self.run_launcher(config, "--stop", extra_environment=environment)
+            self.assertEqual(stale.returncode, 0, stale.stderr)
+            self.assertNotIn("Warte, bis", stale.stdout)
+            self.assertFalse(lock.exists())
+
     @unittest.skipUnless(shutil.which("osascript"), "osascript required")
     def test_chrome_verification_waits_for_native_groups_and_never_opens_loose_tabs(self):
         source = LAUNCHER.read_text()
         body = source.split("<<'CHROME_RESTORE_JXA'\n", 1)[1].split("\nCHROME_RESTORE_JXA", 1)[0]
+        # Chrome und der Window Server werden ersetzt, das Lesen der Sicherungsdatei bleibt echt.
         harness = """
+const REAL_OBJC = ObjC, REAL_DOLLAR = $;
 function runHarness(argv) {
-    const initial = JSON.parse(argv[2]);
-    const later = JSON.parse(argv[3]);
+    const initial = JSON.parse(argv[4]);
+    const later = JSON.parse(argv[5]);
+    const serverWindows = [Number(argv[6]), Number(argv[7])];
     let now = 0;
     const Date = { now: () => now };
     const delay = seconds => { now += seconds * 1000; };
@@ -1052,6 +1127,21 @@ function runHarness(argv) {
             tabs: () => w.urls.map(url => ({ url: () => url })),
         })),
     });
+    const ObjC = {
+        import: name => REAL_OBJC.import(name === "CoreGraphics" ? "Foundation" : name),
+        unwrap: value => REAL_OBJC.unwrap(value),
+        deepUnwrap: value => value,
+        castRefToObject: value => value,
+    };
+    const $ = new Proxy(REAL_DOLLAR, { get: (target, key) => {
+        if (key === "kCGWindowListOptionAll") return 0;
+        if (key === "CGWindowListCopyWindowInfo") {
+            return () => Array.from({ length: serverWindows[now < 2400 ? 0 : 1] }, () => ({
+                kCGWindowOwnerName: "Google Chrome", kCGWindowLayer: 0, kCGWindowBounds: { Width: 800, Height: 600 },
+            }));
+        }
+        return target[key];
+    } });
     __JXA_BODY__
     return JSON.stringify([run(argv), now]);
 }
@@ -1061,24 +1151,44 @@ function run(argv) { return runHarness(argv); }
         windows = [{"urls": [a, a, b]}, {"urls": [b]}]
         with tempfile.TemporaryDirectory() as temp:
             snapshot = Path(temp) / "chrome-windows.json"
-            snapshot.write_text(json.dumps({"incognito": False, "windows": windows}))
 
-            def verify(initial, later=None):
+            def verify(initial, later=None, stable=0, server=(3, 3), saved=None, mode="strict"):
+                content = {"incognito": False, "windows": windows}
+                if saved is not None:
+                    content["chromeWindows"] = saved
+                snapshot.write_text(json.dumps(content))
                 completed = subprocess.run(
-                    ["osascript", "-l", "JavaScript", "-", str(snapshot), "6000",
-                     json.dumps(initial), json.dumps(later if later is not None else initial)],
+                    ["osascript", "-l", "JavaScript", "-", str(snapshot), "6000", str(stable), mode,
+                     json.dumps(initial), json.dumps(later if later is not None else initial), str(server[0]), str(server[1])],
                     input=harness, text=True, capture_output=True, timeout=10,
                 )
                 self.assertEqual(completed.returncode, 0, completed.stderr)
-                return json.loads(completed.stdout)
+                answer, elapsed = json.loads(completed.stdout)
+                return answer, elapsed
 
             blank = [{"urls": ["chrome://newtab/"]}]
-            self.assertEqual(verify(windows[::-1]), ["complete", 0])
-            self.assertEqual(verify(blank, windows), ["complete", 2400])
-            self.assertEqual(verify(blank), ["incomplete", 6000])
-            self.assertEqual(verify(windows[:1]), ["incomplete", 6000])
-            self.assertEqual(verify([{"urls": [a, b]}, windows[1]]), ["incomplete", 6000])
-            self.assertEqual(verify([windows[0], {"mode": "incognito", "urls": [b]}]), ["incomplete", 6000])
+            self.assertEqual(verify(windows[::-1]), ("complete 2/4/3", 0))
+            self.assertEqual(verify(blank, windows), ("complete 2/4/3", 2400))
+            self.assertEqual(verify(blank), ("incomplete 1/1/3", 6000))
+            self.assertEqual(verify(windows[:1]), ("incomplete 1/3/3", 6000))
+            self.assertEqual(verify([{"urls": [a, b]}, windows[1]]), ("incomplete 2/3/3", 6000))
+            self.assertEqual(verify([windows[0], {"mode": "incognito", "urls": [b]}]), ("incomplete 1/3/3", 6000))
+
+            # Alle Tabs sind sofort da, aber ein weiteres Chrome-Fenster (anderes Profil, fuer AppleScript unsichtbar)
+            # oeffnet sich erst nach 2,4 s: Fertig ist Chrome erst, wenn sich nichts mehr aendert.
+            answer, elapsed = verify(windows, stable=3000, server=(2, 3))
+            self.assertEqual(answer, "complete 2/4/3")
+            self.assertGreaterEqual(elapsed, 2400 + 3000)
+            self.assertEqual(verify(windows, stable=3000, server=(3, 3)), ("complete 2/4/3", 3200))
+            self.assertEqual(verify(windows, stable=5000, server=(2, 3)), ("unstable 2/4/3", 6000))
+
+            # Alle Tabs sind da, aber ein Fenster anderer Profile fehlt gegenueber dem Zustand vor dem Schliessen:
+            # Das ist nie "complete", solange der Window Server weniger Fenster zeigt als in der Sicherung.
+            self.assertEqual(verify(windows, server=(2, 2), saved=3), ("incomplete 2/4/2", 6000))
+            self.assertEqual(verify(windows, server=(2, 3), saved=3), ("complete 2/4/3", 2400))
+            self.assertEqual(verify(windows, server=(3, 3), saved=2), ("complete 2/4/3", 0))
+            # Die Start-Sperre ("loose") prueft nur die Tabs, damit ein nie wiederhergestelltes Fenster den Start nicht blockiert.
+            self.assertEqual(verify(windows, server=(2, 2), saved=3, mode="loose"), ("complete 2/4/2", 0))
 
     def test_legacy_config_is_migrated_with_backup_and_all_models_preserved(self):
         with tempfile.TemporaryDirectory() as temp:

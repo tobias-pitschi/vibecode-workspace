@@ -24,7 +24,8 @@
           "items": { "type": "string", "minLength": 1 },
           "uniqueItems": true
         },
-        "restore_apps_on_stop": { "type": "boolean" }
+        "restore_apps_on_stop": { "type": "boolean" },
+        "chrome_profile_directory": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 _.-]*$" }
       }
     },
     "repository_selection": {
