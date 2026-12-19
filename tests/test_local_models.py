@@ -1,4 +1,5 @@
 """Ollama models (local-dev/models.py): only throwaway folders and a fake `ollama`, never the real one."""
+import importlib.util
 import json
 import os
 import stat
@@ -7,9 +8,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'local-dev' / 'models.py'
+spec = importlib.util.spec_from_file_location('local_models', SCRIPT)
+models = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(models)
 
 
 class ModelsTests(unittest.TestCase):
@@ -43,6 +48,16 @@ class ModelsTests(unittest.TestCase):
         result = self.run_models('list')
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_ollama_prefers_the_app_for_mlx_and_respects_explicit_commands(self):
+        bundled = self.tmp / 'Ollama.app' / 'Contents' / 'Resources' / 'ollama'
+        bundled.parent.mkdir(parents=True)
+        bundled.symlink_to(self.fake)
+        with patch.object(models, 'OLLAMA_APP_DIR', str(bundled.parent)), patch.dict(os.environ, PATH=str(self.tmp)):
+            self.assertEqual(models.resolve_executable('ollama'), str(bundled))
+            self.assertEqual(models.resolve_executable(str(self.fake)), str(self.fake))
+            bundled.unlink()
+            self.assertEqual(models.resolve_executable('ollama'), str(self.fake))
 
     def test_installed_models_come_from_the_manifests_with_name_and_size(self):
         self.manifest('qwen2.5-coder:7b')

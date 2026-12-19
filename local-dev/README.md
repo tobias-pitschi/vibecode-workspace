@@ -14,7 +14,17 @@ MLX → XHToken/Spark-X2.5-4B → OpenCode
 
 Vor dem Start wird ein Repository aus der bereits eingerichteten VibeCode-Workspace-Liste gewählt. Die Startauswahl gilt nur fuer diese Sitzung; `local-ai.json` sowie globale CLI-Konfigurationen bleiben dabei unveraendert. Der naechste Doppelklick stoppt den tatsaechlich gestarteten Provider anhand der lokalen Sitzungsdatei.
 
-Vor dem Start kann der Launcher speicherintensive Apps kontrolliert beenden. Im Standardprofil wird Google Chrome geschlossen und nur dann in einer Statusdatei vermerkt, wenn es zuvor wirklich lief. Beim nächsten Doppelklick (Toggle-Stopp) oder bei `--stop` wird Chrome mit seiner letzten Sitzung wieder geöffnet. Chrome stellt dadurch seine normalen Fenster und Tabs wieder her. Sobald ein Inkognito-Fenster offen ist, bleibt Chrome zum Schutz dieser nicht wiederherstellbaren Tabs vollständig geöffnet.
+Das Schließen des Terminalfensters beendet die CLI. Ollama kann weiterlaufen und entlädt das Modell nach seiner
+eingestellten Leerlaufzeit. Für einen sofortigen Stopp des von VibeCode gestarteten Servers im Projektordner
+`./VibeCode\ Workspace.command local --stop` ausführen oder in der Übersicht **Local Dev → Stoppen** wählen.
+Beim Öffnen oder Aktualisieren der Übersicht zeigt VibeCode für eine laufende Sitzung das verwendete Modell und
+**Stoppen**. Sonst zeigt es die Vorauswahl und **Starten**. Ein separat gestarteter Ollama-Dienst bleibt beim Stoppen aktiv.
+
+Vor dem Start kann der Launcher speicherintensive Apps kontrolliert beenden. Im Standardprofil schließt er Google Chrome, sofern Chrome läuft und kein Inkognito-Fenster offen ist. Beim Stoppen öffnet er Chrome mit seiner letzten Sitzung. Chrome selbst stellt dabei Fenster, Tabs und Tabgruppen wieder her.
+
+VibeCode wartet bis zu zehn Sekunden auf die gesicherten Fenster. Die macOS-Schnittstelle von Chrome zeigt nur die Tabs und ihre Fenster an. Gruppennamen, Farben und Zuordnungen kann VibeCode darüber nicht prüfen oder nachbauen. Deshalb öffnet es fehlende Seiten nicht einzeln. Das gilt auch, wenn du Chrome zwischendurch selbst geöffnet hast.
+
+Fehlen Fenster oder Tabs, prüfe in Chrome die **Tabgruppen** und **Verlauf → Kürzlich geschlossen**. Die private URL-Sicherung bleibt unter `local-dev/.local-ai-state/chrome-windows.json` erhalten. Solange die gespeicherten URLs nicht wieder in ihren Fenstern vorliegen, lässt VibeCode Chrome beim nächsten Start offen. Nach erfolgreicher Prüfung löscht es die Sicherung. Falls du die fehlenden Tabs bewusst geschlossen hast, kannst du die Sicherungsdatei bei gestoppter KI selbst entfernen.
 
 ## Im Workspace
 
@@ -28,8 +38,17 @@ gewählten neu (wie bei jedem Start). Die Speicherfreigabe (z. B. Chrome schlie�
 
 ## Modelle und Kombinationen im Fenster
 
-Der Reiter **Local Dev** zeigt die Ollama-Modelle und gespeicherte Kombinationen. `models.py` (neben `launcher.zsh`, nur Standardbibliothek)
-liest dafür die Manifeste unter `${OLLAMA_MODELS:-~/.ollama/models}/manifests`, also ohne `ollama` aufzurufen und ohne Netz:
+Bei Ollama bietet VibeCode für den Start und für neue Kombinationen nur installierte Modelle an. Ist genau eines installiert,
+wählt der Launcher es automatisch. Ein fehlendes Standardmodell steht unter **Local Dev → Noch nicht geladen**.
+Weitere Modelle kannst du über **Modell laden…** hinzufügen. Bereits gespeicherte Workspaces und Kombinationen behalten
+ihre Modell-ID und können das Modell beim Start weiterhin nachladen.
+
+Fenster und Launcher lesen die Manifeste unter `${OLLAMA_MODELS:-~/.ollama/models}/manifests` über `models.py`.
+Die Liste funktioniert offline und ohne laufenden Ollama-Dienst.
+
+Für `server_command` mit dem Wert `ollama` bevorzugt VibeCode die Version aus `/Applications/Ollama.app` mit ihren
+MLX-Bibliotheken. Fehlt sie, sucht VibeCode wie bisher im Suchpfad. Ein expliziter Programmpfad hat Vorrang.
+Ein bereits laufender Ollama-Dienst bleibt für die Anfragen zuständig.
 
 | Befehl | Funktion |
 |---|---|
@@ -57,7 +76,7 @@ die Vorauswahl von `--current`.
 
 ## Schnellstart
 
-1. In der Übersicht bei **Local Dev** auf **Öffnen** klicken, oder `./VibeCode\ Workspace.command local` im Terminal ausführen.
+1. In der Übersicht bei **Local Dev** auf **Starten** klicken, oder `./VibeCode\ Workspace.command local` im Terminal ausführen.
 2. Den Alias doppelklicken.
 3. Im Startdialog das Repository, Hosting, Modell und eine installierte kompatible CLI wählen. Bei nur einer Option wird automatisch gewählt.
 4. Der Launcher startet den Provider, prüft den Health-Endpunkt und öffnet die CLI im Repository.
@@ -95,7 +114,7 @@ Die automatische Speicherfreigabe ist ebenfalls konfigurierbar:
 }
 ```
 
-Mit `enabled: false` lässt sich das automatische Schließen vollständig ausschalten. Beim interaktiven `--setup` können die Einträge aus `app_choices` bequem mehrfach ausgewählt werden; die Auswahl wird in `close_apps_on_start` gespeichert. Weitere macOS-App-Namen können beiden Listen hinzugefügt werden. Wieder geöffnet werden ausschließlich Apps, die der Launcher selbst geschlossen hat. Für Chrome erzwingt der Launcher beim Öffnen die Wiederherstellung der letzten Sitzung; wichtige Seiten sollten trotzdem wie üblich als Lesezeichen gesichert sein.
+Mit `enabled: false` lässt sich das automatische Schließen vollständig ausschalten. Beim interaktiven `--setup` kannst du mehrere Einträge aus `app_choices` auswählen. Die Auswahl wird in `close_apps_on_start` gespeichert. Weitere macOS-App-Namen können beiden Listen hinzugefügt werden. Wieder geöffnet werden ausschließlich Apps, die der Launcher selbst geschlossen hat.
 
 Die Repository-Auswahl verwendet dieselbe Liste wie der Workspace-Starter:
 
@@ -172,7 +191,10 @@ Weitere MLX-, Ollama- oder kompatible API-Provider werden als zusätzliche Objek
 
 Frameworks liegen unabhängig davon unter `frameworks`. Dadurch kann derselbe Provider mit verschiedenen Clients kombiniert werden:
 
-- `opencode`: bekommt eine temporäre `OPENCODE_CONFIG_CONTENT`-Konfiguration und `provider/model` übergeben.
+- `opencode` bekommt eine temporäre `OPENCODE_CONFIG_CONTENT`-Konfiguration und `provider/model` übergeben.
+  Mit Ollama entfällt die separate Anfrage für den Chattitel. OpenCode überspringt die globalen Skills aus
+  `~/.agents/skills` und `~/.claude/skills`. Die Skills im ausgewählten Projekt unter `.agents/skills`, `.claude/skills`
+  und `.opencode/skills` sowie die Projektregeln aus `AGENTS.md` bleiben verfügbar.
 - `codex`: nutzt Ollama über die eingebauten `--oss --local-provider ollama`-Parameter. Andere Provider müssen die Responses API anbieten.
 - `continue`: startet die Continue-CLI (`cn`) mit `--config` auf eine bei jedem Start neu erzeugte `local-dev/.local-ai-state/continue-config.yaml` (Anbieter `openai` mit `apiBase`, Modell und `tool_use` für den Agent-Modus). Braucht eine OpenAI-Chat-kompatible API, also MLX und Ollama. Das globale `~/.continue/config.yaml` bleibt unberührt. Installation: `npm i -g @continuedev/cli`.
 - `claude`: nutzt `ANTHROPIC_BASE_URL` und benötigt deshalb einen Anthropic-kompatiblen Provider oder einen entsprechenden Gateway.
@@ -186,7 +208,7 @@ Das bedeutet: Normal gestartetes Codex, Continue oder Claude Code verwendet weit
 
 Claude Code kann einen normalen OpenAI-kompatiblen MLX-/Ollama-Endpunkt nicht direkt verwenden. Dafür ist eine Anthropic-kompatible API beziehungsweise ein Gateway nötig. Codex benötigt bei benutzerdefinierten APIs die Responses API; Ollama wird nativ unterstützt. Der Launcher ändert deine Auswahl niemals heimlich, sondern meldet eine technisch inkompatible Kombination vor dem Start verständlich.
 
-Der Startbaum markiert ein konfiguriertes, aber nicht lokal gefundenes Modell entsprechend. Bei MLX werden gecachte Hugging-Face-Modelle angezeigt, bei Ollama lokale Manifeste. Eine lokale Cache-Datei beweist noch nicht, dass alle Modellgewichte vollstaendig vorhanden sind; der Provider-Start und der Readiness-Check bleiben die verbindliche Pruefung. CLIs ohne installierten Befehl oder mit inkompatiblem API-Protokoll werden angezeigt, aber nicht zur Auswahl gestellt.
+Der Startbaum zeigt bei MLX die Modelle im Hugging-Face-Cache und markiert ein fehlendes Standardmodell. Bei Ollama zeigt er nur Modelle mit lokalem Manifest. Beim Start prüft der Launcher, ob der Anbieter bereit ist. CLIs ohne installierten Befehl oder mit inkompatiblem API-Protokoll werden angezeigt, aber nicht zur Auswahl gestellt.
 
 Konfigurationen aus der ersten Version mit `active_source`, `active_framework` und `sources` werden beim nächsten Aufruf automatisch migriert. Dabei bleibt eine wiederherstellbare Sicherung als `local-ai.json.pre-v2.bak` erhalten; auch die bisherigen Modellwerte aller Provider werden als `default_model` übernommen.
 

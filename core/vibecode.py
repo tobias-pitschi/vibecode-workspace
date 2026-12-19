@@ -907,9 +907,11 @@ def entry_argv(entry, extra=()):
 def open_in_terminal(argv):
     # Der Befehl läuft als Argument in AppleScript, nie als zusammengesetzter Quelltext.
     command = [sys.executable, str(CORE / 'terminal_session.py')] + list(argv)
+    # AppleScript `do script` gibt `tab N of window id …` nach stdout aus; das würde in Fenster-Dialogen erscheinen.
     subprocess.run(['/usr/bin/osascript', '-e', 'on run argv', '-e', 'tell application "Terminal"',
                     '-e', 'activate', '-e', 'do script (item 1 of argv)', '-e', 'end tell',
-                    '-e', 'end run', 'exec ' + shlex.join(command)], check=True, timeout=30)
+                    '-e', 'end run', 'exec ' + shlex.join(command)],
+                   check=True, timeout=30, stdout=subprocess.DEVNULL)
 
 
 def module_env():
@@ -919,7 +921,7 @@ def module_env():
 
 
 def entry_status(entry):
-    """What a module says about itself: {"text", "level"} (level ok | warn | off), or None if it says nothing."""
+    """Module text, level (ok | warn | off) and optional running flag, or None without a status command."""
     if not entry.get('status'):
         return None
     argv = [part.replace('{module}', entry['dir']) for part in entry['status']]
@@ -932,7 +934,10 @@ def entry_status(entry):
         if (result.returncode or not isinstance(data.get('text'), str)
                 or data.get('level') not in ('ok', 'warn', 'off')):
             raise ValueError
-        return {'text': data['text'], 'level': data['level']}
+        status = {'text': data['text'], 'level': data['level']}
+        if isinstance(data.get('running'), bool):
+            status['running'] = data['running']
+        return status
     except (ValueError, AttributeError, OSError, subprocess.SubprocessError):
         # Ein kaputter Status darf das Fenster nie verhindern: er wird sichtbar als Warnung gezeigt.
         return {'text': 'Status nicht lesbar', 'level': 'warn'}
@@ -1695,11 +1700,15 @@ def main(argv):
         return 0
     entries = {e['id']: e for e in module_entries()}
     if command == 'open':
-        if len(rest) != 1 or rest[0] not in entries:
+        local_mode = len(rest) == 2 and rest[0] == 'local' and rest[1] in ('--start', '--stop')
+        if (len(rest) != 1 and not local_mode) or rest[0] not in entries:
             raise ValueError('Aufruf: vibecode open MODUL-BEFEHL (' + ', '.join(sorted(entries)) + ')')
+        extra = rest[1:]
         if rest[0] == 'launch':
             tailscale_autostart(None)
-        open_in_terminal(entry_argv(entries[rest[0]], ['--share'] if rest[0] == 'launch' and share_all() else []))
+            if share_all():
+                extra = ['--share']
+        open_in_terminal(entry_argv(entries[rest[0]], extra))
         return 0
     if command in entries:
         if command == 'launch':

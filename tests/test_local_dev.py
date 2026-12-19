@@ -84,6 +84,8 @@ class LocalDevLauncherTests(unittest.TestCase):
                 {"auto": True, "prune": True, "reserved": 4096},
             )
             self.assertEqual(rendered["permission"], "allow")
+            self.assertNotIn("agent", rendered)
+            self.assertNotIn("skills", rendered)
 
     def test_continue_config_points_at_the_selected_local_endpoint(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -191,8 +193,6 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertEqual(rows, [
                 # Anbieter, Name, Modell, lokal, CLI, CLI-Name, eingestellt, Anbieter bereit, CLI installiert
                 ["mlx", "MLX (lokal)", "XHToken/Spark-X2.5-4B", "1", "opencode", "OpenCode", "1", "1", "1"],   # Codex: mlx spricht nicht Responses
-                ["ollama", "Ollama (lokal)", "deepseek-coder:6.7b", "0", "codex", "Codex CLI", "0", "1", "1"],     # konfiguriert, nicht lokal
-                ["ollama", "Ollama (lokal)", "deepseek-coder:6.7b", "0", "opencode", "OpenCode", "0", "1", "1"],
                 ["ollama", "Ollama (lokal)", "qwen:7b", "1", "codex", "Codex CLI", "0", "1", "1"],
                 ["ollama", "Ollama (lokal)", "qwen:7b", "1", "opencode", "OpenCode", "0", "1", "1"],
             ])
@@ -234,6 +234,7 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertEqual(summary[("ollama", "qwen:7b", "codex")], ("1", "1", "0"))
             self.assertEqual(summary[("mlx", "XHToken/Spark-X2.5-4B", "continue")], ("0", "0", "0"))   # Continue spricht Chat Completions
             self.assertEqual(summary[("ollama", "qwen:7b", "continue")], ("1", "0", "0"))
+            self.assertEqual({row[2] for row in rows if row[0] == "ollama"}, {"qwen:7b"})
             self.assertFalse(any(row[0] == "mlx" for row in (line.split("\t") for line in startable.stdout.splitlines())))
             self.assertEqual(len(summary), len(rows))                                          # keine doppelten Zeilen
 
@@ -286,7 +287,7 @@ class LocalDevLauncherTests(unittest.TestCase):
                 self.assertIn(message, result.stderr, arguments)
                 self.assertEqual(config.read_text(), before, arguments)
 
-    def test_a_start_with_provider_model_cli_and_repository_given_asks_nothing(self):
+    def test_ollama_starts_opencode_with_explicit_or_only_installed_model_without_asking(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             config, environment = self.options_fixture(directory)
@@ -294,13 +295,14 @@ class LocalDevLauncherTests(unittest.TestCase):
             repo.mkdir()
             data = json.loads(config.read_text())
             fake = directory / "agent"
-            fake.write_text('#!/bin/sh\nprintf "%s|%s|%s\\n" "$PWD" "$*" "$LOCAL_AI_MODEL"\n')
+            fake.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s\\n%s\\n" "$PWD" "$*" "$LOCAL_AI_MODEL" '
+                            '"$OPENCODE_DISABLE_EXTERNAL_SKILLS" "$OPENCODE_CONFIG_CONTENT"\n')
             fake.chmod(0o755)
             data["frameworks"]["opencode"]["command"] = str(fake)
             data["frameworks"]["continue"]["command"] = str(fake)
             config.write_text(json.dumps(data))
             environment.update({
-                "LOCAL_DEV_PROVIDER": "ollama", "LOCAL_DEV_MODEL": "qwen:7b", "LOCAL_DEV_FRAMEWORK": "opencode",
+                "LOCAL_DEV_PROVIDER": "ollama", "LOCAL_DEV_FRAMEWORK": "opencode",
                 "LOCAL_DEV_REPOSITORY_PATH": str(repo), "LOCAL_DEV_OSASCRIPT_BIN": "/definitely/missing/osascript",
             })
             # Der Server gilt als schon bereit; es geht nur darum, dass keine Auswahl mehr erscheint und der Agent im Repository startet.
@@ -323,6 +325,32 @@ class LocalDevLauncherTests(unittest.TestCase):
             generated = config.parent / "state" / "continue-config.yaml"
             self.assertIn(f"--config {generated}", result.stdout)                                 # Continue bekommt die erzeugte Datei
             self.assertEqual(json.loads(generated.read_text())["models"][0]["model"], "qwen:7b")
+
+            environment["LOCAL_DEV_FRAMEWORK"] = "opencode"
+            for requested, skills in [("qwen:7b", []), ("", [".agents/skills", ".claude/skills"])]:
+                with self.subTest(requested=requested):
+                    for folder in skills:
+                        (repo / folder).mkdir(parents=True)
+                    environment["LOCAL_DEV_MODEL"] = requested
+                    result = self.run_launcher(config, "start", extra_environment=environment)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f"{repo.resolve()}|--model ollama/qwen:7b|qwen:7b|1", result.stdout)
+                    self.assertNotIn("deepseek-coder", result.stdout)
+                    rendered = json.loads(result.stdout.splitlines()[-1])
+                    self.assertTrue(rendered["agent"]["title"]["disable"])
+                    self.assertEqual(rendered["skills"]["paths"], skills)
+
+    def test_ollama_without_models_stops_before_starting_a_download(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, environment = self.options_fixture(Path(temp))
+            environment.update(OLLAMA_MODELS=str(Path(temp) / "empty"), LOCAL_DEV_PROVIDER="ollama",
+                               LOCAL_DEV_REPOSITORY_PATH=temp, LOCAL_DEV_MODEL="", LOCAL_DEV_FRAMEWORK="opencode",
+                               LOCAL_DEV_OSASCRIPT_BIN="/definitely/missing/osascript")
+            result = self.run_launcher(config, "start", extra_environment=environment)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Modell laden", result.stderr)
+            self.assertNotIn("deepseek-coder", result.stdout)
+            self.assertNotIn("Modell:  ·", result.stdout)
 
     @unittest.skipUnless(shutil.which("lsof"), "lsof required")
     def test_running_answers_silently_with_exit_0_when_the_provider_runs_and_10_when_it_does_not(self):
@@ -717,7 +745,9 @@ fi
             fake_osascript.write_text(
                 """#!/bin/sh
 script_body=$(/bin/cat)
-if printf '%s' "$script_body" | /usr/bin/grep -q 'hasIncognitoWindow'; then
+if printf '%s' "$script_body" | /usr/bin/grep -q 'incognito: false'; then
+    printf '{"incognito":false,"windows":[]}\n'
+elif printf '%s' "$script_body" | /usr/bin/grep -q 'hasIncognitoWindow'; then
     if [ "$(/bin/cat "$FAKE_APP_RUNNING_FILE")" = "1" ]; then
         printf '0' > "$FAKE_APP_RUNNING_FILE"
         printf 'quit-requested\n'
@@ -851,6 +881,204 @@ printf '1' > "$FAKE_APP_RUNNING_FILE"
                         os.kill(int(provider_state.read_text()), signal.SIGTERM)
                     except (ProcessLookupError, ValueError):
                         pass
+
+    def test_chrome_snapshot_survives_incomplete_manual_reopen_until_verified(self):
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            running_file = directory / "chrome-running"
+            running_file.write_text("1")
+            restore_log = directory / "restore.json"
+            snapshot_payload = {
+                "incognito": False,
+                "windows": [
+                    {
+                        "urls": ["https://example.com/a", "https://example.com/b"],
+                        "activeTabIndex": 2,
+                        "bounds": {"x": 10, "y": 20, "width": 1200, "height": 800},
+                        "minimized": False,
+                        "givenName": "Work",
+                    },
+                    {
+                        "urls": ["https://example.org/"],
+                        "activeTabIndex": 1,
+                        "bounds": {"x": 50, "y": 60, "width": 900, "height": 700},
+                        "minimized": True,
+                        "givenName": "",
+                    },
+                ],
+            }
+
+            fake_osascript = directory / "fake-osascript"
+            fake_osascript.write_text(
+                """#!/bin/sh
+script_body=$(/bin/cat)
+if printf '%s' "$script_body" | /usr/bin/grep -q 'stringWithContentsOfFileEncodingError'; then
+    printf '%s\n' "$4" > "$FAKE_RESTORE_LOG"
+    printf '%s\n' "$FAKE_RESTORE_STATUS"
+elif printf '%s' "$script_body" | /usr/bin/grep -q 'incognito: false'; then
+    printf '%s\n' "$FAKE_SNAPSHOT_JSON"
+elif printf '%s' "$script_body" | /usr/bin/grep -q 'hasIncognitoWindow'; then
+    if [ "$(/bin/cat "$FAKE_APP_RUNNING_FILE")" = "1" ]; then
+        printf '0' > "$FAKE_APP_RUNNING_FILE"
+        printf 'quit-requested\n'
+    else
+        printf 'not-running\n'
+    fi
+elif [ "$(/bin/cat "$FAKE_APP_RUNNING_FILE")" = "1" ]; then
+    printf 'running\n'
+else
+    printf 'stopped\n'
+fi
+"""
+            )
+            fake_osascript.chmod(0o755)
+            fake_open = directory / "fake-open"
+            fake_open.write_text("#!/bin/sh\nprintf '1' > \"$FAKE_APP_RUNNING_FILE\"\n")
+            fake_open.chmod(0o755)
+
+            config_data = {
+                "config_version": 2,
+                "provider": "test-api",
+                "model": "vendor/test-model",
+                "framework": "test-client",
+                "start_timeout_seconds": 8,
+                "memory_management": {
+                    "enabled": True,
+                    "close_apps_on_start": ["Google Chrome"],
+                    "restore_apps_on_stop": True,
+                },
+                "providers": {
+                    "test-api": {
+                        "type": "openai-compatible",
+                        "protocol": "openai-chat",
+                        "provider_id": "test",
+                        "name": "Test API",
+                        "default_model": "vendor/test-model",
+                        "base_url": f"http://127.0.0.1:{port}/v1",
+                        "health_url": f"http://127.0.0.1:{port}/",
+                        "start_command": [
+                            sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1",
+                        ],
+                    }
+                },
+                "frameworks": {
+                    "test-client": {
+                        "adapter": "generic",
+                        "name": "Test Client",
+                        "command": "/usr/bin/true",
+                        "args": [],
+                        "working_directory": ".",
+                    }
+                },
+            }
+            config = directory / "local-ai.json"
+            config.write_text(json.dumps(config_data))
+            state_directory = directory / "state"
+            provider_state = state_directory / "test-api.pid"
+            windows_state = state_directory / "chrome-windows.json"
+            app_environment = {
+                "LOCAL_DEV_MANAGE_APPS": "1",
+                "LOCAL_DEV_OSASCRIPT_BIN": str(fake_osascript),
+                "LOCAL_DEV_OPEN_BIN": str(fake_open),
+                "FAKE_APP_RUNNING_FILE": str(running_file),
+                "FAKE_SNAPSHOT_JSON": json.dumps(snapshot_payload),
+                "FAKE_RESTORE_LOG": str(restore_log),
+                "FAKE_RESTORE_STATUS": "incomplete",
+            }
+
+            try:
+                started = self.run_launcher(config, "--start", extra_environment=app_environment)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertTrue(windows_state.exists())
+                self.assertEqual(windows_state.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(json.loads(windows_state.read_text()), snapshot_payload)
+
+                # Simulates Chrome having been opened manually during the session before --stop.
+                running_file.write_text("1")
+                stopped = self.run_launcher(config, "--stop", extra_environment=app_environment)
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+                self.assertIn("Tabgruppen", stopped.stdout)
+                self.assertEqual(restore_log.read_text().strip(), str(windows_state))
+                self.assertTrue((state_directory / "suspended-apps.json").exists())
+                self.assertEqual(json.loads(windows_state.read_text()), snapshot_payload)
+                self.assertNotIn("https://example.com/a", (directory / "launcher.log").read_text())
+
+                # A new launch must not overwrite the only remaining backup or quit Chrome again.
+                started = self.run_launcher(config, "--start", extra_environment=app_environment)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertIn("Chrome bleibt offen", started.stdout)
+                self.assertEqual(running_file.read_text(), "1")
+                self.assertEqual(json.loads(windows_state.read_text()), snapshot_payload)
+
+                app_environment["FAKE_RESTORE_STATUS"] = "complete"
+                stopped = self.run_launcher(config, "--stop", extra_environment=app_environment)
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+                self.assertFalse(windows_state.exists())
+                self.assertFalse((state_directory / "suspended-apps.json").exists())
+
+                app_environment["FAKE_SNAPSHOT_JSON"] = "invalid"
+                started = self.run_launcher(config, "--start", extra_environment=app_environment)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertIn("Fenstersicherung fehlgeschlagen", started.stdout)
+                self.assertEqual(running_file.read_text(), "1")
+                self.assertFalse((state_directory / "suspended-apps.json").exists())
+                self.run_launcher(config, "--stop", extra_environment=app_environment)
+            finally:
+                if provider_state.exists():
+                    try:
+                        os.kill(int(provider_state.read_text()), signal.SIGTERM)
+                    except (ProcessLookupError, ValueError):
+                        pass
+
+    @unittest.skipUnless(shutil.which("osascript"), "osascript required")
+    def test_chrome_verification_waits_for_native_groups_and_never_opens_loose_tabs(self):
+        source = LAUNCHER.read_text()
+        body = source.split("<<'CHROME_RESTORE_JXA'\n", 1)[1].split("\nCHROME_RESTORE_JXA", 1)[0]
+        harness = """
+function runHarness(argv) {
+    const initial = JSON.parse(argv[2]);
+    const later = JSON.parse(argv[3]);
+    let now = 0;
+    const Date = { now: () => now };
+    const delay = seconds => { now += seconds * 1000; };
+    const Application = () => ({
+        running: () => true,
+        windows: () => (now < 2400 ? initial : later).map(w => ({
+            mode: () => w.mode || "normal",
+            tabs: () => w.urls.map(url => ({ url: () => url })),
+        })),
+    });
+    __JXA_BODY__
+    return JSON.stringify([run(argv), now]);
+}
+function run(argv) { return runHarness(argv); }
+""".replace("__JXA_BODY__", body)
+        a, b = "https://example.com/a", "https://example.com/b"
+        windows = [{"urls": [a, a, b]}, {"urls": [b]}]
+        with tempfile.TemporaryDirectory() as temp:
+            snapshot = Path(temp) / "chrome-windows.json"
+            snapshot.write_text(json.dumps({"incognito": False, "windows": windows}))
+
+            def verify(initial, later=None):
+                completed = subprocess.run(
+                    ["osascript", "-l", "JavaScript", "-", str(snapshot), "6000",
+                     json.dumps(initial), json.dumps(later if later is not None else initial)],
+                    input=harness, text=True, capture_output=True, timeout=10,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                return json.loads(completed.stdout)
+
+            blank = [{"urls": ["chrome://newtab/"]}]
+            self.assertEqual(verify(windows[::-1]), ["complete", 0])
+            self.assertEqual(verify(blank, windows), ["complete", 2400])
+            self.assertEqual(verify(blank), ["incomplete", 6000])
+            self.assertEqual(verify(windows[:1]), ["incomplete", 6000])
+            self.assertEqual(verify([{"urls": [a, b]}, windows[1]]), ["incomplete", 6000])
+            self.assertEqual(verify([windows[0], {"mode": "incognito", "urls": [b]}]), ["incomplete", 6000])
 
     def test_legacy_config_is_migrated_with_backup_and_all_models_preserved(self):
         with tempfile.TemporaryDirectory() as temp:

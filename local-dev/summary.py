@@ -2,13 +2,15 @@
 """One status line for the VibeCode window: {"text", "level"}. Reads the same file as launcher.zsh."""
 import json
 import os
+import subprocess
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 NAMES = {'mlx': 'MLX', 'ollama': 'Ollama'}
 
 
 def summary():
-    path = Path(os.environ.get('LOCAL_DEV_CONFIG_FILE') or Path(__file__).resolve().parent / 'local-ai.json')
+    path = Path(os.environ.get('LOCAL_DEV_CONFIG_FILE') or HERE / 'local-ai.json')
     if not path.exists():
         return {'text': 'Noch nicht eingerichtet', 'level': 'off'}
     try:
@@ -18,7 +20,17 @@ def summary():
             raise ValueError
     except (ValueError, KeyError, TypeError):
         return {'text': 'Konfiguration unlesbar: Local Dev öffnen und neu einrichten', 'level': 'warn'}
-    return {'text': f'{NAMES.get(provider, provider)} · {model.rsplit("/", 1)[-1]} → {framework}', 'level': 'ok'}
+    try:
+        session = subprocess.run(['/bin/zsh', str(HERE / 'launcher.zsh'), '--active-session'],
+                                 capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        if session.returncode == 0:
+            provider, model, framework = session.stdout.rstrip('\n').split('\t')
+        elif session.returncode != 10:
+            raise ValueError
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {'text': 'Sitzungsstatus nicht lesbar', 'level': 'warn'}
+    return {'text': f'{NAMES.get(provider, provider)} · {model.rsplit("/", 1)[-1]} → {framework}',
+            'level': 'ok', 'running': session.returncode == 0}
 
 
 if __name__ == '__main__':

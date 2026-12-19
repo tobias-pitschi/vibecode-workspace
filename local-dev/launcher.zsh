@@ -146,8 +146,12 @@ log() {
 
 fail() {
     printf '%s×%s %s\n' "$C_ERROR" "$C_RESET" "$1" >&2
-    if [[ "$START_IN_PROGRESS" == "true" ]] && (( $+functions[restore_suspended_apps] )); then
-        restore_suspended_apps
+    if [[ "$START_IN_PROGRESS" == "true" ]]; then
+        START_IN_PROGRESS=false
+        trap - INT TERM
+        if (( $+functions[restore_suspended_apps] )); then
+            restore_suspended_apps
+        fi
     fi
     if [[ -t 0 && "${TERM_PROGRAM:-}" == "Apple_Terminal" \
           && "${VIBECODE_TERMINAL_SESSION_TTY:-}" != "$(tty)" ]]; then
@@ -372,7 +376,9 @@ expand_home() {
 resolve_executable() {
     local configured="$1"
     local expanded="$(expand_home "$configured")"
-    if [[ "$expanded" == */* ]]; then
+    if [[ "$expanded" == ollama ]]; then
+        python3 "$LOCAL_DEV_DIR/models.py" executable
+    elif [[ "$expanded" == */* ]]; then
         [[ -x "$expanded" ]] || return 1
         printf '%s\n' "$expanded"
     else
@@ -417,7 +423,7 @@ list_options() {
             usable+=("$framework_id")
         done
         (( ${#usable} > 0 )) || continue
-        models=("${(@f)$(model_ids_for_provider "$provider_id")}")
+        models=(${(f)"$(model_ids_for_provider "$provider_id")"})
         for model_id in "${models[@]}"; do
             [[ -n "$model_id" ]] || continue
             if model_is_local "$provider_id" "$model_id"; then local_flag=1; else local_flag=0; fi
@@ -611,6 +617,118 @@ suspended_apps_file() {
     printf '%s/suspended-apps.json\n' "$STATE_DIR"
 }
 
+chrome_windows_file() {
+    printf '%s/chrome-windows.json\n' "$STATE_DIR"
+}
+
+chrome_process_running() {
+    [[ -z "${LOCAL_DEV_OSASCRIPT_BIN:-}" ]] || return 1
+    command -v pgrep >/dev/null 2>&1 || return 1
+    pgrep -x "Google Chrome" >/dev/null 2>&1
+}
+
+wait_for_chrome_process_exit() {
+    local attempt=0
+    while chrome_process_running && (( attempt < 40 )); do
+        sleep 0.25
+        (( attempt += 1 ))
+    done
+    ! chrome_process_running
+}
+
+snapshot_chrome_windows() {
+    local windows_file="$(chrome_windows_file)"
+    local snapshot
+    snapshot="$("$OSASCRIPT_BIN" -l JavaScript 2>/dev/null <<'CHROME_SNAPSHOT_JXA'
+function run() {
+    const target = Application("Google Chrome");
+    if (!target.running()) return "";
+    const windows = [];
+    for (const win of target.windows()) {
+        if (win.mode() === "incognito") return JSON.stringify({ incognito: true, windows: [] });
+        const urls = [];
+        for (const tab of win.tabs()) {
+            const url = tab.url();
+            if (typeof url === "string" && url.length > 0) urls.push(url);
+        }
+        if (urls.length === 0) continue;
+        windows.push({
+            urls: urls,
+            activeTabIndex: win.activeTabIndex(),
+            bounds: win.bounds(),
+            minimized: Boolean(win.minimized()),
+            givenName: win.givenName() || ""
+        });
+    }
+    return JSON.stringify({ incognito: false, windows: windows });
+}
+CHROME_SNAPSHOT_JXA
+)" || return 1
+    [[ -n "$snapshot" ]] || return 1
+    printf '%s' "$snapshot" | "$JQ_BIN" -e '(.incognito | type == "boolean") and (.windows | type == "array")' >/dev/null 2>&1 || return 1
+    if printf '%s' "$snapshot" | "$JQ_BIN" -e '.incognito == true or (.windows | length == 0)' >/dev/null 2>&1; then
+        rm -f "$windows_file"
+        return 0
+    fi
+    local temp_file
+    temp_file="$(mktemp "${windows_file}.XXXXXX")" || return 1
+    printf '%s\n' "$snapshot" > "$temp_file" && mv "$temp_file" "$windows_file" || {
+        rm -f "$temp_file"
+        return 1
+    }
+}
+
+verify_chrome_windows() {
+    local windows_file="$(chrome_windows_file)"
+    [[ -s "$windows_file" ]] || return 0
+    local settle_ms="${1:-${LOCAL_DEV_CHROME_SETTLE_MS:-10000}}"
+    [[ "$settle_ms" == <-> ]] || settle_ms=10000
+    local result
+    result="$("$OSASCRIPT_BIN" -l JavaScript - "$windows_file" "$settle_ms" 2>/dev/null <<'CHROME_RESTORE_JXA'
+function run(argv) {
+    ObjC.import("Foundation");
+    const saved = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(
+        argv[0], $.NSUTF8StringEncoding, $()
+    )));
+    const chrome = Application("Google Chrome");
+    const deadline = Date.now() + Number(argv[1]);
+
+    // Chrome kennt die Tabgruppen. Die macOS-Schnittstelle kann nur die Tabs prüfen.
+    const expected = saved.windows.map(w => w.urls).sort((a, b) => b.length - a.length);
+    function containsTabs(actual, urls) {
+        const remaining = actual.slice();
+        for (const url of urls) {
+            const index = remaining.indexOf(url);
+            if (index < 0) return false;
+            remaining.splice(index, 1);
+        }
+        return true;
+    }
+    function complete() {
+        if (!chrome.running()) return false;
+        const open = chrome.windows().filter(w => w.mode() !== "incognito")
+            .map(w => w.tabs().map(tab => tab.url()));
+        return expected.every(urls => {
+            const index = open.findIndex(tabs => containsTabs(tabs, urls));
+            if (index < 0) return false;
+            open.splice(index, 1);
+            return true;
+        });
+    }
+
+    // Auch nach mehreren unveränderten Abfragen kann Chrome noch am Laden sein.
+    while (true) {
+        if (complete()) return "complete";
+        if (Date.now() >= deadline) return "incomplete";
+        delay(0.4);
+    }
+}
+CHROME_RESTORE_JXA
+)" || return 1
+    [[ "$result" == "complete" ]] || return 1
+    rm -f "$windows_file"
+}
+
 resolve_app_commands() {
     [[ -n "$OSASCRIPT_BIN" ]] || OSASCRIPT_BIN="$(command -v osascript 2>/dev/null || true)"
     [[ -n "$OPEN_BIN" ]] || OPEN_BIN="$(command -v open 2>/dev/null || true)"
@@ -715,10 +833,21 @@ suspend_configured_apps() {
             continue
         fi
 
+        if [[ "$app_name" == "Google Chrome" ]] && ! verify_chrome_windows 0; then
+            ui_warn "Chrome bleibt offen, bis die zuvor gesicherten Fenster wieder da sind."
+            continue
+        fi
+
         # Vor dem Quit vermerken, damit ein Abbruch waehrend des Beendens die
         # spaetere Wiederherstellung nicht verliert.
         if ! record_suspended_app "$app_name"; then
             ui_warn "$app_name bleibt offen: Wiederherstellungsstatus konnte nicht gespeichert werden"
+            continue
+        fi
+
+        if [[ "$app_name" == "Google Chrome" ]] && ! snapshot_chrome_windows; then
+            forget_suspended_app "$app_name" || true
+            ui_warn "Chrome bleibt offen, weil die Fenstersicherung fehlgeschlagen ist."
             continue
         fi
 
@@ -727,28 +856,35 @@ suspend_configured_apps() {
         local quit_status=$?
         if (( quit_status != 0 )); then
             forget_suspended_app "$app_name" || true
+            [[ "$app_name" == "Google Chrome" ]] && rm -f "$(chrome_windows_file)"
             ui_warn "$app_name konnte nicht automatisch beendet werden"
             continue
         fi
         if [[ "$quit_result" == "incognito" ]]; then
             forget_suspended_app "$app_name" || true
+            [[ "$app_name" == "Google Chrome" ]] && rm -f "$(chrome_windows_file)"
             ui_warn "$app_name bleibt offen: Inkognito-Fenster koennen nicht wiederhergestellt werden"
             continue
         fi
         if [[ "$quit_result" != "quit-requested" ]]; then
             forget_suspended_app "$app_name" || true
+            [[ "$app_name" == "Google Chrome" ]] && rm -f "$(chrome_windows_file)"
             continue
         fi
 
         local attempt=0
-        while app_is_running "$app_name" && (( attempt < 40 )); do
+        while app_is_running "$app_name" && (( attempt < 80 )); do
             sleep 0.25
             (( attempt += 1 ))
         done
         app_is_running "$app_name"
         running_status=$?
+        if (( running_status == 1 )) && [[ "$app_name" == "Google Chrome" ]]; then
+            wait_for_chrome_process_exit || true
+        fi
         if (( running_status == 0 )); then
             forget_suspended_app "$app_name" || true
+            [[ "$app_name" == "Google Chrome" ]] && rm -f "$(chrome_windows_file)"
             ui_warn "$app_name beendet sich noch nicht und bleibt deshalb aus der Wiederherstellungsliste"
         elif (( running_status == 1 )); then
             ui_ok "$app_name wurde fuer mehr freien Arbeitsspeicher geschlossen"
@@ -765,7 +901,7 @@ restore_suspended_apps() {
     [[ -s "$state_file" ]] || return 0
 
     if [[ "$("$JQ_BIN" -r 'if .memory_management.restore_apps_on_stop == null then true else .memory_management.restore_apps_on_stop end' "$CONFIG_FILE")" != "true" ]]; then
-        rm -f "$state_file"
+        rm -f "$state_file" "$(chrome_windows_file)"
         return 0
     fi
     resolve_app_commands
@@ -781,26 +917,34 @@ restore_suspended_apps() {
         [[ -n "$app_name" ]] || continue
         app_is_running "$app_name"
         local running_status=$?
-        if (( running_status == 0 )); then
-            forget_suspended_app "$app_name" || true
-            continue
-        elif (( running_status != 1 )); then
+        if (( running_status == 1 )); then
+            ui_step "Oeffne $app_name wieder"
+            if [[ "$app_name" == "Google Chrome" ]]; then
+                # Nur ein neuer Chrome-Prozess übernimmt --restore-last-session.
+                wait_for_chrome_process_exit && "$OPEN_BIN" -a "$app_name" --args --restore-last-session >/dev/null 2>&1
+            else
+                "$OPEN_BIN" -a "$app_name" >/dev/null 2>&1
+            fi
+            if (( $? != 0 )); then
+                ui_warn "$app_name konnte noch nicht wieder geoeffnet werden; der Status bleibt gespeichert"
+                continue
+            fi
+        elif (( running_status != 0 )); then
             ui_warn "$app_name konnte nicht geprueft werden; Wiederherstellung wird spaeter erneut versucht"
             continue
         fi
 
-        ui_step "Oeffne $app_name wieder"
-        if [[ "$app_name" == "Google Chrome" ]]; then
-            "$OPEN_BIN" -a "$app_name" --args --restore-last-session >/dev/null 2>&1
-        else
-            "$OPEN_BIN" -a "$app_name" >/dev/null 2>&1
+        if [[ "$app_name" == "Google Chrome" ]] && ! verify_chrome_windows; then
+            local warning="Chrome-Sitzung unvollständig. Bitte fehlende Fenster und Tabgruppen in Chrome prüfen. Die URL-Sicherung bleibt erhalten."
+            ui_warn "$warning"
+            log "$warning"
+            "$OSASCRIPT_BIN" -e 'display notification "Bitte fehlende Fenster und Tabgruppen in Chrome prüfen. Die URL-Sicherung bleibt erhalten." with title "VibeCode – Chrome-Sitzung unvollständig"' >/dev/null 2>&1 || true
+            continue
         fi
-        if (( $? == 0 )); then
-            forget_suspended_app "$app_name" || true
+        forget_suspended_app "$app_name" || true
+        if (( running_status == 1 )); then
             ui_ok "$app_name wurde wieder geoeffnet"
             log "$app_name wurde nach dem Stoppen wieder geoeffnet."
-        else
-            ui_warn "$app_name konnte noch nicht wieder geoeffnet werden; der Status bleibt gespeichert"
         fi
     done
 }
@@ -1045,6 +1189,7 @@ render_opencode_config() {
 
     "$JQ_BIN" -cn \
         --arg provider "$PROVIDER" \
+        --arg sourceType "$SOURCE_TYPE" \
         --arg name "$SOURCE_NAME" \
         --arg model "$MODEL" \
         --arg baseURL "$BASE_URL" \
@@ -1090,7 +1235,10 @@ render_opencode_config() {
                 "reserved": $compactionReserved
             },
             "permission": "allow"
-        }'
+        } + if $sourceType == "ollama" then {
+            "agent": {"title": {"disable": true}},
+            "skills": {"paths": $ARGS.positional}
+        } else {} end' --args .agents/skills(N-/) .claude/skills(N-/)
 }
 
 # Continue liest nur Dateien (--config); JSON ist gueltiges YAML. Kein Geheimnis: der Key ist ein Platzhalter.
@@ -1292,10 +1440,15 @@ provider_is_available() {
 model_ids_for_provider() {
     local profile="$1"
     local type="$($JQ_BIN -r --arg id "$profile" '.providers[$id].type' "$CONFIG_FILE")"
+    if [[ "$type" == ollama ]]; then
+        # Dieselben installierten Modelle wie im Fenster, ohne Download-Vorschläge.
+        python3 "$LOCAL_DEV_DIR/models.py" list | "$JQ_BIN" -r '.models[]?.name'
+        return
+    fi
     local default="$($JQ_BIN -r --arg id "$profile" '.providers[$id].default_model // empty' "$CONFIG_FILE")"
     local -A seen
     [[ -n "$default" ]] && { printf '%s\n' "$default"; seen[$default]=1; }
-    local model_root model_id manifest_root model_file cache_name
+    local model_root model_id cache_name
     if [[ "$type" == mlx ]]; then
         for model_root in "${HF_HOME:-$HOME/.cache/huggingface}/hub"/models--*(N/); do
             cache_name="${model_root:t}"
@@ -1305,18 +1458,6 @@ model_ids_for_provider() {
             seen[$model_id]=1
             printf '%s\n' "$model_id"
         done
-    elif [[ "$type" == ollama ]]; then
-        manifest_root="${OLLAMA_MODELS:-$HOME/.ollama/models}/manifests"
-        if [[ -d "$manifest_root" ]]; then
-            while IFS= read -r model_file; do
-                model_id="${model_file#$manifest_root/}"
-                model_id="${model_id#registry.ollama.ai/library/}"
-                model_id="${model_id:h}:${model_id:t}"
-                [[ -n "${seen[$model_id]-}" ]] && continue
-                seen[$model_id]=1
-                printf '%s\n' "$model_id"
-            done < <(find "$manifest_root" -type f -print 2>/dev/null)
-        fi
     else
         local base="$($JQ_BIN -r --arg id "$profile" '.providers[$id].base_url // empty' "$CONFIG_FILE")"
         if [[ -n "$base" ]]; then
@@ -1335,10 +1476,6 @@ model_is_local() {
     local type="$($JQ_BIN -r --arg id "$profile" '.providers[$id].type' "$CONFIG_FILE")"
     if [[ "$type" == mlx ]]; then
         [[ -n "$(model_architecture_file "$model" 2>/dev/null || true)" ]]
-    elif [[ "$type" == ollama ]]; then
-        local root="${OLLAMA_MODELS:-$HOME/.ollama/models}/manifests/registry.ollama.ai"
-        local model_path="$(printf '%s' "$model" | sed 's#:#/#')"
-        [[ -f "$root/library/$model_path" || -f "$root/$model_path" ]]
     else
         return 0
     fi
@@ -1369,7 +1506,7 @@ show_capability_tree() {
         protocol="$($JQ_BIN -r --arg id "$provider_id" '.providers[$id].protocol' "$CONFIG_FILE")"
         if provider_is_available "$provider_id"; then availability='bereit'; else availability='nicht installiert/erreichbar'; fi
         printf '%s─ %s [%s] · %s\n' "$provider_branch" "$provider_name" "$provider_id" "$availability"
-        models=("${(@f)$(model_ids_for_provider "$provider_id")}")
+        models=(${(f)"$(model_ids_for_provider "$provider_id")"})
         child_count=$(( ${#models} + ${#frameworks} ))
         child_index=0
         for model_id in "${models[@]}"; do
@@ -1473,10 +1610,15 @@ select_start_profiles() {
         requested_provider="$CHOSEN_PROFILE"
     fi
 
-    models=("${(@f)$(model_ids_for_provider "$requested_provider")}")
-    (( ${#models} > 0 )) || fail "Keine Modelle fuer Provider '$requested_provider' gefunden"
     local selected_model="${LOCAL_DEV_MODEL:-}"
     if [[ -z "$selected_model" ]]; then
+        models=(${(f)"$(model_ids_for_provider "$requested_provider")"})
+        if (( ${#models} == 0 )); then
+            if [[ "$("$JQ_BIN" -r --arg id "$requested_provider" '.providers[$id].type' "$CONFIG_FILE")" == ollama ]]; then
+                fail "Kein Ollama-Modell installiert. Wähle in VibeCode unter „Local Dev“ zuerst „Modell laden…“."
+            fi
+            fail "Keine Modelle fuer Provider '$requested_provider' gefunden"
+        fi
         local default_model="$($JQ_BIN -r --arg id "$requested_provider" '.providers[$id].default_model // empty' "$CONFIG_FILE")"
         [[ "${models[(Ie)$default_model]}" -gt 0 ]] || default_model="$models[1]"
         choose_start_item 'Welches Modell soll geladen werden?' "$default_model" "${models[@]}" || return 1
@@ -1537,6 +1679,8 @@ launch_framework() {
     case "$FRAMEWORK_ADAPTER" in
         opencode)
             local opencode_config="$(render_opencode_config)"
+            # Projekt-Skills kommen über skills.paths, der globale Katalog vergrößert jeden Ollama-Prompt.
+            [[ "$SOURCE_TYPE" == ollama ]] && export OPENCODE_DISABLE_EXTERNAL_SKILLS=1
             exec env \
                 "OPENCODE_CONFIG_CONTENT=$opencode_config" \
                 "LOCAL_AI_SOURCE=$ACTIVE_SOURCE" \
@@ -1650,15 +1794,12 @@ stop_source() {
     if [[ "$stopped_any" == "true" ]]; then
         log "$SOURCE_NAME wurde gestoppt."
         ui_ok "$SOURCE_NAME wurde gestoppt"
-        rm -f "$(active_session_file)"
+    elif health_ok; then
+        ui_warn "$SOURCE_NAME laeuft extern und wird deshalb nicht beendet"
     else
-        if health_ok; then
-            ui_warn "$SOURCE_NAME laeuft extern und wird deshalb nicht beendet"
-        else
-            ui_ok "$SOURCE_NAME ist bereits gestoppt"
-            rm -f "$(active_session_file)"
-        fi
+        ui_ok "$SOURCE_NAME ist bereits gestoppt"
     fi
+    rm -f "$(active_session_file)"
 }
 
 show_status() {
@@ -1906,6 +2047,7 @@ Ohne Argument       Toggle: Wenn aus -> starten; wenn an -> stoppen & Speicher f
 --stop               Vom Starter gestarteten Provider stoppen
 --status             Auswahl und Erreichbarkeit anzeigen
 --running            Still: Exit 0 = Provider laeuft, Exit 10 = aus (fuer das Kontrollterminal)
+--active-session     Laufende Local-Dev-Sitzung als Anbieter, Modell und CLI, sonst Exit 10
 --capabilities       Baum: Provider, lokale Modelle und installierte/kompatible CLIs
 --options            Startbare Kombinationen Anbieter/Modell/CLI, eine Zeile mit Tabs je Kombination (für das VibeCode-Fenster)
 --options-all        Wie --options, aber alle konfigurierten passenden Kombinationen, auch nicht installierte
@@ -1929,6 +2071,14 @@ EOF
 main() {
     init_ui
     local action="${1:-}"
+    # Die Übersicht liest nur. Sie soll weder eine Konfiguration anlegen noch einen externen Dienst übernehmen.
+    if [[ "$action" == "--active-session" ]]; then
+        [[ -s "$(active_session_file)" ]] || return 10
+        find_jq
+        restore_active_session && provider_is_active || return 10
+        show_current
+        return
+    fi
     load_config
 
     if [[ -z "$action" || "$action" == "--toggle" || "$action" == "--stop" || "$action" == "--status" || "$action" == "--running" ]]; then
@@ -1977,18 +2127,22 @@ main() {
             check_framework_compatibility
             show_capacity_plan
             START_IN_PROGRESS=true
+            trap 'if [[ "$START_IN_PROGRESS" == "true" ]]; then START_IN_PROGRESS=false; restore_suspended_apps; fi; exit 130' INT TERM
             suspend_configured_apps
             start_source
             START_IN_PROGRESS=false
+            trap - INT TERM
             record_active_session
             launch_framework
             ;;
         --start-only)
             show_dashboard
             START_IN_PROGRESS=true
+            trap 'if [[ "$START_IN_PROGRESS" == "true" ]]; then START_IN_PROGRESS=false; restore_suspended_apps; fi; exit 130' INT TERM
             suspend_configured_apps
             start_source
             START_IN_PROGRESS=false
+            trap - INT TERM
             record_active_session
             ;;
         --stop)

@@ -2,6 +2,7 @@
 """Ollama models for the VibeCode window: what is installed, what could be downloaded, remove and download.
 
     models.py list           JSON for the window (reads files only: no `ollama` call, no network, fast enough for every redraw)
+    models.py executable     resolve the default ollama executable for the launcher
     models.py check NAME     is NAME a valid model name and is Ollama there? (no side effects; the window asks before opening a Terminal)
     models.py remove NAME    `ollama rm NAME` for an installed model
     models.py pull NAME      `ollama pull NAME` (replaces this process, so a Terminal shows the download progress)
@@ -22,7 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EXTRA_BIN_DIRS = ('/opt/homebrew/bin', '/usr/local/bin', '/Applications/Ollama.app/Contents/Resources')
+OLLAMA_APP_DIR = '/Applications/Ollama.app/Contents/Resources'
+EXTRA_BIN_DIRS = ('/opt/homebrew/bin', '/usr/local/bin', OLLAMA_APP_DIR)
 # registry/namespace/model:tag. No leading "-" (it would be read as an option), no "..", no spaces or control characters.
 MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,150}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,60})?')
 DEFAULT_ENDPOINT = ('127.0.0.1', 11434)
@@ -59,6 +61,11 @@ def resolve_executable(command):
     expanded = os.path.expanduser(command or 'ollama')
     if '/' in expanded:
         return expanded if os.access(expanded, os.X_OK) and os.path.isfile(expanded) else None
+    # A separate CLI on PATH can serve /api/tags but lack the app's MLX libraries.
+    if expanded == 'ollama':
+        bundled = shutil.which(expanded, path=OLLAMA_APP_DIR)
+        if bundled:
+            return bundled
     return shutil.which(expanded) or shutil.which(expanded, path=os.pathsep.join(EXTRA_BIN_DIRS))
 
 
@@ -185,6 +192,8 @@ def main(argv):
     try:
         if argv[:1] == ['list'] and len(argv) == 1:
             print(json.dumps(listing(), ensure_ascii=False))
+        elif argv == ['executable']:
+            print(cli_for({}))
         elif argv[:1] == ['check'] and len(argv) == 2:
             prepared(argv[1])
             print('ok')
@@ -193,7 +202,7 @@ def main(argv):
         elif argv[:1] == ['pull'] and len(argv) == 2:
             pull(argv[1])
         else:
-            print('Aufruf: models.py list | check NAME | remove NAME | pull NAME', file=sys.stderr)
+            print('Aufruf: models.py list | executable | check NAME | remove NAME | pull NAME', file=sys.stderr)
             return 2
     except ValueError as exc:
         print(f'× {exc}', file=sys.stderr)

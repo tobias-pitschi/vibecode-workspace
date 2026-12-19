@@ -113,6 +113,7 @@ const ui = {
     askModelName: () => { calls.push(['askModelName']); return next('askModelName'); },
     showAgents: (model) => { calls.push(['showAgents', model.text, model.remoteLabel]); return next('showAgents'); },
     askTailscaleDevice: (devices, user) => { calls.push(['askTailscaleDevice', devices.map((d) => d.name), user]); return next('askTailscaleDevice'); },
+    openUrl: (url) => calls.push(['openUrl', url]),
 };
 const backend = {
     state: () => { calls.push(['state']); return script.state; },
@@ -808,7 +809,8 @@ test('Local Dev zeigt installierte und noch nicht geladene Ollama-Modelle mit Gr
     assert.deepEqual(items[0].buttons[0].action, { action: 'modelRemove', name: 'qwen2.5-coder:7b' });
     assert.deepEqual(items[3].buttons[0].action, { action: 'modelPull', name: 'gemma3:4b' });
     const footer = rows.find((row) => row.type === 'footer');
-    assert.deepEqual(footer.buttons.map((b) => b.label), ['Modell laden…', 'Aktualisieren']);
+    assert.deepEqual(footer.buttons.map((b) => b.label), ['Ollama-Bibliothek', 'Modell laden…', 'Aktualisieren']);
+    assert.deepEqual(footer.buttons[0].action, { action: 'openUrl', url: 'https://ollama.com/library' });
 });
 
 test('Local Dev: ohne Ollama, ohne Modelle oder bei einem Lesefehler steht ein Satz da und es gibt nichts Unmögliches zu klicken', () => {
@@ -838,18 +840,19 @@ test('Ollama-Modelle: Laden und Entfernen fragen zuerst und tun ohne Ja nichts',
     assert.equal(kinds(calls).filter((k) => k === 'dashboard').length, 6);                                      // danach liest die Übersicht neu
 });
 
-test('Ollama-Modelle: „Modell laden…“ fragt nach einem Namen; Abbruch tut nichts; Fehler erscheinen lesbar', () => {
+test('Ollama-Modelle: „Modell laden…“ fragt nach einem Namen; „Ollama-Bibliothek“ öffnet ollama.com; Abbruch tut nichts', () => {
     const calls = flowRun({ state: STATE({ models: MODELS() }),
-        dashboard: [{ action: 'modelPullAsk' }, { action: 'modelPullAsk' }, { action: 'modelRemove', name: 'tiny:latest' }, back],
+        dashboard: [{ action: 'openUrl', url: 'https://ollama.com/library' }, { action: 'modelPullAsk' }, { action: 'modelPullAsk' }, { action: 'modelRemove', name: 'tiny:latest' }, back],
         askModelName: [null, 'llama3.1:8b'], confirmModelRemove: [true],
         modelResults: ['Terminal geöffnet.', { throw: 'execution error: VibeCode: Ollama konnte „tiny:latest“ nicht entfernen: connection refused (1)' }] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'openUrl'), [['openUrl', 'https://ollama.com/library']]);
     assert.deepEqual(calls.filter((c) => c[0] === 'model'), [['model', 'pull', 'llama3.1:8b'], ['model', 'remove', 'tiny:latest']]);
     assert.equal(calls.find((c) => c[0] === 'error')[1], 'Ollama konnte „tiny:latest“ nicht entfernen: connection refused (1)');
 });
 
-test('Modellname-Dialog: ein leerer Name fragt noch einmal, Abbrechen liefert null', () => {
+test('Modellname-Dialog: ein leerer Name fragt noch einmal, Abbrechen liefert null, ollama-Befehl wird bereinigt', () => {
     const out = JSON.parse(widgets(`
-        steps.push({ response: FIRST, text: '  ' }, { response: FIRST, text: ' qwen2.5-coder:7b ' });
+        steps.push({ response: FIRST, text: '  ' }, { response: FIRST, text: ' ollama run qwen3.8:27b ' });
         const named = nativeUi({}).askModelName();
         steps.push({ response: FIRST + 1, text: 'egal' });
         const cancelled = nativeUi({}).askModelName();
@@ -862,7 +865,7 @@ test('Modellname-Dialog: ein leerer Name fragt noch einmal, Abbrechen liefert nu
             if (step.text !== undefined) built.field.stringValue = $(step.text);
             return step.response;
         }`));
-    assert.equal(out.named, 'qwen2.5-coder:7b');
+    assert.equal(out.named, 'qwen3.8:27b');
     assert.equal(out.cancelled, null);
     assert.match(out.notes[0], /Name wie bei „ollama pull“/);
     assert.equal(out.notes[1], 'Bitte einen Modellnamen eingeben, zum Beispiel qwen2.5-coder:7b.');
@@ -1607,7 +1610,7 @@ test('Übersicht: vier Reiter mit den passenden Aktionen in jedem Bereich', () =
     assert.deepEqual(sshMac.buttons[0].action, { action: 'connect', item: REMOTE_MAC });
     const localDev = pages[3].rows.find((row) => row.type === 'item');
     assert.equal(localDev.title, 'Local Dev');
-    assert.deepEqual(localDev.buttons.map((button) => button.action), [{ action: 'localSetup' }, { action: 'open', id: 'local' }]);
+    assert.deepEqual(localDev.buttons.map((button) => button.action), [{ action: 'localSetup' }, { action: 'open', id: 'local', mode: '--start' }]);
 });
 
 test('Übersicht: der leere Zustand hängt vom Reiter ab', () => {
@@ -1644,7 +1647,7 @@ test('Übersicht: echte Knöpfe lösen beim Klick genau die Aktion ihrer Zeile a
             title: ObjC.unwrap(built.window.title), afterClose: dashboardAction });`));
     assert.deepEqual(out.titles, ['Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…', 'Quick-Öffnen', 'Freigeben', 'Starten', 'Bearbeiten…',
         'Workspace anlegen…', 'Einmaliger Workspace…', 'Shortcuts erneuern', 'Alle Workspaces', 'Einschalten', 'Verbinden', 'Entfernen', 'Verbinden', 'Entfernen',
-        'Neue Verbindung…', 'Geführte Einrichtung…', 'Diesen Mac freigeben…', 'Einstellen…', 'Öffnen', 'Schließen']);
+        'Neue Verbindung…', 'Geführte Einrichtung…', 'Diesen Mac freigeben…', 'Einstellen…', 'Starten', 'Schließen']);
     for (const click of out.clicked) assert.deepEqual(click.action, click.expected, click.title);
     assert.deepEqual(out.clicked[out.clicked.length - 1].action, { action: 'close' });
     assert.equal(out.escape, '\u001b');                                           // Esc schließt
@@ -2497,14 +2500,31 @@ const ALL = { available: true, error: null, current: { provider: 'mlx', model: '
     OPTION('ollama', 'qwen:7b', 'codex', { providerReady: true, frameworkReady: false }),
     OPTION('ollama', 'big:70b', 'opencode', { local: false, providerReady: true, frameworkReady: true })] };
 
-test('Übersicht: nur die Local-Dev-Zeile bekommt „Einstellen…“, vor „Öffnen“', () => {
+test('Übersicht: nur die Local-Dev-Zeile bekommt „Einstellen…“, vor „Starten“', () => {
     const rows = JSON.parse(widgets(`return JSON.stringify(dashboardRows(${JSON.stringify(STATE({
         entries: [{ id: 'local', title: 'Local Dev', status: { text: 'MLX · Spark → opencode', level: 'ok' } }, { id: 'remote', title: 'Remote', status: null }] }))}));`));
     const local = rows.find((row) => row.type === 'item' && row.title === 'Local Dev');
-    assert.deepEqual(local.buttons.map((b) => b.label), ['Einstellen…', 'Öffnen']);
+    assert.deepEqual(local.buttons.map((b) => b.label), ['Einstellen…', 'Starten']);
     assert.deepEqual(local.buttons[0].action, { action: 'localSetup' });
-    assert.deepEqual(local.buttons[1].action, { action: 'open', id: 'local' });
+    assert.deepEqual(local.buttons[1].action, { action: 'open', id: 'local', mode: '--start' });
     assert.deepEqual(rows.find((row) => row.type === 'item' && row.title === 'Remote').buttons.map((b) => b.label), ['Öffnen']);
+});
+
+test('Local Dev wechselt zwischen Starten und Stoppen und sendet genau die angezeigte Aktion', () => {
+    const result = JSON.parse(widgets(`
+        const commands = [];
+        const backend = makeBackend({ doShellScript: (cmd) => commands.push(cmd) }, "python3", "vibecode.py");
+        const titles = [false, true, false].map((running) => {
+            const state = Object.assign({}, STATE, { entries: [{ id: "local", title: "Local Dev", status: { running, level: "ok", text: "Modell" } }] });
+            const built = buildDashboard(dashboardModel(state), "localDev");
+            const button = built.buttons.find((b) => b.action.id === "local");
+            perform({}, backend, state, button.action);
+            return ObjC.unwrap(button.view.title);
+        });
+        return JSON.stringify({ titles, commands });`));
+    assert.deepEqual(result.titles, ['Starten', 'Stoppen', 'Starten']);
+    assert.deepEqual(result.commands, ['--start', '--stop', '--start'].map((mode) =>
+        `'python3' 'vibecode.py' 'open' 'local' '${mode}'`));
 });
 
 test('Local Dev einstellen: zeigt alle Kombinationen mit Hinweisen, die gespeicherte ist vorgewählt, Speichern sendet den Wert', () => {

@@ -34,6 +34,7 @@ class CoreTests(unittest.TestCase):
         # Ohne Mac-Namen: die Tests lesen die Schreibtisch-Dateien unter ihrem Basisnamen (sonst hinge der echte Computername dran).
         env = patch.dict(os.environ, {'VIBECODE_CONFIG_DIR': str(self.config),
                                       'VIBECODE_DESKTOP_DIR': str(self.desktop),
+                                      'LOCAL_DEV_STATE_DIR': str(self.tmp / 'local-state'),
                                       'VIBECODE_MAC_LABEL': '', 'VIBECODE_TAILSCALE': '',
                                       # Nie die echten Verlaufsdateien lesen: der Scanner sucht in zwei leeren Ordnern.
                                       'VIBECODE_CLAUDE_PROJECTS': str(self.tmp / 'no-claude'), 'VIBECODE_CODEX_SESSIONS': str(self.tmp / 'no-codex')})
@@ -543,12 +544,32 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(core.entry_status(entries['local']), {'text': 'Noch nicht eingerichtet', 'level': 'off'})
             config.write_text('{"provider": "mlx", "model": "XHToken/Spark-X2.5-4B", "framework": "opencode"}')
             self.assertEqual(core.entry_status(entries['local']),
-                             {'text': 'MLX · Spark-X2.5-4B → opencode', 'level': 'ok'})
+                             {'text': 'MLX · Spark-X2.5-4B → opencode', 'level': 'ok', 'running': False})
             config.write_text('{"provider": "ollama", "model": "qwen", "framework": "codex"}')
             self.assertEqual(core.entry_status(entries['local'])['text'], 'Ollama · qwen → codex')
             for broken in ['{', '[]', '{"provider": "mlx"}', '{"provider": 1, "model": "m", "framework": "f"}']:
                 config.write_text(broken)
                 self.assertEqual(core.entry_status(entries['local'])['level'], 'warn', broken)
+
+    def test_local_status_shows_the_running_session_instead_of_the_default_and_ignores_stale_state(self):
+        entry = next(e for e in core.module_entries() if e['id'] == 'local')
+        config = self.tmp / 'local-ai.json'
+        data = json.loads((ROOT / 'local-dev' / 'local-ai.example.json').read_text())
+        data['providers']['ollama']['health_url'] = 'file:///dev/null/missing'
+        config.write_text(json.dumps(data))
+        state = Path(os.environ['LOCAL_DEV_STATE_DIR'])
+        state.mkdir()
+        session = state / 'active-session.json'
+        session.write_text(json.dumps({'provider': 'ollama', 'model': 'qwen:7b', 'framework': 'codex'}))
+        pid = state / 'ollama.pid'
+        with patch.dict(os.environ, LOCAL_DEV_CONFIG_FILE=str(config)):
+            pid.write_text(str(os.getpid()))
+            self.assertEqual(core.entry_status(entry), {'text': 'Ollama · qwen:7b → codex', 'level': 'ok', 'running': True})
+            pid.unlink()
+            status = core.entry_status(entry)
+            self.assertFalse(status['running'])
+            self.assertIn('MLX', status['text'])
+            self.assertTrue(session.exists())  # Die Übersicht verändert den Sitzungsstatus nicht.
 
     # --- Suchordner (lokal und remote) ----------------------------------------------------------
 
@@ -2118,6 +2139,16 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(info['presets'], {'available': False})
         presets.assert_called_once_with([('A', '/a')])                                    # Pfade nur einmal ermitteln
 
+    def test_open_only_accepts_start_and_stop_for_local_dev(self):
+        with patch.object(core, 'open_in_terminal') as opened:
+            for mode in ('--start', '--stop'):
+                self.cli('open', 'local', mode)
+                opened.assert_called_with(['/bin/zsh', str(ROOT / 'local-dev' / 'launcher.zsh'), mode])
+            for args in [('local', '--setup'), ('remote', '--stop'), ('local', '--start', 'extra')]:
+                with self.assertRaises(ValueError):
+                    self.cli('open', *args)
+            self.assertEqual(opened.call_count, 2)
+
     def test_module_commands_pass_arguments_through(self):
         with patch.object(core.os, 'execvp') as execvp:
             self.cli('remote', 'ssh', 'share', '--wake')
@@ -2201,6 +2232,11 @@ class OllamaModelTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(core.main(['models', 'remove', 'b:2b']), 0)
         self.assertIn('wurde entfernt', out.getvalue())
+
+    def test_open_in_terminal_discards_osascript_tab_output(self):
+        with patch.object(core.subprocess, 'run') as run_mock:
+            core.open_in_terminal(['/bin/echo', 'hi'])
+        self.assertEqual(run_mock.call_args.kwargs.get('stdout'), core.subprocess.DEVNULL)
 
 
 class ComboTests(unittest.TestCase):

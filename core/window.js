@@ -62,7 +62,7 @@ function makeBackend(app, python, core) {
         // Freigabe eines Workspaces: sein Fenster startet für deine anderen Macs sichtbar (Kontrollterminal, Taste 4).
         shareWorkspace: (name, enabled) => call("workspace-share", `--name=${name}`, enabled ? "on" : "off"),
         start: (name) => call("start", `--name=${name}`),
-        open: (id) => call("open", id),
+        open: (id, mode) => call("open", id, ...(mode ? [mode] : [])),
         syncShortcuts: () => call("shortcuts", "sync"),
         setting: (name, enabled) => call("settings", name, enabled ? "on" : "off"),
         sshOpen: (kind, name) => call("ssh-open", `--kind=${kind}`, ...(name ? [`--name=${name}`] : [])),
@@ -473,7 +473,7 @@ function perform(ui, backend, state, choice) {
         backend.setting(choice.name, choice.enabled);
         return false;
     case "open":
-        backend.open(choice.id);
+        backend.open(choice.id, choice.mode);
         return true;
     case "connect":
         backend.sshOpen(choice.item.kind, choice.item.name);
@@ -531,7 +531,7 @@ function perform(ui, backend, state, choice) {
             return false;
         }
         if (!found.options.length) {
-            ui.info("Local Dev kennt keine passende Kombination aus Anbieter, Modell und CLI. Prüfe die Einrichtung unter „Öffnen“ (Local Dev → --setup).");
+            ui.info("Local Dev kennt keine passende Kombination aus Anbieter, Modell und CLI. Prüfe die Einrichtung unter „Starten“ (Local Dev → --setup).");
             return false;
         }
         const chosen = ui.pickLocalDev(localDevChoices(found.options, found.current, false));
@@ -588,7 +588,7 @@ function perform(ui, backend, state, choice) {
         const options = found.options.filter((option) => comboValid(option) && !saved.some((combo) => sameCombo(combo, option)));
         if (!options.length) {
             ui.info(found.options.length ? "Alle passenden Kombinationen sind schon gespeichert."
-                : "Local Dev kennt keine passende Kombination aus Anbieter, Modell und CLI. Prüfe die Einrichtung unter „Öffnen“.");
+                : "Local Dev kennt keine passende Kombination aus Anbieter, Modell und CLI. Prüfe die Einrichtung unter „Starten“.");
             return false;
         }
         const chosen = ui.pickLocalDev(localDevChoices(options, null, false), "combo");
@@ -606,6 +606,9 @@ function perform(ui, backend, state, choice) {
         if (name) ui.info(backend.model("pull", name));
         return false;
     }
+    case "openUrl":
+        if (typeof choice.url === "string" && /^https?:\/\//.test(choice.url)) ui.openUrl(choice.url);
+        return false;
     case "modelRemove":
         if (ui.confirmModelRemove(choice.name)) ui.info(backend.model("remove", choice.name));
         return false;
@@ -1132,11 +1135,14 @@ function wakeRows(wake) {
 }
 
 function moduleRow(entry) {
+    const running = entry.status && entry.status.running === true;
     return {
         type: "item", title: entry.title, detail: entry.status ? entry.status.text : "",
         level: entry.status ? entry.status.level : "none",
-        buttons: (entry.id === "local" ? [{ label: "Einstellen…", action: { action: "localSetup" } }] : [])
-            .concat([{ label: "Öffnen", action: { action: "open", id: entry.id } }]),
+        buttons: entry.id === "local" ? [
+            { label: "Einstellen…", action: { action: "localSetup" } },
+            { label: running ? "Stoppen" : "Starten", action: { action: "open", id: entry.id, mode: running ? "--stop" : "--start" } },
+        ] : [{ label: "Öffnen", action: { action: "open", id: entry.id } }],
     };
 }
 
@@ -1159,8 +1165,10 @@ function modelRows(models) {
         detail: [modelSize(model.size), model.modified ? `geladen ${String(model.modified).slice(0, 10)}` : ""].filter(Boolean).join(" · "),
         buttons: models.cli ? [{ label: "Entfernen…", action: { action: "modelRemove", name: model.name } }] : [],
     }));
-    rows.push({ type: "footer", buttons: (models.cli ? [{ label: "Modell laden…", action: { action: "modelPullAsk" } }] : [])
-        .concat([{ label: "Aktualisieren", action: { action: "refresh" } }]) });
+    rows.push({ type: "footer", buttons: (models.cli
+        ? [{ label: "Ollama-Bibliothek", action: { action: "openUrl", url: "https://ollama.com/library" } },
+            { label: "Modell laden…", action: { action: "modelPullAsk" } }]
+        : []).concat([{ label: "Aktualisieren", action: { action: "refresh" } }]) });
     if (models.missing.length) {
         rows.push({ type: "section", text: "Noch nicht geladen" });
         models.missing.forEach((model) => rows.push({
@@ -1999,12 +2007,13 @@ function nativeUi(app) {
                 field.placeholderString = $("zum Beispiel qwen2.5-coder:7b");
                 const alert = $.NSAlert.alloc.init;
                 alert.messageText = $("Ollama-Modell laden");
-                alert.informativeText = $(note || "Name wie bei „ollama pull“. Ein Terminal öffnet sich und lädt das Modell; das kann mehrere GB groß sein.");
+                alert.informativeText = $(note || "Name wie bei „ollama pull“ (oder direkt den Befehl von ollama.com einfügen). Ein Terminal öffnet sich und lädt das Modell.");
                 alert.accessoryView = field;
+                alert.window.initialFirstResponder = field;
                 alert.addButtonWithTitle($("Laden"));
                 alert.addButtonWithTitle($("Abbrechen"));
                 if (!isButton(present(alert, { field }), $.NSAlertFirstButtonReturn)) return null;
-                const name = ObjC.unwrap(field.stringValue).trim();
+                const name = ObjC.unwrap(field.stringValue).trim().replace(/^ollama\s+(?:pull|run)\s+/i, "").trim();
                 if (name) return name;
                 note = "Bitte einen Modellnamen eingeben, zum Beispiel qwen2.5-coder:7b.";
             }
@@ -2041,6 +2050,9 @@ function nativeUi(app) {
             alert.informativeText = $(String(text));
             alert.addButtonWithTitle($("OK"));
             present(alert, null);
+        },
+        openUrl(url) {
+            $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString($(url)));
         },
         error(text) {
             const alert = $.NSAlert.alloc.init;
