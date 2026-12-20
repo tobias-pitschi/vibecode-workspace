@@ -52,6 +52,7 @@
               "type": "object",
               "properties": {
                 "server_args": { "type": "array", "items": { "type": "string" } },
+                "server_env": { "$ref": "#/$defs/ollama_env" },
                 "memory_budget": {
                   "type": "object",
                   "properties": {
@@ -95,6 +96,7 @@
           "readiness_max_tokens": { "type": "integer", "minimum": 1, "maximum": 64 },
           "server_command": { "type": "string" },
           "server_args": { "type": "array", "items": { "type": "string" } },
+          "server_env": { "$ref": "#/$defs/ollama_env" },
           "start_command": { "type": "array", "items": { "type": "string" } },
           "model_limits": {
             "type": "object",
@@ -128,6 +130,14 @@
           }
         }
       }
+    }
+  },
+  "$defs": {
+    "ollama_env": {
+      "description": "Umgebung fuer `ollama serve` (nur OLLAMA_*, nur beim Start durch den Launcher wirksam).",
+      "type": "object",
+      "propertyNames": { "pattern": "^OLLAMA_[A-Z_]+$" },
+      "additionalProperties": { "type": "string", "pattern": "^[A-Za-z0-9._:/-]*$" }
     }
   }
 }

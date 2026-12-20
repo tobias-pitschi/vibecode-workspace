@@ -345,6 +345,132 @@ class LocalDevLauncherTests(unittest.TestCase):
                     self.assertTrue(rendered["agent"]["title"]["disable"])
                     self.assertEqual(rendered["skills"]["paths"], skills)
 
+    # Minimaler Ollama: beantwortet die nativen Endpunkte, aus denen der Launcher Kontext und Ausgabe ableitet.
+    FAKE_OLLAMA_SERVER = (
+        "import http.server, json, os\n"
+        "INFO = {'x.block_count': 32, 'x.embedding_length': 4096, 'x.attention.head_count': 32,\n"
+        "        'x.attention.head_count_kv': 8, 'x.context_length': 131072}\n"
+        "ANSWERS = {'/api/show': {'model_info': INFO}, '/api/tags': {'models': [{'name': 'qwen:7b', 'size': 4000000000}]},\n"
+        "           '/api/ps': {'models': [{'name': 'qwen:7b', 'context_length': 65536}]}}\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def respond(self):\n"
+        "        self.rfile.read(int(self.headers.get('Content-Length') or 0))\n"
+        "        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(ANSWERS.get(self.path, {})).encode())\n"
+        "    do_GET = do_POST = respond\n"
+        "    log_message = lambda *args: None\n"
+        "http.server.HTTPServer(('127.0.0.1', int(os.environ['OLLAMA_HOST'].rsplit(':', 1)[1])), H).serve_forever()\n")
+
+    def ollama_start_fixture(self, directory: Path):
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        config, environment = self.options_fixture(directory)
+        repo = directory / "repo"
+        repo.mkdir()
+        (directory / "ready.py").write_text(self.FAKE_OLLAMA_SERVER)
+        fake_ollama = directory / "fake-ollama"
+        fake_ollama.write_text(f'#!/bin/sh\n[ "$1" = serve ] || exit 0\n'
+                               f'env | grep "^OLLAMA_" | sort > "{directory}/serve-env.txt"\n'
+                               f'exec "{sys.executable}" "{directory}/ready.py"\n')
+        fake_ollama.chmod(0o755)
+        agent = directory / "agent"
+        agent.write_text('#!/bin/sh\n[ "$1" = --help ] && exit 0\nprintf "%s\\n" "$OPENCODE_CONFIG_CONTENT"\n')
+        agent.chmod(0o755)
+        data = json.loads(config.read_text())
+        data["provider"] = "ollama"
+        data["providers"]["ollama"].update(server_command=str(fake_ollama), port=port)
+        data["frameworks"]["opencode"]["command"] = str(agent)
+        data["start_timeout_seconds"] = 8
+        config.write_text(json.dumps(data))
+        environment.update({
+            "LOCAL_DEV_PROVIDER": "ollama", "LOCAL_DEV_FRAMEWORK": "opencode", "LOCAL_DEV_MODEL": "qwen:7b",
+            "LOCAL_DEV_REPOSITORY_PATH": str(repo), "LOCAL_DEV_OSASCRIPT_BIN": "/definitely/missing/osascript",
+        })
+        return config, data, environment, directory / "state" / "ollama.pid"
+
+    @staticmethod
+    def stop_started_server(pid_file: Path, pid: int = 0):
+        pid = pid or (int(pid_file.read_text()) if pid_file.exists() else 0)
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    def test_ollama_server_gets_configured_context_and_server_env_and_a_reused_server_is_called_out(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, data, environment, pid_file = self.ollama_start_fixture(directory)
+            data["hardware_profiles"]["m2-max-32gb"]["providers"]["ollama"] = {
+                "model_limits": {"context": 32768, "input": 32768, "output": 4096},
+                "server_env": {"OLLAMA_NUM_PARALLEL": "2"},
+            }
+            config.write_text(json.dumps(data))
+            environment["OLLAMA_CONTEXT_LENGTH"] = "262144"               # Umgebung des Nutzers darf die Konfiguration nicht aushebeln
+            warning = "Ollama lief schon vor dem Start"
+            server_pid = 0
+
+            try:
+                first = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                server_pid = int(pid_file.read_text())
+                recorded = (directory / "serve-env.txt").read_text().splitlines()
+                self.assertIn("OLLAMA_CONTEXT_LENGTH=32768", recorded)                            # = model_limits.context
+                self.assertNotIn("OLLAMA_CONTEXT_LENGTH=262144", recorded)
+                self.assertIn("OLLAMA_NUM_PARALLEL=2", recorded)                                  # server_env schlaegt den Standard (1)
+                self.assertIn("OLLAMA_MAX_LOADED_MODELS=1", recorded)
+                self.assertTrue(any(line.startswith("OLLAMA_HOST=127.0.0.1:") for line in recorded))
+                rendered = json.loads(first.stdout.splitlines()[-1])
+                self.assertEqual(rendered["provider"]["ollama"]["models"]["qwen:7b"]["limit"],
+                                 {"context": 32768, "input": 32768, "output": 4096})
+                self.assertNotIn(warning, first.stdout)
+
+                again = self.run_launcher(config, "start", extra_environment=environment)         # eigener Prozess laeuft: kein Hinweis
+                self.assertNotIn(warning, again.stdout)
+                pid_file.unlink()                                                                 # jetzt gilt der Server als fremd (z. B. die App)
+                reused = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
+                self.assertIn(warning, reused.stdout)
+            finally:
+                self.stop_started_server(pid_file, server_pid)
+
+    def test_ollama_limits_follow_memory_and_model_without_any_configured_numbers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, data, environment, pid_file = self.ollama_start_fixture(directory)
+            self.assertNotIn("ollama", data["hardware_profiles"]["m2-max-32gb"]["providers"])   # nichts Mac-spezifisches hinterlegt
+            environment.pop("OLLAMA_CONTEXT_LENGTH", None)
+            # 32 Layer, 8 KV-Koepfe, Head-Dimension 128: 131072 Byte je Token; Modell 4 GB; der Server haelt 65536.
+            expected = {16 * 2**30: (65536, 8192),        # Budget ~67k Tokens, Server haelt nur 65536
+                        8 * 2**30: (18432, 2048)}         # Speicher begrenzt: auf 1024 abgerundet, Ausgabe = Kontext / 8
+
+            try:
+                for memory, (context, output) in expected.items():
+                    with self.subTest(memory_gib=memory // 2**30):
+                        environment["LOCAL_DEV_MEMORY_BYTES"] = str(memory)
+                        result = self.run_launcher(config, "start", extra_environment=environment)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        limit = json.loads(result.stdout.splitlines()[-1])["provider"]["ollama"]["models"]["qwen:7b"]["limit"]
+                        self.assertEqual((limit["context"], limit["output"]), (context, output))
+                        self.assertNotIn("Ollama lief schon vor dem Start", result.stdout)        # nichts Konfiguriertes, das ignoriert wuerde
+                recorded = (directory / "serve-env.txt").read_text().splitlines()
+                self.assertFalse([line for line in recorded if line.startswith("OLLAMA_CONTEXT_LENGTH=")])   # Ollamas eigener Standard bleibt
+                self.assertIn("OLLAMA_NUM_PARALLEL=1", recorded)
+                self.assertIn("OLLAMA_MAX_LOADED_MODELS=1", recorded)
+            finally:
+                self.stop_started_server(pid_file)
+
+    def test_ollama_server_env_rejects_foreign_names_and_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config, data, environment, _ = self.ollama_start_fixture(Path(temp))
+            for bad in ({"PATH": "/tmp"}, {"OLLAMA_NUM_PARALLEL": 1}, {"OLLAMA_NUM_PARALLEL": "1\nDYLD_X=1"}):
+                with self.subTest(server_env=bad):
+                    data["hardware_profiles"]["m2-max-32gb"]["providers"]["ollama"] = {"server_env": bad}
+                    config.write_text(json.dumps(data))
+                    result = self.run_launcher(config, "--render-opencode-config", extra_environment=environment)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Ungueltige Konfiguration", result.stderr + result.stdout)
+
     def test_ollama_without_models_stops_before_starting_a_download(self):
         with tempfile.TemporaryDirectory() as temp:
             config, environment = self.options_fixture(Path(temp))

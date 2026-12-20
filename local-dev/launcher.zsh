@@ -290,10 +290,58 @@ additional_context_tokens() {
         '((($gb * 1073741824 * $fraction / $bytes) / 1024 | floor) * 1024)'
 }
 
+# Gesamter Arbeitsspeicher in Byte (macOS und Linux); LOCAL_DEV_MEMORY_BYTES ueberschreibt, z. B. fuer Tests.
+system_memory_bytes() {
+    local bytes="${LOCAL_DEV_MEMORY_BYTES:-}"
+    [[ -n "$bytes" ]] || bytes="$(sysctl -n hw.memsize 2>/dev/null || true)"
+    if [[ "$bytes" != <-> && -r /proc/meminfo ]]; then
+        bytes="$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)"
+    fi
+    if [[ "$bytes" == <-> ]]; then printf '%s\n' "$bytes"; else return 1; fi
+}
+
+# Ollama ohne konfigurierte Limits: Kontext = (Speicher * usable_fraction - Modellgroesse) / KV-Cache je Token, auf 1024 abgerundet,
+# begrenzt durch das Modellmaximum und den Kontext, mit dem der Server das Modell tatsaechlich geladen hat (/api/ps).
+# Fehlen dem Modell die KV-Kopf-Angaben, gilt vorsichtig ein GQA-Verhaeltnis von 4:1. Ausgabe = Kontext/8 in 1024-Schritten, 1024..8192.
+derive_ollama_limit() {
+    local field="$1"
+    [[ "$SOURCE_TYPE" == ollama && ( "$field" == context || "$field" == output ) ]] || return 1
+    local memory="$(system_memory_bytes 2>/dev/null || true)"
+    [[ -n "$memory" ]] || return 1
+    local root="http://${HOST}:${PORT}" show tags ps
+    show="$(curl --silent --fail --max-time 5 "$root/api/show" -d "$("$JQ_BIN" -cn --arg model "$MODEL" '{model: $model}')" 2>/dev/null)" || return 1
+    tags="$(curl --silent --fail --max-time 5 "$root/api/tags" 2>/dev/null)" || tags='{}'
+    ps="$(curl --silent --fail --max-time 5 "$root/api/ps" 2>/dev/null)" || ps='{}'
+    local fraction="$(hardware_provider_value memory_budget.usable_fraction 2>/dev/null || printf '0.75')"
+    local kv_bytes="$(hardware_provider_value memory_budget.kv_bytes_per_element 2>/dev/null || printf '2')"
+    "$JQ_BIN" -nr --arg model "$MODEL" --arg field "$field" --argjson show "$show" --argjson tags "$tags" --argjson ps "$ps" \
+        --argjson memory "$memory" --argjson fraction "$fraction" --argjson kvBytes "$kv_bytes" '
+        def info($suffix): [($show.model_info // {}) | to_entries[] | select(.key | endswith($suffix)) | .value | numbers][0];
+        info(".block_count") as $layers | info(".embedding_length") as $embed |
+        info(".attention.head_count") as $heads | info(".attention.head_count_kv") as $kvHeads |
+        info(".attention.key_length") as $keyLength | info(".context_length") as $maximum |
+        ([$tags.models[]? | select(.name == $model) | .size][0] // 0) as $size |
+        ([$ps.models[]? | select(.name == $model) | .context_length | numbers][0]) as $served |
+        (if $layers and $kvHeads and ($keyLength or ($embed and $heads)) then $layers * $kvHeads * ($keyLength // ($embed / $heads)) * 2 * $kvBytes
+         elif $layers and $embed then $layers * $embed * 2 * $kvBytes / 4
+         else null end) as $perToken |
+        if $perToken == null then empty else
+            (((($memory * $fraction - $size) / $perToken / 1024) | floor) * 1024) as $budget |
+            ([$budget, $maximum, $served] | map(select(. != null)) | min | [., 4096] | max) as $context |
+            if $field == "context" then $context
+            else ((($context / 8 / 1024) | floor) * 1024 | [., 1024] | max | [., 8192] | min) end
+        end' 2>/dev/null
+}
+
 effective_model_limit() {
     local field="$1"
     local base="$(hardware_provider_value "model_limits.$field" 2>/dev/null || source_value "model_limits.$field" 2>/dev/null || true)"
-    [[ -n "$base" ]] || return 1
+    if [[ -z "$base" ]]; then
+        local derived="$(derive_ollama_limit "$field" 2>/dev/null || true)"
+        [[ "$derived" == <-> ]] || return 1
+        printf '%s\n' "$derived"
+        return 0
+    fi
     if [[ "$field" == context || "$field" == input ]]; then
         local extra="$(additional_context_tokens 2>/dev/null || true)"
         if [[ "$extra" == <-> ]]; then
@@ -479,6 +527,7 @@ load_config() {
     migrate_legacy_config
 
     "$JQ_BIN" -e '
+        def env_ok: (. // {}) | type == "object" and all(to_entries[]; (.key | test("^OLLAMA_[A-Z_]+$")) and (.value | type == "string" and test("^[A-Za-z0-9._:/-]*$")));
         (.provider | type == "string" and length > 0) and
         (.model | type == "string" and length > 0) and
         (.framework | type == "string" and length > 0) and
@@ -504,6 +553,7 @@ load_config() {
         ((.repository_selection.enabled // false) | type == "boolean") and
         ((.repository_selection.projects_file // "~/.config/vibecode-workspace/projects.tsv") | type == "string" and length > 0) and
         ((.repository_selection.remember_last // true) | type == "boolean") and
+        (.providers[.provider].server_env | env_ok) and
         ((.providers[.provider].model_limits // {}) | type == "object") and
         ((.providers[.provider].model_limits.context // 1) | type == "number" and . > 0 and floor == .) and
         ((.providers[.provider].model_limits.input // 1) | type == "number" and . > 0 and floor == .) and
@@ -521,6 +571,7 @@ load_config() {
                     ($settings | type == "object") and
                     (($settings.server_args // []) | type == "array") and
                     all(($settings.server_args // [])[]; type == "string") and
+                    ($settings.server_env | env_ok) and
                     (($settings.memory_budget // {}) as $budget |
                         ($budget | type == "object") and
                         (($budget.additional_unified_memory_gb // 0) | type == "number" and . >= 0) and
@@ -1213,6 +1264,30 @@ expand_placeholders() {
     expand_home "$value"
 }
 
+# Ausdruecklich konfigurierte Umgebung fuer `ollama serve`: model_limits.context (dieselbe Zahl wie im Agenten), dann server_env.
+# Nur OLLAMA_*-Namen; OLLAMA_HOST setzt der Aufrufer zuletzt. Ohne Konfiguration bleibt die Ausgabe leer.
+ollama_server_env() {
+    local context="$(hardware_provider_value model_limits.context 2>/dev/null || source_value model_limits.context 2>/dev/null || true)"
+    local line
+    if [[ "$context" == <-> ]]; then printf 'OLLAMA_CONTEXT_LENGTH=%s\n' "$context"; fi
+    "$JQ_BIN" -r --arg hardware "$HARDWARE_PROFILE" --arg provider "$ACTIVE_SOURCE" '
+        (.providers[$provider].server_env // {}), (.hardware_profiles[$hardware].providers[$provider].server_env // {})
+        | to_entries[] | "\(.key)=\(.value)"' "$CONFIG_FILE" 2>/dev/null |
+        while IFS= read -r line; do
+            if [[ "$line" =~ '^OLLAMA_[A-Z_]+=' && "$line" != OLLAMA_HOST=* ]]; then printf '%s\n' "$line"; fi
+        done
+}
+
+# Ein schon laufender Ollama (z. B. die App) behaelt seine Einstellungen; nur der eigene Prozess bekommt die Umgebung.
+warn_ollama_settings_ignored() {
+    [[ "$SOURCE_TYPE" == ollama ]] || return 0
+    local owned=""
+    [[ -f "$(pid_file)" ]] && owned="$(<"$(pid_file)")"
+    if [[ "$owned" == <-> ]] && kill -0 "$owned" 2>/dev/null; then return 0; fi
+    [[ -n "$(ollama_server_env)" ]] || return 0
+    ui_warn "Ollama lief schon vor dem Start: Kontext und Parallelitaet gelten erst nach dessen Neustart. Das Limit im Agenten gilt trotzdem."
+}
+
 start_source_process() {
     mkdir -p "$STATE_DIR" "${LOG_FILE:h}"
     local command_path=""
@@ -1244,8 +1319,15 @@ start_source_process() {
             local configured_command="$(source_value server_command 2>/dev/null || printf 'ollama')"
             command_path="$(resolve_executable "$configured_command" || true)"
             [[ -n "$command_path" ]] || fail "Ollama wurde nicht gefunden."
-            ui_step "Starte $SOURCE_NAME"
-            nohup env "OLLAMA_HOST=${HOST}:${PORT}" "$command_path" serve >> "$LOG_FILE" 2>&1 &
+            # Ein Slot und ein Modell: Parallelitaet vervielfacht den KV-Cache, weitere Modelle den Gewichtsspeicher. server_env darf beides aendern.
+            local -a server_env
+            server_env=(OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1)
+            local env_line
+            while IFS= read -r env_line; do
+                server_env+=("$env_line")
+            done < <(ollama_server_env)
+            ui_step "Starte $SOURCE_NAME ${server_env[*]}"
+            nohup env "${server_env[@]}" "OLLAMA_HOST=${HOST}:${PORT}" "$command_path" serve >> "$LOG_FILE" 2>&1 &
             ;;
         openai-compatible)
             local configured_arg
@@ -1298,11 +1380,24 @@ ensure_ollama_model() {
     env "OLLAMA_HOST=${HOST}:${PORT}" "$ollama_command" pull "$MODEL" || fail "Ollama-Modell konnte nicht geladen werden: $MODEL"
 }
 
+# Vorladen, damit /api/ps den Kontext nennt, mit dem der Server das Modell wirklich haelt (Grundlage der abgeleiteten Limits).
+# Das Modell wird ohnehin gebraucht; bei ausdruecklich konfiguriertem Kontext entfaellt es.
+warm_ollama_model() {
+    [[ "$SOURCE_TYPE" == ollama ]] || return 0
+    [[ -z "$(hardware_provider_value model_limits.context 2>/dev/null || source_value model_limits.context 2>/dev/null || true)" ]] || return 0
+    ui_step "Lade $MODEL in den Speicher"
+    curl --silent --fail --max-time "$START_TIMEOUT" "http://${HOST}:${PORT}/api/generate" \
+        -d "$("$JQ_BIN" -cn --arg model "$MODEL" '{model: $model}')" >/dev/null 2>&1 ||
+        ui_warn "Modell liess sich nicht vorladen; das Limit stuetzt sich dann nicht auf den Serverkontext."
+}
+
 start_source() {
     if source_ready; then
         ui_ok "$SOURCE_NAME laeuft bereits"
         log "$SOURCE_NAME laeuft bereits: $BASE_URL"
+        warn_ollama_settings_ignored
         ensure_ollama_model
+        warm_ollama_model
         return 0
     fi
 
@@ -1333,6 +1428,7 @@ start_source() {
     start_source_process
     wait_for_source
     ensure_ollama_model
+    warm_ollama_model
 }
 
 render_opencode_config() {
