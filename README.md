@@ -355,7 +355,7 @@ Modulordner, verschwinden seine Einträge; ein neues Modul braucht nur einen Ord
 | Feature | Beschreibung |
 |---------|-------------|
 | **Wachhalten** | Hält den Mac per `caffeinate` wach, bis der Timer abläuft oder du den Modus ausschaltest |
-| **Kontrollterminal** | Menü zum manuellen Ein-/Ausschalten und für Timer, dazu Schalter für Local AI, Tailscale, SSH und die Codex-App |
+| **Kontrollterminal** | Menü zum manuellen Ein-/Ausschalten und für Timer, dazu Schalter für Local AI (Taste `2` startet wie **Starten** im Fenster, in einem neuen Terminal), Tailscale, SSH und die Codex-App |
 | **SSH zum Remote-Mac** | Speichert das Ziel einmalig, prüft die Erreichbarkeit und verbindet |
 
 **Hauptdateien:**

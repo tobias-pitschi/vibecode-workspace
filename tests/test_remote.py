@@ -342,9 +342,11 @@ class RemoteTests(unittest.TestCase):
 
     def test_keys_2_and_3_flip_local_ai_and_tailscale(self):
         r.save_settings(keep_awake=False)
-        for local, tailscale, want_local, want_tailscale in ((False, 'Stopped', True, True), (True, 'Running', False, False)):
+        # Stopping waits for a key (its output is in this terminal), starting does not (it has its own window): hence the extra 'x'.
+        for local, tailscale, want_local, want_tailscale, keys in ((False, 'Stopped', True, True, ('2', '3', 'q')),
+                                                                    (True, 'Running', False, False, ('2', 'x', '3', 'q'))):
             with self.subTest(local=local, tailscale=tailscale):
-                _, calls = self.switches(local=local, tailscale=tailscale, keys=('2', 'x', '3', 'q'))
+                _, calls = self.switches(local=local, tailscale=tailscale, keys=keys)
                 self.assertEqual(calls, [('local', want_local), ('tailscale', want_tailscale)])
 
     def press_s(self, listening, keys, works=True, terminal=True):
@@ -423,11 +425,12 @@ class RemoteTests(unittest.TestCase):
         with patch.object(r.subprocess, 'run', side_effect=subprocess.TimeoutExpired('zsh', 10)):
             self.assertIsNone(r.local_ai_running())
 
-    def test_local_ai_starts_without_a_framework_and_stops_through_the_launcher(self):
-        for on, flag in ((True, '--start-only'), (False, '--stop')):
-            with self.subTest(flag), patch.object(r.subprocess, 'call', return_value=0) as call_:
+    def test_local_ai_starts_like_the_windows_starten_button_and_stops_through_the_launcher(self):
+        for on, argv in ((True, [sys.executable, str(r.CORE_CLI), 'open', 'local', '--start']),
+                         (False, ['/bin/zsh', str(r.LOCAL_AI_SCRIPT), '--stop'])):
+            with self.subTest(on=on), patch.object(r.subprocess, 'call', return_value=0) as call_:
                 r.set_local_ai(on)
-                self.assertEqual(call_.call_args.args[0], ['/bin/zsh', str(r.LOCAL_AI_SCRIPT), flag])
+                self.assertEqual(call_.call_args.args[0], argv)
         with patch.object(r.subprocess, 'call', return_value=1), self.assertRaisesRegex(ValueError, 'Fehler 1'):
             r.set_local_ai(True)
         with patch.object(r.subprocess, 'call', side_effect=KeyboardInterrupt), self.assertRaisesRegex(ValueError, 'Abgebrochen'):

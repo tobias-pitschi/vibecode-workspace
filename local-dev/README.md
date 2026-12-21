@@ -19,6 +19,8 @@ eingestellten Leerlaufzeit. Für einen sofortigen Stopp des von VibeCode gestart
 `./VibeCode\ Workspace.command local --stop` ausführen oder in der Übersicht **Local Dev → Stoppen** wählen.
 Beim Öffnen oder Aktualisieren der Übersicht zeigt VibeCode für eine laufende Sitzung das verwendete Modell und
 **Stoppen**. Sonst zeigt es die Vorauswahl und **Starten**. Ein separat gestarteter Ollama-Dienst bleibt beim Stoppen aktiv.
+Im Kontrollterminal eines VibeCode-Fensters (Taste `2`, „Local AI“) ist es dasselbe: Ist Local AI aus, öffnet die Taste den
+Startdialog wie **Starten** in einem neuen Terminal-Fenster (dort lässt sich auch dieses VS-Code-Fenster wählen); ist es an, stoppt sie.
 
 Vor dem Start kann der Launcher speicherintensive Apps kontrolliert beenden. Im Standardprofil schließt er Google Chrome, sofern Chrome läuft und kein Inkognito-Fenster offen ist. Beim Stoppen öffnet er Chrome mit seiner letzten Sitzung. Chrome selbst stellt dabei Fenster, Tabs und Tabgruppen wieder her.
 

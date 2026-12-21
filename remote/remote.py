@@ -277,6 +277,7 @@ def status(output=print):
 
 
 LOCAL_AI_SCRIPT = ROOT.parent / 'local-dev' / 'launcher.zsh'
+CORE_CLI = ROOT.parent / 'core' / 'vibecode.py'
 LOCAL_AI_OFF = 10        # exit code of `launcher.zsh --running` for "not running"; any other non-zero code is a real error
 
 
@@ -294,9 +295,12 @@ def local_ai_running():
 
 
 def set_local_ai(on):
-    """Start or stop the provider. The launcher talks to the terminal itself (progress, questions about open apps)."""
+    """Start = the overview window's "Starten" (`vibecode open local --start`): the launcher's own dialogs (repository, hosting, model,
+    CLI, where to open it) in a new Terminal window, because this terminal is the control menu and must stay free. Stop runs here,
+    the launcher talks to this terminal itself (progress, questions about open apps)."""
+    argv = [sys.executable, str(CORE_CLI), 'open', 'local', '--start'] if on else ['/bin/zsh', str(LOCAL_AI_SCRIPT), '--stop']
     try:
-        code = subprocess.call(['/bin/zsh', str(LOCAL_AI_SCRIPT), '--start-only' if on else '--stop'])
+        code = subprocess.call(argv)
     except KeyboardInterrupt:
         raise ValueError('Abgebrochen.') from None
     if code:
@@ -2121,7 +2125,8 @@ def control_loop(input_fn=input, output=print, key_fn=None):
                 if local is None:
                     raise ValueError('Local AI ist noch nicht eingerichtet: im VibeCode-Fenster „Local Dev“ öffnen.')
                 set_local_ai(not local)
-                choose('Weiter mit einer Taste ...')
+                if local:
+                    choose('Weiter mit einer Taste ...')       # stopping prints here; starting happens in its own window
             elif answer == '3':
                 tailscale_down() if tailscale == 'running' else tailscale_up()
             elif answer == 'm':
