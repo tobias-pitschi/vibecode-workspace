@@ -164,6 +164,19 @@ creates it). `deactivate()` and the disposable remove the file. Bump the version
 (0.0.7 now), or the forced install keeps the old code. A VS Code that is already running keeps the old extension until ⌘Q; the watcher is
 fail-safe for that (no heartbeat = Tailscale is never disconnected). Tests: `tests/tailscale-heartbeat.test.js` (mocked `vscode`, fake `setInterval`).
 
+**The extension also registers its window for "Local Dev in einem offenen Fenster"** (since 0.0.9): every *local* VibeCode window (same
+`.vibe-workspaces` test; never an SSH window, because `createTerminal` would start on the host) writes `<pid>.json` (name, folders,
+workspace file, app bundle) to `$VIBECODE_WINDOWS_DIR` (default `~/.config/vibecode-workspace/windows`, mode 0700) on start and every 10 s,
+and polls once a second for `<pid>.request.json`. `local-dev/launcher.zsh` lists fresh entries of live pids in its "Wo soll Local Dev
+geoeffnet werden?" dialog and writes a request that is **data only** (`id, at, provider, model, framework, repository, script`); the
+extension validates every field itself (absolute existing repository, script must be `local-dev/launcher.zsh`, request younger than 30 s,
+trusted window), builds the terminal itself (same name as the workspace start, so a running one is only shown) and answers in
+`<pid>.result.json`. The race is decided by `rename`: the window moves the request to `.taken`, the launcher moves it to `.cancelled`
+after its wait (`LOCAL_DEV_WINDOW_WAIT_SECONDS`, default 8); whoever loses does nothing. A window that is already open keeps the old
+extension until "Developer: Reload Window", and a new extension version only reaches VS Code after one workspace start installed the
+VSIX. Tests: `tests/local-dev-window.test.js` (extension side) and the `open_windows` tests in `tests/test_local_dev.py` (launcher side).
+Never let the request carry a command or a path to run.
+
 ## Pitfall 5 — VS Code restores stale editor tabs
 
 VS Code persists open editors per workspace and restores them on every reload **and**

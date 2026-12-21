@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 
@@ -33,6 +34,7 @@ class LocalDevLauncherTests(unittest.TestCase):
                 "LOCAL_DEV_STATE_DIR": str(config.parent / "state"),
                 "LOCAL_DEV_LOG_FILE": str(config.parent / "launcher.log"),
                 "LOCAL_DEV_MANAGE_APPS": "0",
+                "VIBECODE_WINDOWS_DIR": str(config.parent / "windows"),                       # nie die echten offenen Fenster des Nutzers
                 "NO_COLOR": "1",
             }
         )
@@ -528,6 +530,129 @@ class LocalDevLauncherTests(unittest.TestCase):
                 self.assertFalse(calls.exists())
                 self.assertIn('"model":"ollama/qwen:7b"', result.stdout)
                 self.assertEqual(remembered.read_text().strip(), "terminal")
+            finally:
+                self.stop_started_server(pid_file)
+
+    def open_windows_environment(self, directory: Path, answer: str):
+        """Wie `open_target_environment`, mit Dialog, drei gemeldeten Fenstern (frisch, veraltet, beendet) und aufgezeichneten Aufrufen."""
+        config, environment, pid_file, calls = self.open_target_environment(directory, f'printf "demo\\t%s\\n" "{directory}/repo"')
+        fake_osascript = directory / "fake-osascript"
+        fake_osascript.write_text('#!/bin/sh\n/bin/cat >/dev/null\nprintf "%s\\n" "$*" >> "$ASKED"\nprintf "%s\\n" "$FAKE_ANSWER"\n')
+        fake_osascript.chmod(0o755)
+        fake_open = directory / "fake-open"
+        fake_open.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{directory}/open-calls.txt"\n')
+        fake_open.chmod(0o755)
+        windows = directory / "windows"
+        windows.mkdir()
+        environment.pop("LOCAL_DEV_MODEL")                                                       # sonst waeren alle Antworten vorgegeben: keine Frage
+        environment.update({"LOCAL_DEV_OSASCRIPT_BIN": str(fake_osascript), "LOCAL_DEV_OPEN_BIN": str(fake_open),
+                            "ASKED": str(directory / "asked.txt"), "FAKE_ANSWER": answer, "VIBECODE_WINDOWS_DIR": str(windows),
+                            "LOCAL_DEV_WINDOW_WAIT_SECONDS": "2"})
+        sleeper = subprocess.Popen(["sleep", "60"])
+        finished = subprocess.Popen(["true"])
+        finished.wait()
+        now = int(time.time() * 1000)
+        entry = {"name": "Vibe-Session (Workspace)", "folders": [str((directory / "repo").resolve())],
+                 "workspaceFile": "/Users/example/.vibe-workspaces/Vibe-Session.code-workspace", "app": "/Applications/Example Code.app"}
+        for pid, at, folders in ((os.getpid(), now, entry["folders"]), (sleeper.pid, now - 600000, ["/Users/example/stale"]),
+                                 (finished.pid, now, ["/Users/example/gone"])):
+            (windows / f"{pid}.json").write_text(json.dumps({**entry, "pid": pid, "at": at, "folders": folders}))
+        self.addCleanup(lambda: (sleeper.kill(), sleeper.wait()))
+        return config, environment, pid_file, calls, windows
+
+    @staticmethod
+    def answer_window(windows: Path, outcome: str = "", message: str = ""):
+        """Spielt die Erweiterung: nimmt den Auftrag per rename an und antwortet (ohne `outcome` bleibt die Antwort aus)."""
+        taken = []
+        def run():
+            request, deadline = windows / f"{os.getpid()}.request.json", time.time() + 10
+            while time.time() < deadline:
+                try:
+                    request.rename(windows / f"{os.getpid()}.taken.json")
+                except FileNotFoundError:
+                    time.sleep(0.05)
+                    continue
+                data = json.loads((windows / f"{os.getpid()}.taken.json").read_text())
+                (windows / f"{os.getpid()}.taken.json").unlink()
+                taken.append(data)
+                if outcome:
+                    (windows / f"{os.getpid()}.result.json").write_text(json.dumps({"id": data["id"], "outcome": outcome, "message": message}))
+                return
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, taken
+
+    def test_start_offers_open_windows_and_sends_the_request_to_the_chosen_one(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, environment, pid_file, calls, windows = self.open_windows_environment(directory, "Fenster: repo")
+            thread, taken = self.answer_window(windows, "started")
+            try:
+                result = self.run_launcher(config, "start", extra_environment=environment)
+                thread.join(5)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                asked = (directory / "asked.txt").read_text()
+                # Nur das frische Fenster eines lebenden Prozesses, vorausgewaehlt weil es das Repository enthaelt.
+                self.assertIn("werden? Fenster: repo Fenster: repo Neues VS-Code-Fenster Dieses Terminal", asked)
+                self.assertEqual(len(taken), 1)
+                self.assertEqual({key: taken[0][key] for key in ("provider", "model", "framework")},
+                                 {"provider": "ollama", "model": "qwen:7b", "framework": "opencode"})
+                self.assertEqual(taken[0]["repository"], str((directory / "repo").resolve()))
+                self.assertEqual(taken[0]["script"], str(LAUNCHER))
+                self.assertEqual(sorted(taken[0]), ["at", "framework", "id", "model", "provider", "repository", "script"])    # nur Daten, kein Befehl
+                self.assertEqual((directory / "open-calls.txt").read_text().strip(),
+                                 "-a /Applications/Example Code.app /Users/example/.vibe-workspaces/Vibe-Session.code-workspace")
+                self.assertFalse(calls.exists())                                                  # kein neues Fenster
+                self.assertNotIn("OPENCODE", result.stdout)                                       # die CLI startet erst im Terminal des Fensters
+                self.assertEqual((directory / "state" / "open-in.txt").read_text().strip(), "vscode")
+            finally:
+                self.stop_started_server(pid_file)
+
+    def test_a_window_that_does_not_answer_is_cancelled_and_a_new_window_opens_instead(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, environment, pid_file, calls, windows = self.open_windows_environment(directory, "Fenster: repo")
+            try:
+                result = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("nicht geantwortet", result.stdout + result.stderr)
+                self.assertEqual(sorted(path.name for path in windows.iterdir() if "request" in path.name), [])    # zurueckgezogen, nichts bleibt liegen
+                self.assertEqual(calls.read_text().strip(), "--project demo --local-dev ollama qwen:7b opencode")
+            finally:
+                self.stop_started_server(pid_file)
+
+    def test_a_window_that_refuses_falls_back_to_a_new_window_and_one_that_took_it_is_not_started_twice(self):
+        for label, outcome, message, fallback in (("refused", "error", "Das Repository fehlt.", True), ("taken without an answer", "", "", False)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                config, environment, pid_file, calls, windows = self.open_windows_environment(directory, "Fenster: repo")
+                thread, taken = self.answer_window(windows, outcome, message)
+                try:
+                    result = self.run_launcher(config, "start", extra_environment=environment)
+                    thread.join(5)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(len(taken), 1)
+                    if fallback:
+                        self.assertIn(message, result.stdout + result.stderr)
+                        self.assertEqual(calls.read_text().strip(), "--project demo --local-dev ollama qwen:7b opencode")
+                    else:
+                        self.assertIn("angenommen", result.stdout + result.stderr)
+                        self.assertFalse(calls.exists())
+                        self.assertNotIn("OPENCODE", result.stdout)
+                finally:
+                    self.stop_started_server(pid_file)
+
+    def test_without_open_windows_the_dialog_keeps_its_two_choices(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, environment, pid_file, calls, windows = self.open_windows_environment(directory, "VS Code")
+            for entry in windows.glob("*.json"):
+                entry.unlink()
+            try:
+                result = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("werden? VS Code VS Code Dieses Terminal", (directory / "asked.txt").read_text())
+                self.assertEqual(calls.read_text().strip(), "--project demo --local-dev ollama qwen:7b opencode")
             finally:
                 self.stop_started_server(pid_file)
 

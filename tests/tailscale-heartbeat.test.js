@@ -33,13 +33,15 @@ async function activateWindow({ workspaceFile, trusted = true, folderExists = tr
         module: { exports: {} }, URL, setTimeout, clearTimeout,
         setInterval: (callback, ms) => { timers.push({ callback, ms, cleared: false }); return timers.length - 1; },
         clearInterval: (id) => { if (timers[id]) timers[id].cleared = true; },
-        process: { pid: 4242, env: { VIBECODE_REMOTE_DIR: base } },
+        process: { pid: 4242, env: { VIBECODE_REMOTE_DIR: base, VIBECODE_WINDOWS_DIR: path.join(base, 'windows') } },
         require: (name) => modules[name],
     };
     vm.runInNewContext(source, sandbox);
     const context = { subscriptions: [] };
     await sandbox.module.exports.activate(context);
-    return { base, folder, file: path.join(folder, '4242.json'), timers, context, exports: sandbox.module.exports };
+    // Der Takt für „Local Dev in einem offenen Fenster“ (1 s) läuft daneben; hier zählt nur der Herzschlag (15 s).
+    const heartbeat = timers.filter((timer) => timer.ms === 15000);
+    return { base, folder, file: path.join(folder, '4242.json'), timers, heartbeat, context, exports: sandbox.module.exports };
 }
 
 const vibe = { scheme: 'file', fsPath: '/Users/example/.vibe-workspaces/Vibe-Session.code-workspace', path: '/Users/example/.vibe-workspaces/Vibe-Session.code-workspace' };
@@ -50,11 +52,10 @@ const vibeRemote = { scheme: 'vscode-remote', fsPath: '/Users/example/.vibe-work
 test('ein VibeCode-Fenster meldet sich sofort und danach alle 15 Sekunden', async () => {
     const window = await activateWindow({ workspaceFile: vibe });
     assert.equal(JSON.parse(fs.readFileSync(window.file, 'utf8')).pid, 4242);
-    assert.equal(window.timers.length, 1);
-    assert.equal(window.timers[0].ms, 15000);
+    assert.equal(window.heartbeat.length, 1);
     const old = new Date(Date.now() - 600000);
     fs.utimesSync(window.file, old, old);                                   // eine alte Meldung …
-    window.timers[0].callback();                                            // … wird beim nächsten Takt erneuert
+    window.heartbeat[0].callback();                                         // … wird beim nächsten Takt erneuert
     assert.ok(Date.now() - fs.statSync(window.file).mtimeMs < 5000);
 });
 
@@ -62,7 +63,7 @@ test('beim Schließen verschwindet die Meldung, auch über deactivate()', async 
     const closed = await activateWindow({ workspaceFile: vibe });
     closed.context.subscriptions.forEach((subscription) => subscription.dispose());
     assert.equal(fs.existsSync(closed.file), false);
-    assert.ok(closed.timers[0].cleared);
+    assert.ok(closed.timers.length > 0 && closed.timers.every((timer) => timer.cleared));
     const deactivated = await activateWindow({ workspaceFile: vibe });
     deactivated.exports.deactivate();
     assert.equal(fs.existsSync(deactivated.file), false);
@@ -89,7 +90,7 @@ test('fremde Fenster melden sich nie: kein VibeCode-Workspace, kein Workspace, �
 test('ohne Ordner (Funktion aus) wird nichts angelegt und nichts gemeldet', async () => {
     const window = await activateWindow({ workspaceFile: vibe, folderExists: false });
     assert.equal(fs.existsSync(window.folder), false);                      // die Erweiterung legt den Ordner nie selbst an
-    window.timers[0].callback();
+    window.heartbeat[0].callback();
     assert.equal(fs.existsSync(window.folder), false);
 });
 
@@ -103,6 +104,6 @@ test('die Meldung kommt vor der Vertrauensfrage und auch aus einem Remote-Fenste
 test('ein Schreibfehler wirft nicht und bricht die Erweiterung nicht ab', async () => {
     const broken = Object.assign({}, fs, { writeFileSync() { throw new Error('Platte voll'); } });
     const window = await activateWindow({ workspaceFile: vibe, fsApi: broken });
-    window.timers[0].callback();
+    window.heartbeat[0].callback();
     assert.equal(fs.existsSync(window.file), false);
 });

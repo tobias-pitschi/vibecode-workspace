@@ -411,6 +411,125 @@ function startHeartbeat(context) {
     context.subscriptions.push({ dispose: () => stopHeartbeat() });
 }
 
+// „Local Dev in einem offenen Fenster“: Jedes lokale VibeCode-Fenster meldet sich im Ordner windows (<pid>.json: Name, Ordner,
+// Workspace-Datei, App) und nimmt dort einen Auftrag <pid>.request.json an. Der Absender (local-dev/launcher.zsh) schreibt nur Daten,
+// nie einen Befehl: das Terminal baut die Erweiterung selbst. Angenommen wird per rename (wer zuerst umbenennt, gewinnt: das Fenster
+// nach .taken, der Absender nach Zeitüberschreitung nach .cancelled), die Antwort steht in <pid>.result.json. SSH-Fenster melden
+// sich nicht: Local Dev läuft nur auf diesem Mac, und createTerminal würde dort auf dem Host starten.
+const WINDOW_TICK_MS = 1000;
+const WINDOW_REFRESH_TICKS = 10;
+const REQUEST_MAX_AGE_MS = 30000;
+let stopWindowRegistry = () => {};
+
+function windowsFolder() {
+    return process.env.VIBECODE_WINDOWS_DIR || path.join(os.homedir(), ".config", "vibecode-workspace", "windows");
+}
+
+function windowInfo() {
+    const file = vscode.workspace.workspaceFile;
+    const appRoot = (vscode.env && vscode.env.appRoot) || "";
+    return {
+        pid: process.pid, at: Date.now(), name: vscode.workspace.name || "",
+        folders: (vscode.workspace.workspaceFolders || []).map((folder) => folder.uri.fsPath),
+        workspaceFile: (file && file.fsPath) || "",
+        app: appRoot.includes(".app/") ? `${appRoot.split(".app/")[0]}.app` : "",
+    };
+}
+
+function requestText(value) {
+    return typeof value === "string" && value.length > 0 && value.length < 300 && !/[\u0000-\u001f\u007f]/.test(value) ? value : "";
+}
+
+// Alles prüfen, nichts übernehmen: Repository ein vorhandener absoluter Ordner, Skript genau local-dev/launcher.zsh.
+function localDevDefinition(request) {
+    const { provider, model, framework, repository, script } = Object.fromEntries(
+        ["provider", "model", "framework", "repository", "script"].map((key) => [key, requestText(request[key])]));
+    if (!provider || !model || !framework || !repository || !script) throw new Error("Der Auftrag ist unvollständig.");
+    if (!(Number(request.at) > Date.now() - REQUEST_MAX_AGE_MS)) throw new Error("Der Auftrag ist zu alt.");
+    if (!path.isAbsolute(repository) || !fs.statSync(repository).isDirectory()) throw new Error("Das Repository fehlt.");
+    if (path.basename(script) !== "launcher.zsh" || path.basename(path.dirname(script)) !== "local-dev" || !fs.statSync(script).isFile()) {
+        throw new Error("Das Local-Dev-Skript fehlt.");
+    }
+    return {
+        // Derselbe Name wie im Workspace-Start: läuft es dort schon, startet es nicht noch einmal.
+        name: `${path.basename(repository)} · Local Dev`, type: "process", command: "/bin/zsh", args: [script, "start"], cwd: repository,
+        env: { LOCAL_DEV_PROVIDER: provider, LOCAL_DEV_MODEL: model, LOCAL_DEV_FRAMEWORK: framework, LOCAL_DEV_REPOSITORY_PATH: repository },
+    };
+}
+
+async function answerWindowRequest(folder) {
+    const file = path.join(folder, `${process.pid}.request.json`);
+    const taken = path.join(folder, `${process.pid}.taken.json`);
+    try {
+        fs.renameSync(file, taken);
+    } catch {
+        return;                                   // kein Auftrag, oder der Absender hat ihn zurückgezogen
+    }
+    let id = "";
+    const answer = (outcome, message = "") => {
+        const result = path.join(folder, `${process.pid}.result.json`);
+        try {
+            fs.writeFileSync(`${result}.tmp`, JSON.stringify({ id, outcome, message }), { mode: 0o600 });
+            fs.renameSync(`${result}.tmp`, result);
+        } catch {
+            // Ohne Antwort fällt der Absender nach der Wartezeit auf das Terminal zurück.
+        }
+    };
+    try {
+        const request = JSON.parse(fs.readFileSync(taken, "utf8"));
+        fs.unlinkSync(taken);
+        id = typeof request.id === "string" ? request.id : "";
+        if (!vscode.workspace.isTrusted) return answer("untrusted", "Das Fenster ist nicht vertrauenswürdig.");
+        const definition = localDevDefinition(request);
+        const existing = findTerminal(definition.name);
+        if (existing) {
+            existing.show();
+            return answer("running");
+        }
+        await startTerminals([definition], "panel", {});
+        if (findTerminal(definition.name)) answer("started");
+        else answer("error", "Das Terminal wurde nicht angelegt.");
+    } catch (error) {
+        try {
+            fs.unlinkSync(taken);
+        } catch {
+            // schon weg
+        }
+        answer("error", error.message);
+    }
+}
+
+function startWindowRegistry(context) {
+    stopWindowRegistry();
+    if (!isVibeCodeWindow() || vscode.env.remoteName) return;
+    const folder = windowsFolder();
+    const file = path.join(folder, `${process.pid}.json`);
+    const report = () => {
+        try {
+            fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+            fs.writeFileSync(file, JSON.stringify(windowInfo()), { mode: 0o600 });
+        } catch {
+            // Ohne Meldung fehlt das Fenster nur in der Auswahl.
+        }
+    };
+    let ticks = 0;
+    report();
+    const timer = setInterval(() => {
+        if (++ticks % WINDOW_REFRESH_TICKS === 0) report();
+        answerWindowRequest(folder).catch(() => {});
+    }, WINDOW_TICK_MS);
+    stopWindowRegistry = () => {
+        clearInterval(timer);
+        try {
+            fs.unlinkSync(file);
+        } catch {
+            // schon weg
+        }
+        stopWindowRegistry = () => {};
+    };
+    context.subscriptions.push({ dispose: () => stopWindowRegistry() });
+}
+
 function rememberTab(panels, url) {
     const panel = openTab(url);
     const key = previewAddress(url) || url;
@@ -545,6 +664,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
 }
 
 async function activate(context) {
+    startWindowRegistry(context);
     startHeartbeat(context);                      // vor allem Warten (Vertrauensfrage, Terminals): jedes Fenster meldet sich sofort
     const urls = vscode.workspace.getConfiguration("vibecodeWorkspace").get("autoOpenUrls", []);
     const panels = new Map();
@@ -647,6 +767,7 @@ async function activate(context) {
 
 function deactivate() {
     stopHeartbeat();
+    stopWindowRegistry();
 }
 
 module.exports = { activate, deactivate };

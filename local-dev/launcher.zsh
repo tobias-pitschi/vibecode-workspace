@@ -1906,28 +1906,122 @@ select_start_profiles() {
     ui_ok "Fuer diesen Start: $SOURCE_NAME → $MODEL → $FRAMEWORK_NAME"
 }
 
-# Wo die CLI laeuft: im Terminal-Fenster oder in einem VS-Code-Fenster des Repositories. Die Basis-App oeffnet das Fenster und startet
-# Local Dev in dessen Terminal (--local-dev). LOCAL_DEV_OPEN_IN=vscode|terminal ueberspringt die Frage. Keine Frage in einem
-# VS-Code-Terminal (dort laeuft man schon), ohne Dialog oder Basis-App und bei einem Start, dessen Antworten alle vorgegeben sind.
+# Offene VibeCode-Fenster, die die Erweiterung auto-open-tabs im Ordner windows gemeldet hat (<pid>.json, alle 10 s erneuert). Nur
+# frische Meldungen lebender Prozesse zaehlen; ein beendetes VS Code laesst seine Datei hoechstens kurz zurueck.
+WINDOWS_DIR="${VIBECODE_WINDOWS_DIR:-$HOME/.config/vibecode-workspace/windows}"
+typeset -a WINDOW_PIDS WINDOW_LABELS WINDOW_FILES WINDOW_APPS WINDOW_MATCHES
+OPEN_WINDOW_PID=""
+OPEN_WINDOW_INDEX=0
+
+list_open_windows() {
+    WINDOW_PIDS=() WINDOW_LABELS=() WINDOW_FILES=() WINDOW_APPS=() WINDOW_MATCHES=()
+    local directory="$1" file pid label workspace_file app match entry
+    for file in "$WINDOWS_DIR"/<->.json(N); do
+        entry="$("$JQ_BIN" -r --arg dir "$directory" '
+            select((.pid | type) == "number" and (now * 1000 - .at) < 45000) |
+            ((.folders // []) | map(split("/") | last) | join(", ")) as $folders |
+            [(.pid | tostring), (if $folders == "" then (.name // "") else $folders end), (.workspaceFile // ""), (.app // ""),
+             (if any((.folders // [])[]; . == $dir) then "1" else "0" end)] |
+            map(gsub("[[:cntrl:]]"; " ")) | join("\u001f")' "$file" 2>/dev/null)" || continue
+        [[ -n "$entry" ]] || continue
+        IFS=$'\037' read -r pid label workspace_file app match <<< "$entry"
+        [[ "$pid" == <-> ]] && kill -0 "$pid" 2>/dev/null || continue
+        [[ -n "$label" ]] || label="Fenster $pid"
+        WINDOW_PIDS+=("$pid") WINDOW_LABELS+=("$label") WINDOW_FILES+=("$workspace_file") WINDOW_APPS+=("$app") WINDOW_MATCHES+=("$match")
+    done
+}
+
+# Wo die CLI laeuft: im Terminal-Fenster, in einem offenen VibeCode-Fenster oder in einem neuen VS-Code-Fenster des Repositories.
+# LOCAL_DEV_OPEN_IN=vscode|terminal ueberspringt die Frage. Keine Frage in einem VS-Code-Terminal (dort laeuft man schon), ohne
+# Dialog oder Basis-App und bei einem Start, dessen Antworten alle vorgegeben sind.
 select_open_target() {
     OPEN_IN=terminal
+    OPEN_WINDOW_PID=""
     [[ "${TERM_PROGRAM:-}" != vscode && -x "$WORKSPACE_LAUNCHER" ]] || return 0
     local requested="${LOCAL_DEV_OPEN_IN:-}"
     if [[ -z "$requested" ]]; then
         [[ -z "${LOCAL_DEV_PROVIDER:-}" || -z "${LOCAL_DEV_MODEL:-}" || -z "${LOCAL_DEV_FRAMEWORK:-}" || -z "${LOCAL_DEV_REPOSITORY_PATH:-}" ]] || return 0
         resolve_app_commands
         [[ -n "$OSASCRIPT_BIN" && -x "$OSASCRIPT_BIN" ]] || return 0
-        local remembered_file="$STATE_DIR/open-in.txt" default="VS Code"
+        local remembered_file="$STATE_DIR/open-in.txt" new_window="VS Code" index choice_label existing
+        local -a choices
+        list_open_windows "${SELECTED_WORKING_DIRECTORY:-$(resolve_working_directory)}"
+        (( ${#WINDOW_PIDS} == 0 )) || new_window="Neues VS-Code-Fenster"
+        local default="$new_window"
+        for (( index = 1; index <= ${#WINDOW_PIDS}; index++ )); do
+            choice_label="Fenster: $WINDOW_LABELS[$index]"
+            for existing in "${choices[@]}"; do
+                [[ "$existing" != "$choice_label" ]] || choice_label="$choice_label ($WINDOW_PIDS[$index])"
+            done
+            choices+=("$choice_label")
+            if [[ "$default" == "$new_window" && "$WINDOW_MATCHES[$index]" == 1 ]]; then default="$choice_label"; fi
+        done
+        choices+=("$new_window" "Dieses Terminal")
         [[ -s "$remembered_file" && "$(<"$remembered_file")" == terminal ]] && default="Dieses Terminal"
-        choose_start_item 'Wo soll Local Dev geoeffnet werden?' "$default" "VS Code" "Dieses Terminal" || return 1
+        choose_start_item 'Wo soll Local Dev geoeffnet werden?' "$default" "${choices[@]}" || return 1
         requested=vscode
-        [[ "$CHOSEN_PROFILE" == "Dieses Terminal" ]] && requested=terminal
+        if [[ "$CHOSEN_PROFILE" == "Dieses Terminal" ]]; then requested=terminal; fi
+        for (( index = 1; index <= ${#WINDOW_PIDS}; index++ )); do
+            if [[ "$CHOSEN_PROFILE" == "$choices[$index]" ]]; then OPEN_WINDOW_PID="$WINDOW_PIDS[$index]"; OPEN_WINDOW_INDEX="$index"; fi
+        done
         mkdir -p "$STATE_DIR"
         printf '%s\n' "$requested" > "$remembered_file"
         chmod 600 "$remembered_file"
     fi
     if [[ "$requested" == vscode ]]; then OPEN_IN=vscode; fi
+    if [[ -n "$OPEN_WINDOW_PID" ]]; then OPEN_IN=window; fi
     return 0
+}
+
+# Local Dev in ein offenes Fenster schicken: der Auftrag ist reine Daten (<pid>.request.json), das Terminal baut die Erweiterung
+# selbst. Wer den Auftrag zuerst per rename verschiebt, gewinnt: das Fenster nach .taken, wir nach Ablauf der Wartezeit nach
+# .cancelled. Gescheitert (Rueckgabe 1) heisst: es wurde nichts gestartet, der Aufrufer faellt auf ein neues Fenster zurueck.
+open_in_window() {
+    local directory="${SELECTED_WORKING_DIRECTORY:-$(resolve_working_directory)}"
+    local pid="$OPEN_WINDOW_PID" label="$WINDOW_LABELS[$OPEN_WINDOW_INDEX]" id="$$-$RANDOM-$(date +%s)"
+    local base="$WINDOWS_DIR/$pid" waited=0 outcome="" message=""
+    local limit=$(( ${LOCAL_DEV_WINDOW_WAIT_SECONDS:-8} * 2 ))
+    ui_step "Oeffne Local Dev im Fenster $label"
+    rm -f "$base.result.json" "$base.taken.json" "$base.request.json.cancelled"
+    "$JQ_BIN" -n --arg id "$id" --arg provider "$ACTIVE_SOURCE" --arg model "$MODEL" --arg framework "$ACTIVE_FRAMEWORK" \
+        --arg repository "$directory" --arg script "$LOCAL_DEV_DIR/launcher.zsh" \
+        '{id: $id, at: (now * 1000 | floor), provider: $provider, model: $model, framework: $framework, repository: $repository, script: $script}' \
+        > "$base.request.json.tmp" 2>/dev/null && chmod 600 "$base.request.json.tmp" && mv "$base.request.json.tmp" "$base.request.json" || {
+        rm -f "$base.request.json.tmp"
+        ui_warn "Der Auftrag fuer das Fenster liess sich nicht schreiben"
+        return 1
+    }
+    while (( waited < limit )); do
+        if [[ -f "$base.result.json" ]]; then
+            outcome="$("$JQ_BIN" -r --arg id "$id" 'select(.id == $id) | .outcome' "$base.result.json" 2>/dev/null)"
+            message="$("$JQ_BIN" -r --arg id "$id" 'select(.id == $id) | .message // ""' "$base.result.json" 2>/dev/null)"
+            [[ -z "$outcome" ]] || break
+        fi
+        sleep 0.5
+        waited=$(( waited + 1 ))
+    done
+    if [[ "$outcome" == started || "$outcome" == running ]]; then
+        # Das Fenster nach vorn holen: dieselbe Workspace-Datei in derselben App bringt das offene Fenster hoch.
+        resolve_app_commands
+        if [[ -n "$OPEN_BIN" && -x "$OPEN_BIN" && -n "$WINDOW_APPS[$OPEN_WINDOW_INDEX]" && -n "$WINDOW_FILES[$OPEN_WINDOW_INDEX]" ]]; then
+            "$OPEN_BIN" -a "$WINDOW_APPS[$OPEN_WINDOW_INDEX]" "$WINDOW_FILES[$OPEN_WINDOW_INDEX]" >/dev/null 2>&1 || true
+        fi
+        log "Local Dev im offenen Fenster $pid ($label): $outcome"
+        return 0
+    fi
+    if [[ -z "$outcome" ]]; then
+        if mv "$base.request.json" "$base.request.json.cancelled" 2>/dev/null; then
+            rm -f "$base.request.json.cancelled"
+            ui_warn "Das Fenster $label hat nicht geantwortet (evtl. Fenster neu laden: Developer: Reload Window)"
+            return 1
+        fi
+        # Angenommen, aber keine Antwort: das Fenster startet das Terminal vermutlich noch. Nicht ein zweites Mal starten.
+        ui_warn "Das Fenster $label hat den Auftrag angenommen, aber nicht geantwortet; schau in das Fenster"
+        log "Local Dev im offenen Fenster $pid ($label): angenommen, ohne Antwort"
+        return 0
+    fi
+    ui_warn "Das Fenster $label konnte Local Dev nicht starten: ${message:-$outcome}"
+    return 1
 }
 
 # Das Repository als VS-Code-Fenster oeffnen; das Terminal darin startet Local Dev mit genau dieser Auswahl.
@@ -2425,8 +2519,9 @@ main() {
                 ui_warn "Start abgebrochen; es wurde nichts gestartet"
                 return 0
             fi
-            if [[ "$OPEN_IN" == vscode ]]; then
+            if [[ "$OPEN_IN" != terminal ]]; then
                 check_framework_compatibility
+                if [[ "$OPEN_IN" == window ]] && open_in_window; then return 0; fi
                 if open_in_editor; then return 0; fi
             fi
             show_dashboard
