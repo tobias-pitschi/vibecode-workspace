@@ -307,6 +307,35 @@ def set_local_ai(on):
         raise ValueError(f'Local AI endete mit Fehler {code}.')
 
 
+def local_dev_here(projects):
+    """Key [2] in a window opened over SSH: this code runs on the Mac that hosts the window, and the launcher's own dialogs would open
+    on ITS screen, where nobody looks. So Local Dev starts in this terminal instead, with this Mac's saved preselection and the window's
+    first project. All four LOCAL_DEV_* values are set, so it asks nothing; the CLI takes over until it ends, the model server stays up."""
+    if not projects:
+        raise ValueError('Dieses Fenster hat kein Projekt, in dem Local Dev laufen könnte.')
+    name, folder = projects[0]
+    if not os.path.isdir(folder):
+        raise ValueError(f'Projektordner fehlt: {folder}')
+    try:
+        current = subprocess.run(['/bin/zsh', str(LOCAL_AI_SCRIPT), '--current'], capture_output=True, text=True, timeout=30,
+                                 stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f'Local Dev ließ sich nicht befragen: {exc}') from None
+    chosen = current.stdout.rstrip('\n').split('\t')
+    if current.returncode or len(chosen) != 3 or not all(chosen):
+        raise ValueError('Die Vorauswahl von Local Dev ist nicht lesbar: auf diesem Mac „Local Dev“ einstellen.')
+    provider, model, framework = chosen
+    print(f'Local Dev startet in {name}: {provider} · {model} → {framework} (Vorauswahl dieses Macs)')
+    env = dict(os.environ, LOCAL_DEV_PROVIDER=provider, LOCAL_DEV_MODEL=model, LOCAL_DEV_FRAMEWORK=framework,
+               LOCAL_DEV_REPOSITORY_PATH=folder, LOCAL_DEV_OPEN_IN='terminal')
+    try:
+        code = subprocess.call(['/bin/zsh', str(LOCAL_AI_SCRIPT), 'start'], env=env, cwd=folder)
+    except KeyboardInterrupt:
+        raise ValueError('Abgebrochen.') from None
+    if code:
+        raise ValueError(f'Local Dev endete mit Code {code}.')
+
+
 SWITCH_STATES = {'on': ('●', 'AN', '1;32'), 'busy': ('◐', 'startet …', '1;33'), 'off': ('○', 'AUS', '1;2'),
                  'n/a': ('○', 'nicht verfügbar', '2')}
 
@@ -1965,7 +1994,7 @@ def read_key(prompt):
     return key.strip()
 
 
-def timer_menu(input_fn, output, choose=None):
+def timer_menu(input_fn, output, choose=None, attached=False):
     choose = choose or input_fn
     c = config()
     _, next_switch = timer_phase(c, time.time())
@@ -1979,6 +2008,8 @@ def timer_menu(input_fn, output, choose=None):
     output(option('b', 'Zurück'))
     answer = choose('Auswahl: ').strip().lower()
     if answer in ('b', ''):
+        return
+    if attached and answer in ('1', '2', '3') and choose(ATTACHED_TIMER).strip().lower() != 'j':
         return
     if answer in ('1', '2'):
         if answer == '2':
@@ -2085,7 +2116,16 @@ def share_loop(input_fn=input, output=print, key_fn=None):
                 return
 
 
-def control_loop(input_fn=input, output=print, key_fn=None):
+ATTACHED_ONLY = 'Tailscale, SSH und Freigabe schaltest du am Mac selbst: sie würden die Verbindung dieses Fensters trennen.'
+ATTACHED_OFF = ('Ausschalten lässt diesen Mac einschlafen, sobald er sonst nichts hält, und trennt dann dieses Fenster. '
+                'Fortfahren? [j/N] ')
+ATTACHED_TIMER = ('Dieser Timer schaltet Wachhalten irgendwann aus: der Mac kann dann einschlafen und dieses Fenster trennen, '
+                  'und von hier weckt ihn nichts wieder auf. Fortfahren? [j/N] ')
+
+
+def control_loop(input_fn=input, output=print, key_fn=None, attached=False):
+    """attached: the terminal of a window that was opened over SSH, so it runs on the Mac that hosts the window and acts on that Mac:
+    only Wachhalten, Local AI and Mobil. Tailscale, SSH and the sharing would cut the connection the window uses."""
     choose = key_fn or input_fn            # menu choices are single keys, durations and names stay full lines
     changed = False
     while True:
@@ -2093,21 +2133,25 @@ def control_loop(input_fn=input, output=print, key_fn=None):
             wait_for_controller()
             changed = False
         clear_screen(output)
-        output(style('VIBECODE KONTROLLTERMINAL', '1'))
+        output(style('VIBECODE KONTROLLTERMINAL', '1') + (f' · {socket.gethostname().split(".")[0]}' if attached else ''))
         output('─' * min(55, shutil.get_terminal_size((55, 24)).columns))
         requested, active, awake = wake_status()
         local = local_ai_running()
-        tailscale = tailscale_kind(tailscale_state())
-        ssh = ssh_listening()
+        tailscale = ssh = None
         output(switch_row(1, 'Wachhalten', 'on' if active else 'busy' if requested else 'off',
                           'Mac bleibt wach' if awake else ''))
         output(switch_row(2, 'Local AI', 'n/a' if local is None else 'on' if local else 'off', text='nicht eingerichtet' if local is None else None))
-        output(switch_row(3, 'Tailscale', {'running': 'on', 'off': 'off', 'missing': 'n/a'}[tailscale],
-                          (style('SSH an', '32') + ' · [s] ausschalten') if ssh else (style('SSH aus', '33') + ' · [s] einschalten'),
-                          'nicht installiert' if tailscale == 'missing' else None))
+        if not attached:
+            tailscale = tailscale_kind(tailscale_state())
+            ssh = ssh_listening()
+            output(switch_row(3, 'Tailscale', {'running': 'on', 'off': 'off', 'missing': 'n/a'}[tailscale],
+                              (style('SSH an', '32') + ' · [s] ausschalten') if ssh else (style('SSH aus', '33') + ' · [s] einschalten'),
+                              'nicht installiert' if tailscale == 'missing' else None))
         codex = app_running('Codex')
         output(switch_row('m', 'Mobil', 'on' if codex else 'off', 'Codex-App'))
-        if share_available():
+        if attached:
+            output(style('  Tailscale, SSH und Freigabe: nur am Mac selbst', '2'))
+        elif share_available():
             output(share_row())
         wake_notes(output)
         window_status(output)
@@ -2115,8 +2159,12 @@ def control_loop(input_fn=input, output=print, key_fn=None):
         output('  ' + '   '.join(option(key, text).lstrip() for key, text in (('t', 'Timer …'), ('q', 'Schließen'))))
         try:
             answer = choose('Auswahl (Enter = aktualisieren): ').strip().lower()
+            if attached and answer in ('3', '4', 's'):
+                raise ValueError(ATTACHED_ONLY)
             if answer == '1':
                 if requested:
+                    if attached and choose(ATTACHED_OFF).strip().lower() != 'j':
+                        continue
                     deactivate()
                 else:
                     activate()
@@ -2124,9 +2172,12 @@ def control_loop(input_fn=input, output=print, key_fn=None):
             elif answer == '2':
                 if local is None:
                     raise ValueError('Local AI ist noch nicht eingerichtet: im VibeCode-Fenster „Local Dev“ öffnen.')
-                set_local_ai(not local)
-                if local:
-                    choose('Weiter mit einer Taste ...')       # stopping prints here; starting happens in its own window
+                if attached and not local:
+                    local_dev_here(workspace_projects())
+                else:
+                    set_local_ai(not local)
+                    if local:
+                        choose('Weiter mit einer Taste ...')   # stopping prints here; starting happens in its own window
             elif answer == '3':
                 tailscale_down() if tailscale == 'running' else tailscale_up()
             elif answer == 'm':
@@ -2136,7 +2187,7 @@ def control_loop(input_fn=input, output=print, key_fn=None):
             elif answer == 's':
                 ssh_toggle(ssh, choose)
             elif answer == 't':
-                timer_menu(input_fn, output, choose)
+                timer_menu(input_fn, output, choose, attached)
                 changed = True
             elif answer == 'q':
                 return
@@ -2167,6 +2218,15 @@ def control(input_fn=input, output=print, key_fn=None):
             control_loop(input_fn, output, key_fn)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def control_attached(input_fn=input, output=print, key_fn=None):
+    """The control terminal of a window opened over SSH (`remote-control`). It deliberately takes no control.lock: this Mac usually has
+    its own window whose terminal holds it, and a second holder would turn that one into a sharing-only menu. It skips the start-up
+    `install(only_if_loaded=True)` / `save_settings()` of control() and writes no sharing file; switching wake on (or setting a timer) still
+    starts the controller exactly as it does locally. It is a new command word so that a checkout without this feature fails loudly instead
+    of showing the full menu (with Tailscale and SSH keys) over the connection."""
+    control_loop(input_fn, output, key_fn, attached=True)
 
 
 def controller():
@@ -2252,6 +2312,8 @@ def main(args):
         status()
     elif cmd in ('menu', 'control', 'config'):
         control(key_fn=read_key)
+    elif cmd == 'remote-control' and len(args) == 1:
+        control_attached(key_fn=read_key)
     elif cmd == 'on':
         if args[1:]:
             raise ValueError('Aufruf: workspace remote on')
@@ -2327,7 +2389,7 @@ def main(args):
         PLIST.unlink(missing_ok=True)
         print('Remote-Dienst entfernt. Konfiguration bleibt erhalten.')
     else:
-        raise ValueError('Befehle: control | on | off | status | ssh | tailscale | install | uninstall')
+        raise ValueError('Befehle: control | remote-control | on | off | status | ssh | tailscale | install | uninstall')
 
 
 if __name__ == '__main__':

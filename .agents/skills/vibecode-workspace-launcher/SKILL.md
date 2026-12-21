@@ -303,7 +303,10 @@ python3 -c "import json;d=json.load(open('$d/out.json'));print(d['settings'].get
 - The bundled extension declares `extensionKind: ["ui"]` and is installed
   locally. VS Code's terminal API starts remote processes; preserve the
   `vscode-remote` cwd as a `vscode.Uri`, and use `/bin/bash` on SSH hosts instead
-  of assuming that zsh exists. The macOS control task stays in local workspaces.
+  of assuming that zsh exists. The control task `VibeCode · Wachhalten` is in **both** kinds of workspace, but not the same one: locally a
+  `process` task of this Mac's `remote.py control`; in an SSH workspace a `shell` task that runs **on the host** and starts the host's own
+  `remote.py remote-control` (see the remote-ssh skill). Its command is a fixed string, its env only `VIBECODE_WORKSPACE_PROJECTS`, and it needs an explicit `cwd`
+  (the first project's host path) or `remoteUri(authority, undefined)` throws. Local Dev as a workspace terminal (`--local-dev`) is still never created for SSH groups.
 - UI-side HTTP probes and iframes must use the full URI returned by
   `vscode.env.asExternalUri` for remote localhost URLs. This forwards the port
   and handles conflicts between hosts. Keep the iframe sandbox unchanged.

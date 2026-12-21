@@ -525,7 +525,7 @@ test('Preset „Local Dev“ im allgemeinen Standard: lokal wird es eingesetzt, 
     const remote = JSON.parse(fs.readFileSync(path.join(files.dir, 'Vibe-Session-SSH-spark - repo.code-workspace'), 'utf8'))
         .settings['vibecodeWorkspace.autoStartTerminals'];
     assert.equal(remote.length, 1);
-    assert.equal(remote[0].command, "echo 'Local Dev läuft nur auf diesem Mac, nicht auf SSH-Hosts.'; exec bash -l");
+    assert.equal(remote[0].command, "echo 'Local Dev dieses Hosts: im Kontrollterminal (VibeCode · Wachhalten) Taste 2.'; exec bash -l");
     assert.ok(!remote[0].command.includes(script));
 });
 

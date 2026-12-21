@@ -635,11 +635,26 @@ function run(argv) {
     // Ein Preset-Terminal vom Typ „Local Dev“: der gespeicherte Befehl trägt nur Platzhalter, hier kommen die Pfade dieses Macs hinein.
     // Auf einem SSH-Host oder ohne das Modul bleibt ein Terminal mit dem Grund (so sieht man, warum nichts startet).
     const localDevTerminalCommand = (entry, repoPath, remote) => {
-        if (remote) return "echo 'Local Dev läuft nur auf diesem Mac, nicht auf SSH-Hosts.'; exec bash -l";
+        if (remote) return "echo 'Local Dev dieses Hosts: im Kontrollterminal (VibeCode · Wachhalten) Taste 2.'; exec bash -l";
         if (!localDev.script) return "echo 'Local Dev ist nicht installiert (Ordner local-dev/ fehlt).'; exec zsh -l";
         return entry.command.split("@LOCAL_DEV_SCRIPT@").join(shellQuote(localDev.script))
             .split("@REPOSITORY@").join(shellQuote(repoPath));
     };
+    // Das Kontrollterminal eines SSH-Fensters läuft auf dem Host und wirkt so auf dessen Wachhalten und Local Dev. Wo die Basis-App dort
+    // liegt, weiß nur der Host (Datei „home“, bei jedem Start der App erneuert); vom Laptop kommt nichts in diesen Befehl.
+    // Gelingt der Start nicht (App fehlt, ältere Version ohne `remote-control`), bleibt eine Shell mit dem Grund stehen.
+    // Ein Linux-Host hat weder caffeinate noch die Basis-App: dort endet das Terminal sofort und still.
+    const remoteControlCommand = [
+        '[ "$(uname)" = Darwin ] || exit 0',
+        'h="$(cat "$HOME/.config/vibecode-workspace/home" 2>/dev/null)"',
+        'if [ -f "$h/remote/remote.py" ]; then',
+        '  python3 "$h/remote/remote.py" remote-control && exit 0',
+        "  echo 'VibeCode: Das Kontrollterminal startet nicht. Die Basis-App auf diesem Mac aktualisieren (git pull).'",
+        "else",
+        "  echo 'VibeCode ist auf diesem Mac nicht eingerichtet: hier VibeCode Workspace einmal starten und dieses Fenster neu laden.'",
+        "fi",
+        "exec bash -l",
+    ].join("\n");
     const presetLocalDev = new Set();                      // „Projekt<Tab>Anbieter Modell CLI“: ein Preset startet es schon dort
 
     let savedTerminals = {};
@@ -833,23 +848,30 @@ function run(argv) {
             });
         }
 
-        // Wachhalten/App-Steuerung gehört zum Mac, nie als Prozess auf den SSH-Host.
-        const localControlEnabled = controlEnabled && !authority;
-        if (localControlEnabled) {
+        // Das Kontrollterminal gehört zu dem Mac, auf dem das Fenster läuft: lokal dieser Mac, in einem SSH-Fenster der Host.
+        // Dort steuert es Wachhalten, Local AI und Mobil dieses Hosts; Freigabe, Tailscale und SSH gibt es nur lokal.
+        if (controlEnabled) {
+            const projectsJson = JSON.stringify(group.map((name) => ({
+                name: authority ? name.replace(/ \[SSH: [^\]]*\]$/, "") : name, path: locations.get(name).path })));
             tasks.push({
                 label: "VibeCode · Wachhalten",
-                type: "process",
-                command: "/usr/bin/env",
-                args: ["python3", controlScript, "control"],
-                options: {
-                    // Die Projekte dieses Fensters, damit das Kontrollterminal zeigen kann, wo gerade ein Agent arbeitet.
-                    env: {
-                        VIBECODE_REMOTE_DIR: controlConfigDir,
-                        VIBECODE_WORKSPACE_PROJECTS: JSON.stringify(group.map((name) => ({ name, path: locations.get(name).path }))),
-                        VIBECODE_WORKSPACE_SHARE: String(shareValue).toLowerCase() === "true" ? "1" : "0",
-                        VIBECODE_WORKSPACE_NAME: shareName,
+                ...(authority
+                    ? { type: "shell", command: remoteControlCommand }
+                    : { type: "process", command: "/usr/bin/env", args: ["python3", controlScript, "control"] }),
+                options: authority
+                    // Die Projekte sind Pfade des Hosts; VIBECODE_REMOTE_DIR und die Freigabe-Werte gelten nur für diesen Mac.
+                    ? { cwd: locations.get(group[0]).path.replace(/\/$/, "") || "/",
+                        shell: { executable: "/bin/bash", args: ["-l", "-c"] },
+                        env: { VIBECODE_WORKSPACE_PROJECTS: projectsJson } }
+                    : {
+                        // Die Projekte dieses Fensters, damit das Kontrollterminal zeigen kann, wo gerade ein Agent arbeitet.
+                        env: {
+                            VIBECODE_REMOTE_DIR: controlConfigDir,
+                            VIBECODE_WORKSPACE_PROJECTS: projectsJson,
+                            VIBECODE_WORKSPACE_SHARE: String(shareValue).toLowerCase() === "true" ? "1" : "0",
+                            VIBECODE_WORKSPACE_NAME: shareName,
+                        },
                     },
-                },
                 icon: { id: "terminal", color: "terminal.ansiYellow" },
                 problemMatcher: [],
                 presentation: {
@@ -876,7 +898,7 @@ function run(argv) {
         // Die Erweiterung startet die Tasks einzeln bis zum Prozessstart. folderOpen
         // würde die Terminals parallel und damit in wechselnder Reihenfolge anlegen.
         const autoStartTasks = autoStart ? tasks.map((task) => task.label)
-            : localControlEnabled ? ["VibeCode · Wachhalten"] : [];
+            : controlEnabled ? ["VibeCode · Wachhalten"] : [];
         if (autoStartTasks.length) settings["vibecodeWorkspace.autoStartTasks"] = autoStartTasks;
         // Direkte Terminal-Splits hängen am jeweils letzten Terminal. Der Task-Runner
         // würde neue Splits immer hinter dem ersten Terminal derselben Gruppe einfügen.

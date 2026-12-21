@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import socket
 from pathlib import Path
@@ -406,6 +407,155 @@ class RemoteTests(unittest.TestCase):
         _, sudo, opened = self.press_s(True, ('s', 'q'), terminal=False)
         self.assertEqual(sudo, [])
         self.assertEqual(opened, [(('/usr/bin/open', r.SHARING_PANE), {'check': False})])
+
+    # --- the control terminal of a window opened over SSH (`remote-control`): it runs on the Mac that hosts the window ---
+
+    def attached(self, keys, local=False, projects=None, wake=None):
+        """Draw the attached menu once per key. Returns (screen, prompts, calls); Tailscale and SSH must never be read or switched."""
+        calls, output, prompts, answers = [], [], [], iter(keys)
+
+        def ask(prompt):
+            prompts.append(prompt)
+            return next(answers)
+        env = {'VIBECODE_WORKSPACE_PROJECTS': json.dumps(projects)} if projects is not None else {}
+        if wake is not None:
+            r.save_settings(keep_awake=wake, switch_at=0, cycle=None)
+        with patch.dict(os.environ, env), patch.object(r, 'local_ai_running', return_value=local), patch.object(r, 'app_running', return_value=False), \
+             patch.object(r, 'tailscale_state', side_effect=AssertionError), patch.object(r, 'ssh_listening', side_effect=AssertionError), \
+             patch.object(r, 'ssh_toggle', side_effect=AssertionError), patch.object(r, 'install', side_effect=AssertionError), \
+             patch.object(r, 'tailscale_up', side_effect=lambda: calls.append('tailscale up')), \
+             patch.object(r, 'tailscale_down', side_effect=lambda: calls.append('tailscale down')), \
+             patch.object(r, 'activate', side_effect=lambda: calls.append('activate')), \
+             patch.object(r, 'deactivate', side_effect=lambda: calls.append('deactivate')), \
+             patch.object(r, 'set_local_ai', side_effect=lambda on: calls.append(('local', on))), \
+             patch.object(r, 'set_timer', side_effect=lambda on, seconds: calls.append(('timer', on, seconds))), \
+             patch.object(r, 'start_cycle', side_effect=lambda on, off: calls.append(('cycle', on, off))), \
+             patch.object(r, 'local_dev_here', side_effect=lambda found: calls.append(('here', found))):
+            r.control_attached(ask, output.append, ask)
+        return '\n'.join(output), prompts, calls
+
+    def test_the_attached_menu_has_wake_local_ai_and_mobile_but_no_tailscale_ssh_or_sharing(self):
+        screen, _, calls = self.attached(('q',), wake=False,
+                                         projects=[{'name': 'example-api', 'path': '/Users/example/example-api'}])
+        self.assertRegex(screen, r'KONTROLLTERMINAL.* · ' + re.escape(socket.gethostname().split('.')[0]))   # which Mac this is
+        self.assertRegex(screen, r'\[1\] ○ Wachhalten +AUS')
+        self.assertRegex(screen, r'\[2\] ○ Local AI +AUS')
+        self.assertRegex(screen, r'\[m\] ○ Mobil')
+        for gone in ('[3]', '[s]', '[4]', 'Tailscale ', 'Freigabe '):
+            self.assertNotIn(gone, screen)
+        self.assertIn('Tailscale, SSH und Freigabe: nur am Mac selbst', screen)
+        self.assertIn('[t] Timer …   [q] Schließen', screen)
+        self.assertIn('SESSIONS IN DIESEM FENSTER', screen)                                            # the agents of the host's own window
+        self.assertEqual(calls, [])
+
+    def test_the_keys_3_s_and_4_are_refused_in_the_attached_menu_because_they_would_cut_the_connection(self):
+        screen, _, calls = self.attached(('3', 'x', 's', 'x', '4', 'x', 'q'))
+        self.assertEqual(screen.count('Fehler: Tailscale, SSH und Freigabe schaltest du am Mac selbst'), 3)
+        self.assertEqual(calls, [])
+
+    def test_switching_wake_off_from_the_attached_menu_asks_first(self):
+        for answer, expected in (('j', ['deactivate']), ('n', []), ('', [])):
+            with self.subTest(answer=answer):
+                _, prompts, calls = self.attached(('1', answer, 'q'), wake=True)
+                self.assertEqual(calls, expected)
+                self.assertTrue(any('trennt dann dieses Fenster' in prompt and '[j/N]' in prompt for prompt in prompts))
+
+    def test_switching_wake_on_from_the_attached_menu_needs_no_confirmation(self):
+        _, prompts, calls = self.attached(('1', 'q'), wake=False)
+        self.assertEqual(calls, ['activate'])
+        self.assertFalse(any('[j/N]' in prompt for prompt in prompts))
+
+    def test_the_attached_timer_asks_before_it_can_switch_wake_off_except_when_it_only_cancels(self):
+        for keys, expected in ((('t', '1', 'j', '90m'), [('timer', True, 5400)]), (('t', '2', 'j', '90m'), [('timer', False, 5400)]),
+                               (('t', '3', 'j', '1h', ''), [('cycle', 3600, 3600)]),
+                               (('t', '1', 'n'), []), (('t', '2', ''), []), (('t', '3', 'n'), [])):
+            with self.subTest(keys=keys):
+                _, prompts, calls = self.attached(keys + ('q',), wake=True)
+                self.assertEqual(calls, expected)
+                self.assertEqual(sum('nichts wieder auf' in prompt and '[j/N]' in prompt for prompt in prompts), 1)
+        _, prompts, calls = self.attached(('t', 'b', 'q'), wake=True)                                  # leaving the timer menu changes nothing
+        self.assertEqual((calls, [p for p in prompts if '[j/N]' in p]), ([], []))
+
+    def test_the_local_timer_menu_never_asks(self):
+        answers, output = iter(('1', '90m')), []
+        with patch.object(r, 'set_timer') as set_timer:
+            r.timer_menu(lambda _: next(answers), output.append)
+        set_timer.assert_called_once_with(True, 5400)
+
+    def test_key_2_starts_local_dev_here_with_the_projects_of_the_window_and_stops_through_the_launcher(self):
+        projects = [{'name': 'example-api', 'path': '/home/example/example-api'}, {'name': 'example-web', 'path': '/home/example/example-web'}]
+        _, _, calls = self.attached(('2', 'q'), local=False, projects=projects)
+        self.assertEqual(calls, [('here', [('example-api', '/home/example/example-api'), ('example-web', '/home/example/example-web')])])
+        _, _, calls = self.attached(('2', 'x', 'q'), local=True, projects=projects)                    # stopping prints here: one key to read it
+        self.assertEqual(calls, [('local', False)])
+        screen, _, calls = self.attached(('2', 'x', 'q'), local=None)
+        self.assertEqual(calls, [])
+        self.assertIn('Local AI ist noch nicht eingerichtet', screen)
+
+    def test_the_attached_menu_takes_no_lock_starts_no_controller_and_writes_no_sharing_file(self):
+        """The host usually has its own window whose terminal holds control.lock: a second holder would turn that one into a sharing-only menu."""
+        r.BASE.mkdir(parents=True, exist_ok=True)
+        with (r.BASE / 'control.lock').open('a+') as lock:
+            r.fcntl.flock(lock, r.fcntl.LOCK_EX | r.fcntl.LOCK_NB)                                      # another terminal owns the menu
+            with patch.dict(os.environ, {'VIBECODE_WORKSPACE_PROJECTS': self.SHARE_PROJECTS, 'VIBECODE_WORKSPACE_SHARE': '1'}):
+                screen, _, _ = self.attached(('q',))
+            r.fcntl.flock(lock, r.fcntl.LOCK_UN)
+        self.assertIn('[1]', screen)
+        self.assertNotIn('Kontrollterminal des ersten Fensters', screen)
+        self.assertFalse((r.BASE / r.SHARE_DIR).exists())
+
+    def test_remote_control_is_its_own_command_word(self):
+        with patch.object(r, 'control_attached') as attached, patch.object(r, 'control') as full:
+            r.main(['remote-control'])
+        attached.assert_called_once_with(key_fn=r.read_key)
+        full.assert_not_called()
+        with patch.object(r, 'control_attached') as attached, self.assertRaisesRegex(ValueError, 'remote-control'):
+            r.main(['remote-control', '--extra'])                       # never read as the full menu, never with extra words
+        attached.assert_not_called()
+
+    def fake_local_dev(self, current='ollama\texample-model:7b\topencode', current_code=0, start_code=0):
+        """A launcher.zsh that answers --current and records what `start` was given (environment and folder)."""
+        script = r.LOCAL_AI_SCRIPT
+        script.parent.mkdir(parents=True, exist_ok=True)
+        record = Path(self.tmp.name) / 'start.json'
+        script.write_text(f'''case "$1" in
+  --current) printf '{current}\\n'; exit {current_code} ;;
+  start) python3 -c 'import json,os,sys; json.dump({{"cwd": os.getcwd(), "env": {{k: v for k, v in os.environ.items() if k.startswith("LOCAL_DEV_")}}}}, open(sys.argv[1], "w"))' "{record}"; exit {start_code} ;;
+esac
+''')
+        return record
+
+    def test_local_dev_starts_in_this_terminal_with_the_saved_preselection_and_asks_nothing(self):
+        record = self.fake_local_dev()
+        folder = Path(self.tmp.name) / 'example-api'
+        folder.mkdir()
+        output = []
+        with patch('builtins.print', side_effect=lambda *a, **k: output.append(' '.join(map(str, a)))):
+            r.local_dev_here([('example-api', str(folder)), ('example-web', '/nowhere')])
+        started = json.loads(record.read_text())
+        self.assertEqual(started['env'], {'LOCAL_DEV_PROVIDER': 'ollama', 'LOCAL_DEV_MODEL': 'example-model:7b', 'LOCAL_DEV_FRAMEWORK': 'opencode',
+                                          'LOCAL_DEV_REPOSITORY_PATH': str(folder), 'LOCAL_DEV_OPEN_IN': 'terminal'})   # all four set: no dialog
+        self.assertEqual(os.path.realpath(started['cwd']), os.path.realpath(folder))
+        self.assertEqual(output, ['Local Dev startet in example-api: ollama · example-model:7b → opencode (Vorauswahl dieses Macs)'])
+
+    def test_local_dev_here_reports_what_is_missing_instead_of_opening_a_dialog_on_the_hosts_screen(self):
+        folder = Path(self.tmp.name) / 'example-api'
+        folder.mkdir()
+        with self.assertRaisesRegex(ValueError, 'kein Projekt'):
+            r.local_dev_here([])
+        with self.assertRaisesRegex(ValueError, 'Projektordner fehlt'):
+            r.local_dev_here([('example-api', str(folder / 'gone'))])
+        for kwargs in ({'current_code': 1}, {'current': ''}, {'current': 'ollama\tmodel-only'}, {'current': 'ollama\t\topencode'}):
+            with self.subTest(**kwargs):
+                record = self.fake_local_dev(**kwargs)
+                with self.assertRaisesRegex(ValueError, 'Vorauswahl von Local Dev ist nicht lesbar'):
+                    r.local_dev_here([('example-api', str(folder))])
+                self.assertFalse(record.exists())                                                       # nothing was started
+        self.fake_local_dev(start_code=3)
+        with patch('builtins.print'), self.assertRaisesRegex(ValueError, 'Local Dev endete mit Code 3'):
+            r.local_dev_here([('example-api', str(folder))])
+        with patch('builtins.print'), patch.object(r.subprocess, 'call', side_effect=KeyboardInterrupt), self.assertRaisesRegex(ValueError, 'Abgebrochen'):
+            r.local_dev_here([('example-api', str(folder))])
 
     def test_local_ai_that_is_not_set_up_is_reported_instead_of_started(self):
         screen, calls = self.switches(local=None, keys=('2', 'x', 'q'))

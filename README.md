@@ -64,7 +64,7 @@ Namen des Workspaces auf dem Schreibtisch. Ein Doppelklick startet den Workspace
   und zueinander passende Paare angeboten. Ist eine gewählt, startet der Workspace **zusätzlich** ein Terminal **Local Dev** im
   **ersten lokalen Repository der Auswahl**, als letzter Split neben dessen Agent-Terminals. Es startet den lokalen Modellserver
   und darauf die CLI, ohne Rückfragen. Das gilt für **Starten**, den Schreibtisch-Shortcut und Quick-Öffnen (dort mit dem ersten
-  angekreuzten Repository), nicht für SSH-Hosts. Local Dev macht dabei, was es immer macht, z. B. speicherintensive Apps wie Chrome
+  angekreuzten Repository), nicht für SSH-Hosts (dort steuert das Kontrollterminal des SSH-Fensters Local Dev des Hosts, siehe unten). Local Dev macht dabei, was es immer macht, z. B. speicherintensive Apps wie Chrome
   schließen (einstellbar, siehe `local-dev/README.md`); gestoppt wird wie bisher über Local Dev (Toggle). Die Zeile zeigt „Local Dev ✓“.
   Ein gespeicherter Eintrag, den es nicht mehr gibt, bleibt im Menü als „(nicht verfügbar)“ stehen und wird nicht stillschweigend
   gelöscht. Im Terminal: `./VibeCode\ Workspace.command save … --local-dev-provider=P --local-dev-model=M --local-dev-framework=F`
@@ -355,7 +355,7 @@ Modulordner, verschwinden seine Einträge; ein neues Modul braucht nur einen Ord
 | Feature | Beschreibung |
 |---------|-------------|
 | **Wachhalten** | Hält den Mac per `caffeinate` wach, bis der Timer abläuft oder du den Modus ausschaltest |
-| **Kontrollterminal** | Menü zum manuellen Ein-/Ausschalten und für Timer, dazu Schalter für Local AI (Taste `2` startet wie **Starten** im Fenster, in einem neuen Terminal), Tailscale, SSH und die Codex-App |
+| **Kontrollterminal** | Menü zum manuellen Ein-/Ausschalten und für Timer, dazu Schalter für Local AI (Taste `2` startet wie **Starten** im Fenster, in einem neuen Terminal), Tailscale, SSH und die Codex-App. In einem **SSH-Fenster** steuert es den Host (siehe „Den anderen Mac aus einem SSH-Fenster steuern“) |
 | **SSH zum Remote-Mac** | Speichert das Ziel einmalig, prüft die Erreichbarkeit und verbindet |
 
 **Hauptdateien:**
@@ -473,6 +473,18 @@ Das Repository muss bereits auf dem Server liegen. Dort müssen Git, `/bin/bash`
 VS Code öffnet die **Remote-Dateien**: Änderungen der Agenten erscheinen dadurch in der normalen **Quellcodeverwaltung/Git-Ansicht** dieses Fensters, einschließlich Diffs, Staging und Commits. Das entspricht dem [VS-Code-Modell für Remote SSH](https://code.visualstudio.com/docs/remote/ssh).
 
 Lokale Projekte einer Auswahl öffnen zusammen in einem lokalen Fenster; Remote-Projekte werden **pro SSH-Host** in einem weiteren Fenster zusammengefasst. Eine andere Auswahl öffnet ein neues Fenster, statt das offene zu ersetzen (lokal wie auf demselben Host); dieselbe Auswahl holt ihr Fenster nach vorne. Dasselbe Repository lässt sich als lokales und als Remote-Projekt getrennt eintragen und auswählen. Die Workspace-Dateien liegen unter `~/.vibe-workspaces/`, pro Auswahl eine, lokal z. B. `Vibe-Session - api+web.code-workspace`, für SSH z. B. `Vibe-Session-SSH-spark - api+web.code-workspace`. Nicht mehr benötigte Dateien kannst du dort löschen. Mehrere lokale Fenster haben je ein Kontrollterminal, aber nur das erste bietet die Schalter (Wachhalten, Mobil, Tailscale, SSH); die weiteren zeigen nur **Freigabe**. Das macOS-Kontrollterminal für Wachhalten startet nur im lokalen Workspace; es ist separat über „Wachhalten“ erreichbar.
+
+**Den anderen Mac aus einem SSH-Fenster steuern.** Ein SSH-Fenster auf einem Mac (z. B. dem Studio) bekommt wie ein lokales Fenster das Terminal
+**„VibeCode · Wachhalten“**, es läuft aber **auf dem Host** und wirkt darum auf dessen Wachhalten, Local AI und Codex-App, nicht auf deinen Laptop.
+Es zeigt oben den Namen des Hosts und hat **1** Wachhalten, **2** Local AI, **m** Mobil, **t** Timer und die Agenten dieses Fensters.
+Tailscale (**3**), SSH (**s**) und Freigabe (**4**) gibt es dort bewusst nicht: sie würden die Verbindung trennen, über die du gerade arbeitest.
+Wachhalten **aus** und jeder Timer, der es ausschaltet, fragen vorher nach, weil der Host dann einschlafen und das Fenster trennen kann. **2** startet Local Dev bei ausgeschaltetem Local AI
+**in diesem Terminal**, mit der Vorauswahl des Hosts (Local Dev → Einstellen… dort) und dem ersten Projekt des Fensters, ohne Rückfragen: die
+Dialoge des Starters würden sonst auf dem Bildschirm des Hosts erscheinen. Die CLI übernimmt das Terminal; beendest du sie, kommt das Menü zurück
+und der Modellserver läuft weiter. Ist Local AI an, stoppt **2** es.
+Voraussetzung: auf dem Host liegt dieses Repository in einer aktuellen Version und die App lief dort mindestens einmal (sie schreibt ihren Ort in
+`~/.config/vibecode-workspace/home`, den das Terminal liest). Sonst zeigt es den Grund und lässt eine Shell offen; auf einem Linux-Host schließt es sich still.
+Es nimmt kein `control.lock`: das Terminal eines eigenen Fensters auf dem Host behält seine Schalter.
 
 Browser-Tabs werden wie bisher pro Projekt konfiguriert. Remote-URLs wie `http://localhost:5173` werden über [VS Codes Portweiterleitung](https://code.visualstudio.com/api/advanced-topics/remote-extensions#forwarding-localhost) in den eingebetteten Tab geladen. So dürfen mehrere Hosts denselben Server-Port nutzen. Die gebündelte Erweiterung läuft lokal und wird durch den Launcher installiert; eine separate Installation dieser Erweiterung auf dem Server ist nicht erforderlich.
 

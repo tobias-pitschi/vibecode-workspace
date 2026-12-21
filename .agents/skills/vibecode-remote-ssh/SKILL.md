@@ -197,6 +197,25 @@ own check; anything else belongs to the remote command.
   paths, <= 50 windows) and anything else is dropped, never repaired. A host that does not answer **clears** its cached windows (repositories stay): "not
   reachable" must not show a window as open. `remote-hosts.py sessions CONFIG` prints `label<TAB>name<TAB>URI` from the cache only (no SSH). Verified with a
   real pseudo-terminal (start shared, key 4 off/on, hangup removes the file, exit 0) and real helper processes in `ps`; **not verified:** two real Macs.
+- **Controlling the other Mac from its SSH window** (`remote.py remote-control`; the launcher adds the task `VibeCode · Wachhalten` to every SSH
+  window, `type: shell`, runs ON the host via Remote-SSH): it is `control_loop(..., attached=True)`, so it shows only [1] Wachhalten, [2] Local AI,
+  [m] Mobil, [t] Timer and the window's agents, with this Mac's name in the header. [3] Tailscale, [s] SSH and [4] sharing are refused (they would cut
+  the connection the window runs on) and `tailscale_state()` / `ssh_listening()` are not even read. It is **its own command word**, not a flag: a host
+  checkout that predates it fails loudly instead of showing the full menu with the Tailscale/SSH keys over the connection. It takes **no
+  `control.lock`** (the host usually has a local window whose terminal holds it; a second holder would turn that one into `share_loop`), skips the
+  start-up `install(only_if_loaded=True)` / `save_settings()` of `control()` and writes no share file; switching wake **on** (and the timer) still calls
+  `install()`, i.e. `launchctl bootstrap gui/<uid>` from an SSH session, exactly as locally. Wachhalten **off** asks `[j/N]`, and so do timer options 1-3
+  (each ends in AUS, and nothing can wake the host from the laptop); option 4 and `b` do not. **[2] with Local AI off is `local_dev_here()`**: the
+  launcher's `start` opens `choose from list` dialogs through osascript on the host's own screen, which nobody sees, so it runs in this terminal with
+  `launcher.zsh --current` (the host's saved provider/model/CLI), the window's first project and all four `LOCAL_DEV_*` set plus
+  `LOCAL_DEV_OPEN_IN=terminal`; the CLI takes the terminal until it ends, the server stays up, and a non-zero exit is shown (`Fehler: …`) so the
+  output stays readable. Stopping is the normal `--stop`. The launcher's command is a fixed string with nothing of the laptop in it: it exits silently
+  unless `uname` is Darwin, reads `$HOME/.config/vibecode-workspace/home` (written by `refresh_home`) for the host's checkout, runs
+  `python3 "$h/remote/remote.py" remote-control && exit 0`, otherwise prints why and `exec bash -l`. Env is only `VIBECODE_WORKSPACE_PROJECTS` (host paths);
+  never pass `VIBECODE_REMOTE_DIR` or the share values (laptop values). Tests: `tests/test_remote.py` (`attached`, `fake_local_dev`) and
+  `tests/terminals.test.js` (runs the real command against a fake `$HOME`, `python3` and `uname`). **Not verified:** a real second Mac; `launchctl`
+  and Apple events (Chrome quit/restore by Local Dev, `[m]` quitting the Codex app via `quit_apps`; the redraw's `app_running` only reads `NSRunningApplication`, no Apple event) from a Remote-SSH terminal may hit macOS Automation (TCC) prompts or denials on the host's screen, and the first start may hang until someone approves;
+  whether `python3` resolves to a 3.9+ interpreter in the host's `bash -l`.
 - The host string must be written identically in `ssh.json`, `known_hosts` (`join` pins that exact string) and `remote-hosts.json`
   (repo search; the window prefills it from the saved target). Remote projects are named `<folder> [SSH: <host>]`, so changing the host
   renames them and saved workspaces show them as missing.

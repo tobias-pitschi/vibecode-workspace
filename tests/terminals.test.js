@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { runJxa } = require('./jxa');
 
 const root = path.resolve(__dirname, '..');
@@ -740,9 +740,10 @@ test('workspaces group remote repos by SSH host with matching Git folders and te
     assert.equal(local.tasks.tasks.at(-1).label, 'VibeCode · Wachhalten');
     assert.equal(spark.remoteAuthority, 'ssh-remote+spark');
     assert.deepEqual(spark.folders, [{ name: 'Remote A', uri: a }, { name: 'Remote B', uri: b }]);
-    assert.deepEqual(spark.tasks.tasks.map(task => task.options.cwd), ['/home/user/Repo A#/src #1', '/home/user/B/src #1']);
-    assert.deepEqual(spark.settings['vibecodeWorkspace.autoStartTerminals'].map(terminal => terminal.cwd),
-        [a + '/src%20%231', b + '/src%20%231']);
+    const sparkProject = spark.tasks.tasks.filter(task => task.label !== 'VibeCode · Wachhalten');       // das Kontrollterminal: eigener Test unten
+    assert.deepEqual(sparkProject.map(task => task.options.cwd), ['/home/user/Repo A#/src #1', '/home/user/B/src #1']);
+    assert.deepEqual(spark.settings['vibecodeWorkspace.autoStartTerminals'].filter(terminal => terminal.name !== 'VibeCode · Wachhalten')
+        .map(terminal => terminal.cwd), [a + '/src%20%231', b + '/src%20%231']);
     assert.ok(spark.settings['vibecodeWorkspace.autoStartTerminals'].every(terminal => terminal.shellPath === '/bin/bash'));
     assert.ok(spark.tasks.tasks.every(task => task.options.shell.executable === '/bin/bash'));
     assert.deepEqual(spark.settings['vibecodeWorkspace.autoOpenUrls'], ['http://localhost:5173']);
@@ -754,9 +755,12 @@ test('workspaces group remote repos by SSH host with matching Git folders and te
     const remoteOnly = workspace(files, { selected: ['Remote A'], autoStart: 'false', all: true,
         env: { CONTROL_TERMINAL_ENABLED_VALUE: 'true' } });
     assert.equal(remoteOnly.length, 1);
-    assert.equal(remoteOnly[0].tasks.tasks.length, 1);
-    assert.equal(remoteOnly[0].settings['vibecodeWorkspace.autoStartTerminals'], undefined);
-    assert.equal(remoteOnly[0].settings['vibecodeWorkspace.autoStartTasks'], undefined);
+    assert.deepEqual(remoteOnly[0].tasks.tasks.map(task => task.label), ['Remote A · Codex', 'VibeCode · Wachhalten']);
+    assert.deepEqual(remoteOnly[0].settings['vibecodeWorkspace.autoStartTasks'], ['VibeCode · Wachhalten']);   // ohne Auto-Start nur das Kontrollterminal
+    assert.deepEqual(remoteOnly[0].settings['vibecodeWorkspace.autoStartTerminals'].map(terminal => terminal.name), ['VibeCode · Wachhalten']);
+    const withoutControl = workspace(files, { selected: ['Remote A'], autoStart: 'false', all: true });
+    assert.deepEqual(withoutControl[0].tasks.tasks.map(task => task.label), ['Remote A · Codex']);                // Einstellung aus: kein Kontrollterminal
+    assert.equal(withoutControl[0].settings['vibecodeWorkspace.autoStartTerminals'], undefined);
 });
 
 test('each selection on an SSH host gets its own workspace file, so VS Code opens a new window for it', t => {
@@ -796,7 +800,69 @@ test('--share and --workspace reach the control terminal of local windows only',
     assert.equal(control.options.env.VIBECODE_WORKSPACE_SHARE, '1');
     assert.equal(control.options.env.VIBECODE_WORKSPACE_NAME, "Mein 'Demo'");   // der Name kommt unverändert an (Anzeige, nie Befehl)
     assert.deepEqual(JSON.parse(control.options.env.VIBECODE_WORKSPACE_PROJECTS).map(project => project.name), ['A', 'B']);
-    assert.ok(results[1].tasks.tasks.every(task => task.label !== 'VibeCode · Wachhalten'));   // ein SSH-Fenster hat kein Kontrollterminal
+    const remote = results[1].tasks.tasks.find(task => task.label === 'VibeCode · Wachhalten');
+    assert.deepEqual(Object.keys(remote.options.env), ['VIBECODE_WORKSPACE_PROJECTS']);      // die Freigabe gilt nur für Fenster dieses Macs
+});
+
+test('a window on an SSH host gets a control terminal that runs on the host and carries nothing of this Mac', t => {
+    const files = fixture(t);
+    const host = 'vscode-remote://ssh-remote+studio/home/user/';
+    fs.appendFileSync(files.projects, `Repo A [SSH: studio]\t${host}Repo%20A\nB [SSH: studio]\t${host}B\n`);
+    const results = workspace(files, { selected: ['A', 'Repo A [SSH: studio]', 'B [SSH: studio]'], all: true, env: {
+        CONTROL_TERMINAL_ENABLED_VALUE: 'true', CONTROL_SCRIPT_VALUE: '/local/remote.py', CONTROL_CONFIG_DIR_VALUE: '/local/config/remote',
+        SHARE_VALUE: 'true', SHARE_NAME_VALUE: 'Demo' } });
+    const control = results[1].tasks.tasks.find(task => task.label === 'VibeCode · Wachhalten');
+    assert.equal(control.type, 'shell');
+    assert.equal(control.options.cwd, '/home/user/Repo A');                                    // ohne Ordner kann die Erweiterung keinen Host-URI bilden
+    assert.deepEqual(control.options.shell, { executable: '/bin/bash', args: ['-l', '-c'] });
+    assert.deepEqual(Object.keys(control.options.env), ['VIBECODE_WORKSPACE_PROJECTS']);      // weder Konfigurationsordner noch Freigabe dieses Macs
+    assert.deepEqual(JSON.parse(control.options.env.VIBECODE_WORKSPACE_PROJECTS),
+        [{ name: 'Repo A', path: '/home/user/Repo A' }, { name: 'B', path: '/home/user/B' }]);   // Pfade des Hosts, ohne „[SSH: …]“
+    // Der Befehl sucht die Basis-App über die Datei „home“ des Hosts und startet den eigenen Befehl `remote-control`: nichts von diesem Mac.
+    assert.ok(control.command.includes('"$HOME/.config/vibecode-workspace/home"'));
+    assert.ok(control.command.includes('"$h/remote/remote.py" remote-control && exit 0'));
+    assert.ok(control.command.endsWith('exec bash -l'));                                       // scheitert der Start, bleibt eine Shell mit dem Grund
+    for (const local of ['/local', files.dir, 'Demo']) assert.ok(!JSON.stringify(control).includes(local), local);
+    assert.equal(control.presentation.close, true);
+    const started = results[1].settings['vibecodeWorkspace.autoStartTerminals'].find(terminal => terminal.name === 'VibeCode · Wachhalten');
+    assert.equal(started.cwd, `${host}Repo%20A`);
+    assert.equal(started.shellPath, '/bin/bash');
+    assert.equal(started.close, true);
+    assert.deepEqual(started.env, control.options.env);
+    const local = results[0].tasks.tasks.find(task => task.label === 'VibeCode · Wachhalten');   // das lokale Fenster behält seinen Befehl
+    assert.deepEqual(local.args, ['python3', '/local/remote.py', 'control']);
+    assert.equal(local.options.env.VIBECODE_REMOTE_DIR, '/local/config/remote');
+    assert.equal(local.options.env.VIBECODE_WORKSPACE_SHARE, '1');
+});
+
+test('the command of the SSH control terminal starts remote-control from the home file, and says why when it cannot', t => {
+    const files = fixture(t);
+    fs.appendFileSync(files.projects, 'R [SSH: studio]\tvscode-remote://ssh-remote+studio/home/user/R\n');
+    const control = workspace(files, { selected: ['R [SSH: studio]'], all: true, env: { CONTROL_TERMINAL_ENABLED_VALUE: 'true' } })[0]
+        .tasks.tasks.find(task => task.label === 'VibeCode · Wachhalten');
+    // Der Host: ein eigener HOME mit der Datei „home“ und ein falsches python3, das nur seine Argumente zeigt und mit `code` endet.
+    const run = ({ home = true, script = true, code = 0, system = 'Darwin' }) => {
+        const sandbox = fs.mkdtempSync(path.join(files.dir, 'host-'));
+        fs.mkdirSync(path.join(sandbox, '.config/vibecode-workspace'), { recursive: true });
+        fs.mkdirSync(path.join(sandbox, 'repo/remote'), { recursive: true });
+        fs.mkdirSync(path.join(sandbox, 'bin'));
+        fs.writeFileSync(path.join(sandbox, 'bin/python3'), `#!/bin/sh\necho "ARGS $*"\nexit ${code}\n`, { mode: 0o755 });
+        fs.writeFileSync(path.join(sandbox, 'bin/uname'), `#!/bin/sh\necho ${system}\n`, { mode: 0o755 });
+        if (home) fs.writeFileSync(path.join(sandbox, '.config/vibecode-workspace/home'), `${path.join(sandbox, 'repo')}\n`);
+        if (script) fs.writeFileSync(path.join(sandbox, 'repo/remote/remote.py'), '');
+        return spawnSync('/bin/bash', ['-c', control.command],
+            { env: { HOME: sandbox, PATH: `${path.join(sandbox, 'bin')}:/usr/bin:/bin` }, input: 'exit 7\n', encoding: 'utf8' });
+    };
+    const started = run({});                                                                  // läuft und endet mit 0: das Terminal schließt sich
+    assert.match(started.stdout, /ARGS .*\/repo\/remote\/remote\.py remote-control/);
+    assert.equal(started.status, 0);
+    const failing = run({ code: 1 });                                                         // ältere Version ohne den Befehl: Grund und Shell
+    assert.match(failing.stdout, /Kontrollterminal startet nicht/);
+    assert.equal(failing.status, 7);                                                          // die Shell blieb offen (der Test beendet sie mit 7)
+    const linux = run({ system: 'Linux' });                                                   // ein Linux-Host hat kein Wachhalten: still und sofort zu
+    assert.deepEqual([linux.status, linux.stdout], [0, '']);
+    assert.match(run({ home: false }).stdout, /nicht eingerichtet/);                          // keine Datei „home“: die App lief dort noch nie
+    assert.match(run({ script: false }).stdout, /nicht eingerichtet/);                        // „home“ zeigt auf einen Ordner ohne remote.py
 });
 
 test('full launcher keeps offline remote entries, installs Remote SSH and opens each workspace through LaunchServices', t => {
