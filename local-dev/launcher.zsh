@@ -12,6 +12,8 @@ EXAMPLE_CONFIG="$LOCAL_DEV_DIR/local-ai.example.json"
 STATE_DIR="${LOCAL_DEV_STATE_DIR:-$LOCAL_DEV_DIR/.local-ai-state}"
 LOG_FILE="${LOCAL_DEV_LOG_FILE:-$LOCAL_DEV_DIR/local-ai.log}"
 APP_MANAGEMENT_ENABLED="${LOCAL_DEV_MANAGE_APPS:-1}"
+WORKSPACE_LAUNCHER="${LOCAL_DEV_WORKSPACE_LAUNCHER:-$PROJECT_ROOT/workspaces/VibeCode Workspace.command}"
+OPEN_IN=terminal
 
 export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
@@ -1904,6 +1906,52 @@ select_start_profiles() {
     ui_ok "Fuer diesen Start: $SOURCE_NAME → $MODEL → $FRAMEWORK_NAME"
 }
 
+# Wo die CLI laeuft: im Terminal-Fenster oder in einem VS-Code-Fenster des Repositories. Die Basis-App oeffnet das Fenster und startet
+# Local Dev in dessen Terminal (--local-dev). LOCAL_DEV_OPEN_IN=vscode|terminal ueberspringt die Frage. Keine Frage in einem
+# VS-Code-Terminal (dort laeuft man schon), ohne Dialog oder Basis-App und bei einem Start, dessen Antworten alle vorgegeben sind.
+select_open_target() {
+    OPEN_IN=terminal
+    [[ "${TERM_PROGRAM:-}" != vscode && -x "$WORKSPACE_LAUNCHER" ]] || return 0
+    local requested="${LOCAL_DEV_OPEN_IN:-}"
+    if [[ -z "$requested" ]]; then
+        [[ -z "${LOCAL_DEV_PROVIDER:-}" || -z "${LOCAL_DEV_MODEL:-}" || -z "${LOCAL_DEV_FRAMEWORK:-}" || -z "${LOCAL_DEV_REPOSITORY_PATH:-}" ]] || return 0
+        resolve_app_commands
+        [[ -n "$OSASCRIPT_BIN" && -x "$OSASCRIPT_BIN" ]] || return 0
+        local remembered_file="$STATE_DIR/open-in.txt" default="VS Code"
+        [[ -s "$remembered_file" && "$(<"$remembered_file")" == terminal ]] && default="Dieses Terminal"
+        choose_start_item 'Wo soll Local Dev geoeffnet werden?' "$default" "VS Code" "Dieses Terminal" || return 1
+        requested=vscode
+        [[ "$CHOSEN_PROFILE" == "Dieses Terminal" ]] && requested=terminal
+        mkdir -p "$STATE_DIR"
+        printf '%s\n' "$requested" > "$remembered_file"
+        chmod 600 "$remembered_file"
+    fi
+    if [[ "$requested" == vscode ]]; then OPEN_IN=vscode; fi
+    return 0
+}
+
+# Das Repository als VS-Code-Fenster oeffnen; das Terminal darin startet Local Dev mit genau dieser Auswahl.
+# Nur Repositories, die die Basis-App kennt (--list-paths), sonst gibt es nichts zu oeffnen.
+open_in_editor() {
+    local directory="${SELECTED_WORKING_DIRECTORY:-$(resolve_working_directory)}"
+    local project_name project_path canonical name=""
+    while IFS=$'\t' read -r project_name project_path; do
+        [[ -d "$project_path" ]] || continue
+        canonical="$(cd "$project_path" 2>/dev/null && pwd -P)" || continue
+        if [[ "$canonical" == "$directory" ]]; then name="$project_name"; break; fi
+    done < <("$WORKSPACE_LAUNCHER" --list-paths 2>/dev/null)
+    if [[ -z "$name" ]]; then
+        ui_warn "${directory:t} ist in VibeCode kein bekanntes Projekt; starte im Terminal"
+        return 1
+    fi
+    ui_step "Oeffne $name in VS Code (Local Dev startet im Terminal des Fensters)"
+    "$WORKSPACE_LAUNCHER" --project "$name" --local-dev "$ACTIVE_SOURCE" "$MODEL" "$ACTIVE_FRAMEWORK" || {
+        ui_warn "VS Code liess sich nicht oeffnen; starte im Terminal"
+        return 1
+    }
+    log "Local Dev in VS Code geoeffnet: $name ($ACTIVE_SOURCE, $MODEL, $ACTIVE_FRAMEWORK)"
+}
+
 check_framework_compatibility() {
     profiles_are_compatible "$FRAMEWORK_ADAPTER" "$SOURCE_TYPE" "$PROTOCOL" && return 0
     if [[ "$FRAMEWORK_ADAPTER" == "codex" ]]; then
@@ -2373,9 +2421,13 @@ main() {
                 ui_warn "Start abgebrochen; es wurde nichts gestartet"
                 return 0
             fi
-            if ! select_start_profiles; then
+            if ! select_start_profiles || ! select_open_target; then
                 ui_warn "Start abgebrochen; es wurde nichts gestartet"
                 return 0
+            fi
+            if [[ "$OPEN_IN" == vscode ]]; then
+                check_framework_compatibility
+                if open_in_editor; then return 0; fi
             fi
             show_dashboard
             check_framework_compatibility

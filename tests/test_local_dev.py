@@ -460,6 +460,77 @@ class LocalDevLauncherTests(unittest.TestCase):
             finally:
                 self.stop_started_server(pid_file)
 
+    def open_target_environment(self, directory: Path, launcher_lines: str):
+        """Ollama-Start mit einer unechten Basis-App, die ihre Aufrufe aufzeichnet (`--list-paths` kennt `demo`)."""
+        config, data, environment, pid_file = self.ollama_start_fixture(directory)
+        calls = directory / "app-calls.txt"
+        app = directory / "fake-app"
+        app.write_text(f'#!/bin/sh\n[ "$1" = --list-paths ] && {{ {launcher_lines}; exit 0; }}\nprintf "%s\\n" "$*" >> "{calls}"\n')
+        app.chmod(0o755)
+        environment.update({"LOCAL_DEV_WORKSPACE_LAUNCHER": str(app), "TERM_PROGRAM": "test-terminal"})
+        return config, environment, pid_file, calls
+
+    def test_local_dev_opens_in_vscode_through_the_base_app_when_chosen(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, environment, pid_file, calls = self.open_target_environment(
+                directory, f'printf "demo\\t%s\\n" "{directory}/repo"')
+            environment["LOCAL_DEV_OPEN_IN"] = "vscode"
+            try:
+                result = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(calls.read_text().strip(), "--project demo --local-dev ollama qwen:7b opencode")
+                self.assertNotIn("OPENCODE", result.stdout)                                      # die CLI startet erst im Terminal des VS-Code-Fensters
+                self.assertFalse((directory / "serve-env.txt").exists())                         # und Ollama ebenfalls erst dort
+                self.assertFalse(pid_file.exists())
+            finally:
+                self.stop_started_server(pid_file)
+
+    def test_local_dev_stays_in_the_terminal_when_the_repository_is_unknown_or_vscode_is_the_current_terminal(self):
+        for label, known, extra in (("unknown repository", False, {}), ("already inside VS Code", True, {"TERM_PROGRAM": "vscode"})):
+            with self.subTest(label), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                listing = f'printf "demo\\t%s\\n" "{directory}/repo"' if known else "true"
+                config, environment, pid_file, calls = self.open_target_environment(directory, listing)
+                environment.update({"LOCAL_DEV_OPEN_IN": "vscode", **extra})
+                try:
+                    result = self.run_launcher(config, "start", extra_environment=environment)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(calls.exists())                                             # die Basis-App wurde nicht zum Oeffnen aufgerufen
+                    self.assertIn('"model":"ollama/qwen:7b"', result.stdout)                      # die CLI lief im aktuellen Terminal
+                    self.assertEqual("kein bekanntes Projekt" in result.stdout, not known)
+                finally:
+                    self.stop_started_server(pid_file)
+
+    def test_start_asks_where_to_open_and_remembers_the_answer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, environment, pid_file, calls = self.open_target_environment(
+                directory, f'printf "demo\\t%s\\n" "{directory}/repo"')
+            fake_osascript = directory / "fake-osascript"
+            fake_osascript.write_text('#!/bin/sh\n/bin/cat >/dev/null\nprintf "%s\\n" "$*" >> "$ASKED"\nprintf "%s\\n" "$FAKE_ANSWER"\n')
+            fake_osascript.chmod(0o755)
+            environment.pop("LOCAL_DEV_MODEL")                                                   # sonst waeren alle Antworten vorgegeben: keine Frage
+            environment.update({"LOCAL_DEV_OSASCRIPT_BIN": str(fake_osascript), "ASKED": str(directory / "asked.txt")})
+            remembered = directory / "state" / "open-in.txt"
+            try:
+                environment["FAKE_ANSWER"] = "VS Code"
+                result = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Wo soll Local Dev geoeffnet werden?", (directory / "asked.txt").read_text())
+                self.assertIn("--project demo --local-dev ollama qwen:7b opencode", calls.read_text())
+                self.assertEqual(remembered.read_text().strip(), "vscode")
+
+                calls.unlink()
+                environment["FAKE_ANSWER"] = "Dieses Terminal"
+                result = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(calls.exists())
+                self.assertIn('"model":"ollama/qwen:7b"', result.stdout)
+                self.assertEqual(remembered.read_text().strip(), "terminal")
+            finally:
+                self.stop_started_server(pid_file)
+
     def test_ollama_server_env_rejects_foreign_names_and_values(self):
         with tempfile.TemporaryDirectory() as temp:
             config, data, environment, _ = self.ollama_start_fixture(Path(temp))
@@ -735,6 +806,7 @@ class LocalDevLauncherTests(unittest.TestCase):
             fake_osascript.write_text(
                 """#!/bin/sh
 script_body=$(/bin/cat)
+if printf '%s' "$*" | /usr/bin/grep -q 'Wo soll Local Dev'; then printf 'Dieses Terminal\n'; exit 0; fi
 if printf '%s' "$*" | /usr/bin/grep -q 'Welches AI-Hosting'; then
     printf 'test-api-alt\n'
 elif printf '%s' "$*" | /usr/bin/grep -q 'Welche CLI'; then
@@ -879,6 +951,7 @@ fi
             fake_osascript.write_text(
                 """#!/bin/sh
 script_body=$(/bin/cat)
+if printf '%s' "$*" | /usr/bin/grep -q 'Wo soll Local Dev'; then printf 'Dieses Terminal\n'; exit 0; fi
 if printf '%s' "$script_body" | /usr/bin/grep -q 'incognito: false'; then
     printf '{"incognito":false,"windows":[]}\n'
 elif printf '%s' "$script_body" | /usr/bin/grep -q 'hasIncognitoWindow'; then
@@ -1076,6 +1149,7 @@ printf '1' > "$FAKE_APP_RUNNING_FILE"
             fake_osascript.write_text(
                 """#!/bin/sh
 script_body=$(/bin/cat)
+if printf '%s' "$*" | /usr/bin/grep -q 'Wo soll Local Dev'; then printf 'Dieses Terminal\n'; exit 0; fi
 if printf '%s' "$script_body" | /usr/bin/grep -q 'stringWithContentsOfFileEncodingError'; then
     printf '%s\n' "$4" > "$FAKE_RESTORE_LOG"
     printf '%s\n' "$FAKE_RESTORE_STATUS"

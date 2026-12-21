@@ -28,6 +28,14 @@ VibeCode wartet bis zu 60 Sekunden auf die gesicherten Fenster. Fertig ist Chrom
 
 Fehlen Fenster oder Tabs, prüfe in Chrome die **Tabgruppen** und **Verlauf → Kürzlich geschlossen**. Die private URL-Sicherung bleibt unter `local-dev/.local-ai-state/chrome-windows.json` erhalten. Solange die gespeicherten URLs nicht wieder in ihren Fenstern vorliegen, lässt VibeCode Chrome beim nächsten Start offen. Nach erfolgreicher Prüfung löscht es die Sicherung. Falls du die fehlenden Tabs bewusst geschlossen hast, kannst du die Sicherungsdatei bei gestoppter KI selbst entfernen.
 
+## Terminal oder VS Code
+
+Beim Start fragt der Launcher nach Repository, Hosting, Modell und CLI und danach **„Wo soll Local Dev geöffnet werden?“**: in **VS Code** oder in **diesem Terminal**. Die letzte Antwort ist vorausgewählt (zuerst VS Code). Bei VS Code öffnet die Basis-App das Repository als Fenster und startet Local Dev im Terminal dieses Fensters, wie bei einem Workspace mit Local Dev (siehe unten); das Terminal-Fenster schließt sich danach. Die Antwort steht in `.local-ai-state/open-in.txt`.
+
+- `LOCAL_DEV_OPEN_IN=vscode` oder `terminal` überspringt die Frage.
+- Keine Frage gibt es in einem VS-Code-Terminal (dort läuft man schon), ohne Dialog, ohne Basis-App und bei einem Start, dessen vier Werte (`LOCAL_DEV_PROVIDER`, `_MODEL`, `_FRAMEWORK`, `_REPOSITORY_PATH`) alle vorgegeben sind, also im Terminal eines Workspaces.
+- Nur Repositories, die die Basis-App kennt (`--list-paths`), lassen sich so öffnen. Bei einem unbekannten Repository, einem Fehler beim Öffnen oder einer unpassenden CLI/Provider-Kombination läuft der Start im Terminal weiter bzw. bricht mit der gewohnten Meldung ab.
+
 ## Im Workspace
 
 Ein gespeicherter Workspace kann Anbieter, Modell und CLI mitbringen (Fenster → **Workspace anlegen…** → Auswahlmenü **Local Dev**).
