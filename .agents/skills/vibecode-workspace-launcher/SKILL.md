@@ -38,6 +38,14 @@ changing behaviour — several of these look like obvious one-liners and are not
   `tests/launcher-projects.test.js`).
   They drive the real JXA code with scripted dialog answers, so **adding a dialog to the
   wizard breaks every scripted answer array** — update the answers in the tests too.
+- **Codex auto-resume.** Local tasks whose command has the generated form `if command -v codex … then [CODEX_HOME=… ]exec codex …`
+  are rewritten at launch to `exec python3 '<workspaces/codex-auto-resume.py>' …` (`CODEX_WRAPPER_VALUE`); saved presets stay as they
+  are, SSH tasks and other commands are never touched. Off (no `codex-auto-resume` file in the config folder) the wrapper just
+  `execvp`s codex. On, it finds its session by folder and start time in `$CODEX_HOME/sessions`, reads `token_count.rate_limits`
+  (`rate_limit_reached_type`, `used_percent`, `resets_at`, `window_minutes` ≥ 1 day = weekly) and `error` events with
+  `usage_limit_reached`, then kills the TUI and runs `codex resume <flags> <id> <prompt>`. The interactive TUI cannot be typed into
+  from outside, which is why it restarts. Never verified against a real limit hit: the field names come from the Codex binary and
+  normal rollouts. Tests: `tests/test_codex_auto_resume.py` (fake `codex` on PATH, temp `CODEX_HOME`).
 - Syntax-check shell and embedded JXA before trusting a change:
   ```bash
   zsh -n "workspaces/VibeCode Workspace.command"

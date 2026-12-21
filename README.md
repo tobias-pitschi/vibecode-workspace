@@ -295,8 +295,23 @@ Der Bereich **Agenten** zeigt in einer Zeile, was Claude Code und Codex gerade t
 
 - **Woher das kommt:** aus den Verlaufsdateien der Agenten (`~/.claude/projects`, `~/.codex/sessions`, plus `$CODEX_HOME` und
   `$CLAUDE_CONFIG_DIR`; mit `VIBECODE_CLAUDE_PROJECTS` / `VIBECODE_CODEX_SESSIONS` ersetzbar). Gelesen wird nur das Ende jeder Datei
-  der letzten 3 Stunden, ausgegeben werden nur Agent, Ordner, Branch, Zustand und Alter, **nie Nachrichtentext**. An deinen Agenten ändert
-  sich nichts (keine Hooks, keine Einstellungen).
+  der letzten 3 Stunden, ausgegeben werden nur Agent, Ordner, Branch, Zustand und Alter, **nie Nachrichtentext**. Der Überblick ändert
+  nichts an deinen Agenten (keine Hooks, keine Einstellungen); nur der Schalter unten schreibt auf Klick eine Einstellung.
+- **Claude Code: nach dem Limit selbst weitermachen.** Die Zeile schaltet Claude Codes eigene Einstellung `autoContinueAtUsageLimit`
+  in `~/.claude/settings.json` (oder unter `$CLAUDE_CONFIG_DIR`). Ist sie an, wartet Claude Code bei einem claude.ai-Nutzungslimit im offenen
+  Fenster und macht nach dem Reset selbst weiter (ab Claude Code 2.1.234, nur mit claude.ai-Anmeldung; Standard: an). **Ausschalten** schreibt
+  `false`, **Einschalten** entfernt den Schlüssel wieder, dann gilt Claude Codes Standard. Alle anderen Einstellungen bleiben unberührt; eine
+  nicht lesbare `settings.json` wird nie überschrieben. Auf der Kommandozeile: `vibecode settings auto-continue on|off`. Claude Code
+  wartet dabei von sich aus nicht auf ein Limit, das erst in mehr als 24 Stunden zurückgesetzt wird (Wochenlimit).
+- **Codex: nach dem 5-Stunden-Limit / auch nach dem Wochenlimit.** Codex hat keine solche Einstellung, deshalb starten lokale
+  Codex-Terminals über `workspaces/codex-auto-resume.py` (Standard: aus; dann ruft er nur `codex` auf). Ist der Schalter an, sucht der
+  Wrapper die Verlaufsdatei genau dieses Terminals (`$CODEX_HOME/sessions`, passender Ordner und Startzeit, nie `--last`) und liest mit.
+  Schreibt Codex dort ein Limit, wartet er bis zum mitgeschriebenen Reset (`resets_at`), beendet das hängende Codex und startet im selben
+  Terminal `codex resume <id> "Setze die bisherige Aufgabe fort."`. Am Zeitfenster (`window_minutes`) erkennt er, welches Limit es war:
+  nach dem 5-Stunden-Limit geht es immer weiter, nach dem Wochenlimit nur mit dem zweiten Schalter, dann auch nach Tagen. Ein neuer
+  Turn nach dem Limit (du hast weitergetippt) bricht das Warten ab; höchstens drei Fortsetzungen in Folge. Gilt für Terminals, die nach
+  dem Einschalten starten, nicht auf SSH-Hosts. Kommandozeile: `vibecode settings codex-auto-resume on|off` und
+  `vibecode settings codex-auto-resume-weekly on|off`. Noch nicht an einem echten Limit erprobt.
 - **Zustände (geschätzt):** ● arbeitet · ○ fertig, wartet auf dich · ◐ ein Befehl läuft oder wartet auf Freigabe · ◌ unklar, seit
   längerem still. Es ist ein Schnappschuss, kein Live-Monitor: **Aktualisieren** liest neu.
 - **Nur deine Projekte:** angezeigt werden Sitzungen, deren Ordner in einem bekannten Projekt liegt (der längste passende Pfad gewinnt).

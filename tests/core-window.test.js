@@ -1026,6 +1026,45 @@ test('Übersicht: der Agenten-Bereich steht gleich unter den Workspaces und fass
     assert.ok(!broken.some((row) => row.title === 'Claude Code und Codex'));
 });
 
+test('Übersicht: Claude Code „nach dem Limit selbst weitermachen“ steht im Agenten-Bereich und schaltet um', () => {
+    const rows = (agents, autoContinue) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(Object.assign({}, STATE, { agents: ${JSON.stringify(agents)},
+        settings: { wake: null, autoContinue: ${JSON.stringify(autoContinue)} } })));`));
+    const item = (list) => list.find((row) => row.type === 'item' && /nach dem Limit selbst weitermachen/.test(row.title));
+    const on = rows(AG([]), { enabled: true });
+    assert.deepEqual(on.filter((row) => row.type === 'section').map((row) => row.text).slice(0, 2), ['Workspaces', 'Agenten']);
+    assert.ok(on.indexOf(item(on)) > on.findIndex((row) => row.title === 'Claude Code und Codex'));         // unter der Agentenzeile
+    assert.equal(item(on).level, 'ok');
+    assert.deepEqual(item(on).buttons.map((b) => [b.label, b.action]), [['Ausschalten', { action: 'setting', name: 'auto-continue', enabled: false }]]);
+    const off = item(rows(AG([]), { enabled: false }));
+    assert.equal(off.level, 'off');
+    assert.deepEqual(off.buttons.map((b) => [b.label, b.action]), [['Einschalten', { action: 'setting', name: 'auto-continue', enabled: true }]]);
+    const broken = item(rows(AG([]), { enabled: null, error: 'Claude Code: settings.json lässt sich nicht lesen' }));
+    assert.equal(broken.level, 'warn');
+    assert.deepEqual(broken.buttons, []);                                                                   // nichts zum Umschalten, solange die Datei unlesbar ist
+    assert.equal(item(rows(AG([]), null)), undefined);                                                      // ohne Claude-Ordner keine Zeile
+    assert.equal(item(rows(AG([], { error: 'Agenten: Exit 2' }), { enabled: true })).level, 'ok');          // auch bei einem Scan-Fehler bedienbar
+    assert.equal(item(rows({ available: false, sessions: [] }, { enabled: true })), undefined);            // ohne Agenten-Bereich keine Zeile
+});
+
+test('Übersicht: Codex „nach dem 5-Stunden-Limit“ steht unter der Claude-Zeile, das Wochenlimit erst, wenn es an ist', () => {
+    const rows = (codexAutoResume) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(Object.assign({}, STATE, { agents: ${JSON.stringify(AG([]))},
+        settings: { wake: null, autoContinue: { enabled: true }, codexAutoResume: ${JSON.stringify(codexAutoResume)} } })));`));
+    const titles = (list) => list.filter((row) => row.type === 'item').map((row) => row.title);
+    const off = rows({ enabled: false });
+    const fromAgents = (list) => titles(list).slice(titles(list).indexOf('Claude Code und Codex'));
+    assert.deepEqual(fromAgents(off).slice(0, 4), ['Claude Code und Codex', 'Claude Code: nach dem Limit selbst weitermachen',
+        'Codex: nach dem 5-Stunden-Limit selbst weitermachen', 'Local Dev']);             // aus: keine Wochen-Zeile
+    const codex = (list) => list.find((row) => row.title === 'Codex: nach dem 5-Stunden-Limit selbst weitermachen');
+    const weekly = (list) => list.find((row) => row.title === 'Codex: auch nach dem Wochenlimit');
+    assert.equal(codex(off).level, 'off');
+    assert.deepEqual(codex(off).buttons.map((b) => [b.label, b.action]), [['Einschalten', { action: 'setting', name: 'codex-auto-resume', enabled: true }]]);
+    const on = rows({ enabled: true, weekly: false });
+    assert.deepEqual(codex(on).buttons.map((b) => b.action.enabled), [false]);
+    assert.deepEqual(weekly(on).buttons.map((b) => [b.label, b.action]), [['Einschalten', { action: 'setting', name: 'codex-auto-resume-weekly', enabled: true }]]);
+    assert.equal(weekly(rows({ enabled: true, weekly: true })).level, 'ok');
+    assert.equal(codex(rows(null)), undefined);
+});
+
 test('Agenten-Dialog: Zeilen mit Zustand, Projekt, Agent, Branch und Alter; mehr als zwölf werden gekürzt', () => {
     const text = (model) => JSON.parse(widgets(`return JSON.stringify(agentsText(${JSON.stringify(model)}));`));
     const local = [SESSION('working', { age: 4 }), SESSION('ready', { project: 'beta', agent: 'codex', branch: '', age: 600 }),

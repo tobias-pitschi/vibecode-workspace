@@ -552,6 +552,52 @@ def wake_state():
         return {'enabled': None, 'text': f'Wachhalten-Status nicht lesbar: {exc}', 'level': 'warn'}
 
 
+AUTO_CONTINUE_KEY = 'autoContinueAtUsageLimit'
+
+
+def claude_settings_file():
+    """Claude Code's user settings. Resolved, so a settings.json that is a symlink (dotfiles) is rewritten in place, not replaced."""
+    return (Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').expanduser() / 'settings.json').resolve()
+
+
+def read_claude_settings(file):
+    try:
+        data = json.loads(file.read_text(encoding='utf-8')) if file.exists() else {}
+        if not isinstance(data, dict):
+            raise ValueError('kein JSON-Objekt')
+    except (ValueError, OSError) as exc:
+        raise ValueError(f'{file.name} lässt sich nicht lesen ({exc}). Die Datei wurde nicht verändert.')
+    return data
+
+
+def auto_continue_state():
+    """Claude Code waits at a usage limit and continues on its own unless the user settings say false (documented default: on).
+
+    None = no Claude Code folder on this Mac; otherwise {'enabled': bool} or {'enabled': None, 'error': text}."""
+    file = claude_settings_file()
+    if not file.parent.is_dir():
+        return None
+    try:
+        return {'enabled': read_claude_settings(file).get(AUTO_CONTINUE_KEY) is not False}
+    except ValueError as exc:
+        return {'enabled': None, 'error': f'Claude Code: {exc}'}
+
+
+def codex_auto_resume_file():
+    """Exists = Codex terminals continue after the 5-hour limit, content `weekly` = also after the weekly one
+    (workspaces/codex-auto-resume.py reads the same file)."""
+    return config_dir() / 'codex-auto-resume'
+
+
+def codex_auto_resume_state():
+    file = codex_auto_resume_file()
+    try:
+        weekly = file.read_text(encoding='utf-8').strip() == 'weekly'
+    except OSError:
+        return {'enabled': False, 'weekly': False}
+    return {'enabled': True, 'weekly': weekly}
+
+
 def local_dev_rows(output):
     """Parse the local-dev module's tab-separated list (nine fields per combination); anything else it prints is ignored."""
     options = []
@@ -708,6 +754,23 @@ def setting_action(name, enabled):
         result = call_module('remote', ['on' if enabled else 'off'], timeout=30)
         if result['code']:
             raise ValueError(result['err'] or result['out'] or 'Wachhalten konnte nicht geändert werden.')
+    elif name == 'auto-continue':
+        # "On" removes the key instead of writing true: absent is Claude Code's own default (on), so the flag is never forced.
+        file = claude_settings_file()
+        data = read_claude_settings(file)
+        if enabled:
+            data.pop(AUTO_CONTINUE_KEY, None)
+        else:
+            data[AUTO_CONTINUE_KEY] = False
+        atomic_write(file, json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+    elif name == 'codex-auto-resume':
+        if enabled:
+            atomic_write(codex_auto_resume_file(), 'on\n')
+        else:
+            codex_auto_resume_file().unlink(missing_ok=True)
+    elif name == 'codex-auto-resume-weekly':                 # "an" schaltet das Fortsetzen mit ein, "aus" lässt das 5-Stunden-Limit an
+        if enabled or codex_auto_resume_file().exists():
+            atomic_write(codex_auto_resume_file(), 'weekly\n' if enabled else 'on\n')
     elif name == 'share-all':
         store = read_store()
         if enabled:
@@ -1450,7 +1513,8 @@ def state():
         'ssh': ssh,
         'folders': folder_state(ssh['hosts']),
         'presets': presets_state(paths),
-        'settings': {'wake': wake_state()},
+        'settings': {'wake': wake_state(), 'autoContinue': auto_continue_state(),
+                     'codexAutoResume': codex_auto_resume_state()},
         'tailscale': tailscale.result(),
         'agents': agents.result(),
         'models': models.result(),
@@ -1486,6 +1550,9 @@ def usage(entries):
              '  vibecode workspace-quick --name N on|off   Quick-Öffnen-Shortcut eines Workspaces',
              '  vibecode workspace-share --name N on|off   Workspace beim Öffnen für deine anderen Macs freigeben',
              '  vibecode settings share-all on|off        jedes Fenster startet freigegeben',
+             '  vibecode settings auto-continue on|off    Claude Code wartet bei einem Nutzungslimit und macht danach selbst weiter',
+             '  vibecode settings codex-auto-resume on|off   Codex-Terminals setzen ihre Sitzung nach dem 5-Stunden-Limit fort',
+             '  vibecode settings codex-auto-resume-weekly on|off   … auch nach dem Wochenlimit (wartet bis zu dessen Reset)',
              '  vibecode save … [--local-dev-provider P --local-dev-model M --local-dev-framework F | --no-local-dev]',
              '  vibecode local-options        startbare Local-Dev-Kombinationen (JSON)',
              '  vibecode local-settings       alle Kombinationen und die gespeicherte Vorauswahl (JSON)',
@@ -1517,7 +1584,7 @@ def main(argv):
         return 0
     if command == 'settings':
         parser = argparse.ArgumentParser(prog='vibecode settings', add_help=False)
-        parser.add_argument('name', choices=['keep-awake', 'share-all'])
+        parser.add_argument('name', choices=['keep-awake', 'share-all', 'auto-continue', 'codex-auto-resume', 'codex-auto-resume-weekly'])
         parser.add_argument('value', choices=['on', 'off'])
         options = parser.parse_args(rest)
         setting_action(options.name, options.value == 'on')

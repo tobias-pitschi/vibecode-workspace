@@ -92,6 +92,12 @@ The dialogs for editing a workspace, entering a pasted line and confirming a key
   stops an app (the Codex app has its own key `[m]` in the control terminal). A controller that predates a change keeps running its old code
   until `CONTROLLER_VERSION` is bumped: `install()` only restarts it when `health.json` reports another version.
 
+- **Claude Code auto-continue switch.** `settings auto-continue on|off` edits only the key `autoContinueAtUsageLimit` in Claude Code's
+  user settings (`$CLAUDE_CONFIG_DIR` or `~/.claude`, symlink resolved). Verified against the official settings reference: user-scope
+  key, **default `true`**. So **off writes `false`, on removes the key** (never write `true`; `/config key=value` cannot either). Every
+  other key is kept; unparsable JSON raises and the file stays untouched. `state()['settings']['autoContinue']` is `None` without a
+  Claude folder (no row). Tests point `CLAUDE_CONFIG_DIR` at a temp folder; never read or write the real one.
+
 - **Model and rendering are separate.** `dashboardModel(state)` returns plain rows (`title`, `section`, `item`, `note`,
   `footer`) and is tested as data; `buildDashboard(rows)` makes the views. `perform()` / `flow()` turn the chosen action
   into backend calls and are tested with a scripted UI.

@@ -37,7 +37,9 @@ class CoreTests(unittest.TestCase):
                                       'LOCAL_DEV_STATE_DIR': str(self.tmp / 'local-state'),
                                       'VIBECODE_MAC_LABEL': '', 'VIBECODE_TAILSCALE': '',
                                       # Nie die echten Verlaufsdateien lesen: der Scanner sucht in zwei leeren Ordnern.
-                                      'VIBECODE_CLAUDE_PROJECTS': str(self.tmp / 'no-claude'), 'VIBECODE_CODEX_SESSIONS': str(self.tmp / 'no-codex')})
+                                      'VIBECODE_CLAUDE_PROJECTS': str(self.tmp / 'no-claude'), 'VIBECODE_CODEX_SESSIONS': str(self.tmp / 'no-codex'),
+                                      # Auch Claude Codes Einstellungen kommen aus einem Wegwerf-Ordner (den ein Test erst anlegt).
+                                      'CLAUDE_CONFIG_DIR': str(self.tmp / 'claude-home')})
         env.start()
         self.addCleanup(env.stop)
         # Kein Start verbindet je ein echtes Tailscale: der Haken ist ersetzt; ein eigener Test prüft die echte Funktion.
@@ -183,6 +185,65 @@ class CoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Start fehlgeschlagen'):
                 core.setting_action('keep-awake', True)
 
+    def test_auto_continue_setting_edits_only_its_key_in_claude_settings(self):
+        claude, file = self.tmp / 'claude-home', self.tmp / 'claude-home' / 'settings.json'
+        self.assertIsNone(core.auto_continue_state())                                  # ohne Claude-Ordner keine Zeile
+        claude.mkdir()
+        self.assertEqual(core.auto_continue_state(), {'enabled': True})                # keine Datei = Claude Codes Standard (an)
+        file.write_text('{"model": "m", "permissions": {"allow": ["Bash(ls)"]}}\n')
+        self.cli('settings', 'auto-continue', 'off')
+        self.assertEqual(json.loads(file.read_text()), {'model': 'm', 'permissions': {'allow': ['Bash(ls)']}, 'autoContinueAtUsageLimit': False})
+        self.assertEqual(core.auto_continue_state(), {'enabled': False})
+        self.assertEqual(core.state()['settings']['autoContinue'], {'enabled': False})
+        self.cli('settings', 'auto-continue', 'on')                                    # „an“ entfernt den Schlüssel statt true zu schreiben
+        self.assertEqual(json.loads(file.read_text()), {'model': 'm', 'permissions': {'allow': ['Bash(ls)']}})
+        self.assertEqual(core.auto_continue_state(), {'enabled': True})
+        file.write_text('{"autoContinueAtUsageLimit": true}')                          # ein ausdrückliches true bleibt „an“
+        self.assertEqual(core.auto_continue_state(), {'enabled': True})
+        # Ein Symlink (Dotfiles) bleibt einer: die Zieldatei wird geändert.
+        target = self.tmp / 'dotfiles' / 'claude-settings.json'
+        target.parent.mkdir()
+        target.write_text('{"model": "m"}')
+        file.unlink()
+        file.symlink_to(target)
+        core.setting_action('auto-continue', False)
+        self.assertTrue(file.is_symlink())
+        self.assertEqual(json.loads(target.read_text()), {'model': 'm', 'autoContinueAtUsageLimit': False})
+
+    def test_codex_auto_resume_switch_is_a_file_the_wrapper_reads(self):
+        flag = self.config / 'codex-auto-resume'
+        state = lambda: core.state()['settings']['codexAutoResume']
+        self.assertEqual(state(), {'enabled': False, 'weekly': False})                       # Standard: aus
+        self.cli('settings', 'codex-auto-resume-weekly', 'off')                             # Wochenlimit aus schaltet nichts ein
+        self.assertFalse(flag.exists())
+        self.cli('settings', 'codex-auto-resume', 'on')
+        self.assertEqual(state(), {'enabled': True, 'weekly': False})
+        self.cli('settings', 'codex-auto-resume-weekly', 'on')
+        self.assertEqual((flag.read_text(), state()), ('weekly\n', {'enabled': True, 'weekly': True}))
+        self.cli('settings', 'codex-auto-resume-weekly', 'off')                             # zurück auf nur 5 Stunden
+        self.assertEqual(state(), {'enabled': True, 'weekly': False})
+        self.cli('settings', 'codex-auto-resume', 'off')
+        self.assertFalse(flag.exists())
+        core.setting_action('codex-auto-resume', False)                                    # zweimal aus ist kein Fehler
+        spec = importlib.util.spec_from_file_location('codex_wrapper', ROOT / 'workspaces' / 'codex-auto-resume.py')
+        wrapper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wrapper)
+        self.assertEqual(wrapper.flag_file(), core.codex_auto_resume_file())               # beide lesen dieselbe Datei
+
+    def test_auto_continue_setting_refuses_unreadable_settings_and_changes_nothing(self):
+        claude, file = self.tmp / 'claude-home', self.tmp / 'claude-home' / 'settings.json'
+        claude.mkdir()
+        for broken in ['{kaputt', '[1, 2]']:
+            file.write_text(broken)
+            with self.assertRaisesRegex(ValueError, 'settings.json lässt sich nicht lesen'):
+                core.setting_action('auto-continue', False)
+            self.assertEqual(file.read_text(), broken)
+            state = core.auto_continue_state()
+            self.assertIsNone(state['enabled'])
+            self.assertIn('settings.json', state['error'])
+        with self.assertRaises(ValueError):
+            core.setting_action('auto-continue', 'no')
+
     def test_wake_status_handles_missing_module_and_invalid_status(self):
         with patch.object(core, 'module_entries', return_value=[]):
             self.assertIsNone(core.wake_state())
@@ -255,7 +316,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(state['projects'], ['A', 'B'])
         self.assertEqual([e['id'] for e in state['entries']], ['local'])
         self.assertTrue(state['canLaunch'])
-        self.assertEqual(list(state['settings']), ['wake'])                              # der App-Shortcut ist entfernt
+        self.assertEqual(list(state['settings']), ['wake', 'autoContinue', 'codexAutoResume'])                              # der App-Shortcut ist entfernt
 
     def test_list_projects_reads_the_launcher_and_reports_its_failures(self):
         ok = Mock(returncode=0, stdout='A\n\nB\n', stderr='')

@@ -742,6 +742,32 @@ function agentsSummary(sessions) {
     return parts.length ? parts.join(" · ") : "Keine Sitzung in den letzten 3 Stunden";
 }
 
+// Claude Codes eigene Einstellung autoContinueAtUsageLimit (Standard: an): bei einem Nutzungslimit im offenen Fenster warten und danach
+// selbst weitermachen. „Einschalten“ entfernt den Schlüssel wieder, es gilt dann Claude Codes Standard.
+function autoContinueRow(setting) {
+    if (!setting) return [];
+    const title = "Claude Code: nach dem Limit selbst weitermachen";
+    if (typeof setting.enabled !== "boolean") return [{ type: "item", title, detail: setting.error || "Nicht lesbar", level: "warn", buttons: [] }];
+    return [{ type: "item", title, level: setting.enabled ? "ok" : "off",
+        detail: setting.enabled ? "An · bei einem Nutzungslimit warten, nach dem Reset weitermachen (Fenster offen lassen)"
+            : "Aus · bei einem Nutzungslimit fragt Claude Code, ob es warten soll",
+        buttons: wakeButton(setting, "auto-continue", setting.enabled) }];
+}
+
+// Codex hat keine solche Einstellung: der Wrapper workspaces/codex-auto-resume.py übernimmt das für lokale Codex-Terminals (Standard: aus).
+// Das 5-Stunden- und das Wochenlimit unterscheidet der Wrapper am Zeitfenster, das Codex mitschreibt; das Wochenlimit ist ein eigener Schalter.
+function codexAutoResumeRow(setting) {
+    if (!setting) return [];
+    const rows = [{ type: "item", title: "Codex: nach dem 5-Stunden-Limit selbst weitermachen", level: setting.enabled ? "ok" : "off",
+        detail: setting.enabled ? "An · setzt die Sitzung nach dem Reset fort (gilt für danach gestartete Codex-Terminals)"
+            : "Aus · bei einem Limit bleibt Codex stehen",
+        buttons: wakeButton(setting, "codex-auto-resume", setting.enabled) }];
+    if (setting.enabled) rows.push({ type: "item", title: "Codex: auch nach dem Wochenlimit", level: setting.weekly ? "ok" : "off",
+        detail: setting.weekly ? "An · wartet bis zum Wochen-Reset, auch über Tage" : "Aus · beim Wochenlimit bleibt Codex stehen",
+        buttons: wakeButton(setting, "codex-auto-resume-weekly", Boolean(setting.weekly)) });
+    return rows;
+}
+
 function agentRows(agents) {
     const rows = [{ type: "section", text: "Agenten" }];
     if (agents.error) {
@@ -943,7 +969,12 @@ function workspaceRows(state) {
                 action: { action: "setting", name: "share-all", enabled: !state.shareAll } }] });
     }
 
-    if (state.agents && state.agents.available) agentRows(state.agents).forEach((row) => rows.push(row));
+    if (state.agents && state.agents.available) {
+        // Die Einstellung hängt nicht am Verlaufs-Scan: auch bei einem Scan-Fehler bleibt sie bedienbar.
+        agentRows(state.agents).forEach((row) => rows.push(row));
+        autoContinueRow(state.settings && state.settings.autoContinue).forEach((row) => rows.push(row));
+        codexAutoResumeRow(state.settings && state.settings.codexAutoResume).forEach((row) => rows.push(row));
+    }
     const wake = state.settings && state.settings.wake;
     if (wake) {
         rows.push({ type: "section", text: "Wachhalten" }, ...wakeRows(wake));

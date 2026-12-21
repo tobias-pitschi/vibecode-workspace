@@ -377,6 +377,27 @@ test('saved Codex presets use full access while custom commands and prompt text 
     assert.equal(fs.readFileSync(files.saved, 'utf8'), original);
 });
 
+test('local Codex terminals start through the auto-resume wrapper, SSH hosts and other commands stay as they are', (t) => {
+    const files = fixture(t);
+    const remote = 'vscode-remote://ssh-remote+spark/home/user/R';
+    fs.appendFileSync(files.projects, `R\t${remote}\n`);
+    const codex = (profile, rest) => `if command -v codex >/dev/null 2>&1; then ${profile}exec codex --dangerously-bypass-approvals-and-sandbox${rest}; else echo 'Codex ist nicht installiert.'; exec zsh -l; fi`;
+    const entries = [
+        { name: 'Codex 1', type: 'Codex', prompt: '', command: codex('CODEX_HOME="$HOME/.codex" ', ''), cwd: '' },
+        { name: 'Codex 2', type: 'Codex 2', prompt: 'p', command: codex('CODEX_HOME="$HOME/.codex-account2" ', " -- 'p'"), cwd: '' },
+        { name: 'Claude', type: 'Claude Code', prompt: '', command: 'exec claude --dangerously-skip-permissions', cwd: '' },
+        { name: 'Eigen', type: 'Eigener Befehl', prompt: 'codex exec hi', command: 'codex exec hi', cwd: '' },
+    ];
+    fs.writeFileSync(files.saved, JSON.stringify({ version: 2, projects: { [files.a]: { terminals: entries, urls: [] }, [remote]: { terminals: entries, urls: [] } } }));
+    const wrapper = "/Users/example/vibe code/workspaces/codex-auto-resume.py";
+    const [local, ssh] = workspace(files, { selected: ['A', 'R'], all: true, env: { CODEX_WRAPPER_VALUE: wrapper } });
+    const commands = (result) => result.tasks.tasks.filter((task) => task.label !== 'VibeCode · Wachhalten').map((task) => task.command);
+    const via = (command) => command.replace('exec codex ', `exec python3 '${wrapper}' `);
+    assert.deepEqual(commands(local), [via(entries[0].command), via(entries[1].command), entries[2].command, entries[3].command]);
+    assert.deepEqual(commands(ssh), entries.map((entry) => entry.command));                 // auf dem Host gibt es den Wrapper nicht
+    assert.deepEqual(commands(workspace(files, { selected: ['A'] })), entries.map((entry) => entry.command));   // ohne Wrapper wie bisher
+});
+
 test('cancelling the selection, a terminal dialog or the browser-tab dialog writes nothing', (t) => {
     const files = fixture(t);
     const original = JSON.stringify({ version: 1, projects: { [files.b]: [] } });

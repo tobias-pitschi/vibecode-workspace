@@ -532,7 +532,13 @@ elif (( ${#LOCAL_DEV_REQUEST[@]} )); then
   print -u2 'Hinweis: Local Dev ist nicht installiert (Ordner local-dev/ fehlt). Der Workspace startet ohne.'
 fi
 
+# Lokale Codex-Terminals starten über diesen Wrapper. Er ruft codex sofort auf, solange der Schalter „Codex: nach dem Limit selbst
+# weitermachen“ aus ist, und setzt sonst die Sitzung nach einem Nutzungslimit fort.
+CODEX_WRAPPER=""
+[[ -f "$SCRIPT_DIR/codex-auto-resume.py" ]] && CODEX_WRAPPER="$(cd "$SCRIPT_DIR" && pwd -P)/codex-auto-resume.py"
+
 AUTO_START_VALUE="$AUTO_START_TERMINALS" \
+CODEX_WRAPPER_VALUE="$CODEX_WRAPPER" \
 USE_PROJECT_TERMINALS_VALUE="$USE_PROJECT_TERMINALS" \
 CONTROL_TERMINAL_ENABLED_VALUE="$CONTROL_TERMINAL_ENABLED" \
 CONTROL_SCRIPT_VALUE="$CONTROL_SCRIPT" \
@@ -628,6 +634,9 @@ function run(argv) {
     const localDev = Object.fromEntries(["SCRIPT", "PROVIDER", "MODEL", "FRAMEWORK"].map((name) =>
         [name.toLowerCase(), ObjC.unwrap(environment.objectForKey(`LOCAL_DEV_${name}_VALUE`) || $(""))]));
     const localDevEnabled = Object.values(localDev).every((value) => value);
+    // Nur der erzeugte Codex-Start (eingebaut oder aus dem Setup) wird umgeleitet; eigene Befehle und SSH-Hosts bleiben, wie sie sind.
+    const codexWrapper = ObjC.unwrap(environment.objectForKey("CODEX_WRAPPER_VALUE") || $(""));
+    const codexStart = /^(if command -v codex >\/dev\/null 2>&1; then (?:CODEX_HOME=\S+ )?exec )codex /;
     // Freigabe für andere eigene Macs: das Kontrollterminal des Fensters bekommt Start-Zustand und Anzeigenamen.
     const shareValue = ObjC.unwrap(environment.objectForKey("SHARE_VALUE") || $("false"));
     const shareName = ObjC.unwrap(environment.objectForKey("SHARE_NAME_VALUE") || $(""));
@@ -796,7 +805,8 @@ function run(argv) {
             const task = {
                 label,
                 type: "shell",
-                command,
+                command: authority || !codexWrapper ? command
+                    : command.replace(codexStart, (start, before) => `${before}python3 ${shellQuote(codexWrapper)} `),
                 options: { cwd, ...(authority ? { shell: { executable: "/bin/bash", args: ["-l", "-c"] } } : {}) },
                 icon: { id: "terminal", color: projectColors.get(project) },
                 problemMatcher: [],
