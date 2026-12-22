@@ -221,7 +221,7 @@ Frameworks liegen unabhängig davon unter `frameworks`. Dadurch kann derselbe Pr
   Mit Ollama entfällt die separate Anfrage für den Chattitel. OpenCode überspringt die globalen Skills aus
   `~/.agents/skills` und `~/.claude/skills`. Die Skills im ausgewählten Projekt unter `.agents/skills`, `.claude/skills`
   und `.opencode/skills` sowie die Projektregeln aus `AGENTS.md` bleiben verfügbar.
-- `codex`: nutzt Ollama über die eingebauten `--oss --local-provider ollama`-Parameter. Andere Provider müssen die Responses API anbieten.
+- `codex`: nutzt Ollama über die eingebauten `--oss --local-provider ollama`-Parameter. Andere Provider müssen die Responses API anbieten. Der Start schaltet die ChatGPT-Connectors (`features.apps`) nur für diesen Prozess ab und übergibt Codex die Kontextgrenze des Servers. Sonst hängt Codex die Tool-Schemas aller Connectors an jede Anfrage (gemessen rund 325.000 Token) und ein lokaler Server mit 32.768 Token Kontext lehnt sie ab.
 - `continue`: startet die Continue-CLI (`cn`) mit `--config` auf eine bei jedem Start neu erzeugte `local-dev/.local-ai-state/continue-config.yaml` (Anbieter `openai` mit `apiBase`, Modell und `tool_use` für den Agent-Modus). Braucht eine OpenAI-Chat-kompatible API, also MLX und Ollama. Das globale `~/.continue/config.yaml` bleibt unberührt. Installation: `npm i -g @continuedev/cli`.
 - `claude`: nutzt `ANTHROPIC_BASE_URL` und benötigt deshalb einen Anthropic-kompatiblen Provider oder einen entsprechenden Gateway.
 - `generic`: bekommt standardisierte `OPENAI_*`- und `LOCAL_AI_*`-Umgebungsvariablen; Argumente können die Platzhalter verwenden.

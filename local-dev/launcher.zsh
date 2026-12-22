@@ -2095,14 +2095,21 @@ launch_framework() {
                 "$executable" "${args[@]}"
             ;;
         codex)
+            # Codex haengt die Tool-Schemas aller ChatGPT-Connectors (apps) an jede Anfrage: gemessen 1,3 MB, rund 325k Token,
+            # der lokale Server hat meist 32k. Ohne Connectors bleiben ~90 KB. Dazu die echte Kontextgrenze, damit Codex rechtzeitig kompaktiert.
+            local -a codex_limits=(-c features.apps=false)
+            local codex_context="$(effective_model_limit context 2>/dev/null || true)"
+            if [[ "$codex_context" == <-> ]]; then
+                codex_limits+=(-c "model_context_window=$codex_context" -c "model_auto_compact_token_limit=$(( codex_context * 8 / 10 ))")
+            fi
             if [[ "$SOURCE_TYPE" == "ollama" ]]; then
                 exec env "OLLAMA_HOST=${HOST}:${PORT}" \
-                    "$executable" "${args[@]}" --oss --local-provider ollama --model "$MODEL"
+                    "$executable" "${args[@]}" --oss --local-provider ollama --model "$MODEL" "${codex_limits[@]}"
             fi
             local provider_id="local_${PROVIDER}"
             local quoted_name="$("$JQ_BIN" -Rn --arg value "$SOURCE_NAME" '$value')"
             local quoted_url="$("$JQ_BIN" -Rn --arg value "$BASE_URL" '$value')"
-            exec "$executable" "${args[@]}" --model "$MODEL" \
+            exec "$executable" "${args[@]}" --model "$MODEL" "${codex_limits[@]}" \
                 -c "model_provider=$provider_id" \
                 -c "model_providers.${provider_id}.name=$quoted_name" \
                 -c "model_providers.${provider_id}.base_url=$quoted_url" \

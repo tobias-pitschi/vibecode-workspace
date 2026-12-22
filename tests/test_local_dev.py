@@ -463,6 +463,26 @@ class LocalDevLauncherTests(unittest.TestCase):
             finally:
                 self.stop_started_server(pid_file)
 
+    def test_codex_runs_without_connector_tools_and_knows_the_servers_context_limit(self):
+        # Ohne das schickte Codex alle ChatGPT-Connectors mit (~325k Token) an einen Server mit 32k Kontext.
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, data, environment, pid_file = self.ollama_start_fixture(directory)
+            codex = directory / "codex"
+            codex.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            codex.chmod(0o755)
+            data["frameworks"]["codex"]["command"] = str(codex)
+            config.write_text(json.dumps(data))
+            environment.update(LOCAL_DEV_FRAMEWORK="codex", LOCAL_DEV_MEMORY_BYTES=str(16 * 2**30))   # 16 GiB: Kontext 65536
+            try:
+                result = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                arguments = result.stdout.splitlines()
+                for expected in ("--oss", "features.apps=false", "model_context_window=65536", "model_auto_compact_token_limit=52428"):
+                    self.assertIn(expected, arguments)
+            finally:
+                self.stop_started_server(pid_file)
+
     def open_target_environment(self, directory: Path, launcher_lines: str):
         """Ollama-Start mit einer unechten Basis-App, die ihre Aufrufe aufzeichnet (`--list-paths` kennt `demo`)."""
         config, data, environment, pid_file = self.ollama_start_fixture(directory)
