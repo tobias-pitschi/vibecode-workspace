@@ -778,8 +778,19 @@ chrome_start_profile() {
 # Chrome darf nicht beendet werden, solange es seine Sitzung noch wiederherstellt. Fenster anderer Profile oeffnen sich
 # nacheinander und sind per AppleScript nicht sichtbar. Deshalb gibt es ein Mindestalter des Prozesses plus die Pruefung.
 wait_for_chrome_to_settle() {
-    local min_age="${LOCAL_DEV_CHROME_MIN_AGE_SECONDS:-90}" age
+    local min_age="${LOCAL_DEV_CHROME_MIN_AGE_SECONDS:-90}" restore_window="${LOCAL_DEV_CHROME_RESTORE_WINDOW_SECONDS:-600}" age
     age="$(chrome_process_age_seconds)"
+    if [[ "$age" == <-> ]] && (( age > restore_window )); then
+        # Wiederherstellen dauert Minuten, nicht Tage. Ein aelteres Chrome weicht von der alten Sicherung ab, weil du darin
+        # weitergearbeitet hast; die Sicherung blockiert sonst jeden Start. Sie bleibt als Kopie erhalten, die neue ersetzt sie.
+        local windows_file="$(chrome_windows_file)"
+        if [[ -s "$windows_file" ]]; then
+            mv -f "$windows_file" "${windows_file%.json}.previous.json"
+            ui_step "Chrome laeuft seit $(( age / 60 )) min; die alte Fenstersicherung passt nicht mehr und liegt als chrome-windows.previous.json"
+            log "Chrome laeuft seit ${age} s: alte Fenstersicherung zur Seite gelegt, aktueller Zustand wird gesichert."
+        fi
+        return 0
+    fi
     if [[ "$age" == <-> ]] && (( age < min_age )); then
         ui_step "Chrome laeuft erst seit ${age} s und stellt womoeglich noch Fenster wieder her; warte bis zu $(( min_age - age )) s"
         sleep $(( min_age - age ))

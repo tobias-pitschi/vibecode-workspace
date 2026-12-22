@@ -1444,6 +1444,19 @@ fi
                 self.assertEqual(running_file.read_text(), "1")
                 self.assertEqual(json.loads(windows_state.read_text()), snapshot_payload)
 
+                # Chrome laeuft laengst, die alte Sicherung passt nicht mehr: sie blockiert nicht ewig, bleibt aber als Kopie.
+                running_file.write_text("1")
+                stale_payload = {**snapshot_payload, "windows": snapshot_payload["windows"][:1]}
+                windows_state.write_text(json.dumps(stale_payload))
+                started = self.run_launcher(config, "--start", extra_environment={**app_environment, "LOCAL_DEV_CHROME_AGE_SECONDS": "601"})
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertNotIn("Chrome bleibt offen", started.stdout)
+                self.assertIn("chrome-windows.previous.json", started.stdout)
+                self.assertEqual(running_file.read_text(), "0")
+                self.assertEqual(json.loads(windows_state.read_text()), snapshot_payload)                    # aktueller Zustand
+                self.assertEqual(json.loads((state_directory / "chrome-windows.previous.json").read_text()), stale_payload)
+                running_file.write_text("1")
+
                 app_environment["FAKE_RESTORE_STATUS"] = "complete"
                 stopped = self.run_launcher(config, "--stop", extra_environment=app_environment)
                 self.assertEqual(stopped.returncode, 0, stopped.stderr)
