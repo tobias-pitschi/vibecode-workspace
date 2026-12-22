@@ -1544,6 +1544,13 @@ last_repository_file() {
     printf '%s/last-repository.txt\n' "$STATE_DIR"
 }
 
+# Name<TAB>Pfad je Repository. projects.tsv ist nur ein alter Schnappschuss; Suchordner und neue Repositories
+# kennt erst die Basis-App (--list-paths). Doppelte Pfade filtert der Aufrufer.
+repository_candidates() {
+    [[ ! -f "$REPOSITORIES_FILE" ]] || cat "$REPOSITORIES_FILE"
+    [[ ! -x "$WORKSPACE_LAUNCHER" ]] || "$WORKSPACE_LAUNCHER" --list-paths 2>/dev/null || true
+}
+
 select_repository() {
     [[ "${LOCAL_DEV_SELECT_REPOSITORY:-1}" != "0" ]] || return 0
 
@@ -1564,26 +1571,24 @@ select_repository() {
     repository_names=()
     repository_paths=()
 
-    if [[ -f "$REPOSITORIES_FILE" ]]; then
-        local repository_name repository_path canonical_path base_name suffix
-        while IFS=$'\t' read -r repository_name repository_path; do
-            [[ -n "$repository_name" && -d "$repository_path" ]] || continue
-            canonical_path="$(cd "$repository_path" 2>/dev/null && pwd -P)" || continue
-            [[ -n "${seen_paths[$canonical_path]-}" ]] && continue
+    local repository_name repository_path canonical_path base_name suffix
+    while IFS=$'\t' read -r repository_name repository_path; do
+        [[ -n "$repository_name" && -d "$repository_path" ]] || continue
+        canonical_path="$(cd "$repository_path" 2>/dev/null && pwd -P)" || continue
+        [[ -n "${seen_paths[$canonical_path]-}" ]] && continue
 
-            base_name="$repository_name"
-            suffix=2
-            while [[ -n "${seen_names[$repository_name]-}" ]]; do
-                repository_name="$base_name ($suffix)"
-                (( suffix += 1 ))
-            done
+        base_name="$repository_name"
+        suffix=2
+        while [[ -n "${seen_names[$repository_name]-}" ]]; do
+            repository_name="$base_name ($suffix)"
+            (( suffix += 1 ))
+        done
 
-            seen_paths[$canonical_path]=1
-            seen_names[$repository_name]=1
-            repository_names+=("$repository_name")
-            repository_paths+=("$canonical_path")
-        done < "$REPOSITORIES_FILE"
-    fi
+        seen_paths[$canonical_path]=1
+        seen_names[$repository_name]=1
+        repository_names+=("$repository_name")
+        repository_paths+=("$canonical_path")
+    done < <(repository_candidates)
 
     if [[ -z "${seen_paths[$fallback_directory]-}" ]]; then
         local fallback_name="${fallback_directory:t}"
@@ -2251,13 +2256,14 @@ check_configuration() {
 
     if [[ "$REPOSITORY_SELECTION_ENABLED" == "true" ]]; then
         local valid_repositories=0
-        if [[ -f "$REPOSITORIES_FILE" ]]; then
-            local checked_name checked_path
-            while IFS=$'\t' read -r checked_name checked_path; do
-                [[ -n "$checked_name" && -d "$checked_path" ]] || continue
-                (( valid_repositories += 1 ))
-            done < "$REPOSITORIES_FILE"
-        fi
+        local checked_name checked_path
+        local -A checked_seen
+        while IFS=$'\t' read -r checked_name checked_path; do
+            [[ -n "$checked_name" && -d "$checked_path" ]] || continue
+            [[ -z "${checked_seen[$checked_path]-}" ]] || continue
+            checked_seen[$checked_path]=1
+            (( valid_repositories += 1 ))
+        done < <(repository_candidates)
         if (( valid_repositories > 0 )); then
             ui_ok "$valid_repositories Repositories fuer den Startdialog gefunden"
         else

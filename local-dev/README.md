@@ -130,7 +130,7 @@ Die automatische Speicherfreigabe ist ebenfalls konfigurierbar:
 
 Mit `enabled: false` lässt sich das automatische Schließen vollständig ausschalten. Beim interaktiven `--setup` kannst du mehrere Einträge aus `app_choices` auswählen. Die Auswahl wird in `close_apps_on_start` gespeichert. Weitere macOS-App-Namen können beiden Listen hinzugefügt werden. Wieder geöffnet werden ausschließlich Apps, die der Launcher selbst geschlossen hat.
 
-Die Repository-Auswahl verwendet dieselbe Liste wie der Workspace-Starter:
+Die Repository-Auswahl verwendet dieselbe Liste wie der Workspace-Starter: die gespeicherten Projekte aus `projects_file` plus alles, was die Basis-App sonst kennt (Suchordner, neue Repositories). `projects.tsv` ist nur ein Schnappschuss und muss nicht gepflegt werden.
 
 ```json
 {

@@ -35,6 +35,7 @@ class LocalDevLauncherTests(unittest.TestCase):
                 "LOCAL_DEV_LOG_FILE": str(config.parent / "launcher.log"),
                 "LOCAL_DEV_MANAGE_APPS": "0",
                 "VIBECODE_WINDOWS_DIR": str(config.parent / "windows"),                       # nie die echten offenen Fenster des Nutzers
+                "LOCAL_DEV_WORKSPACE_LAUNCHER": str(config.parent / "no-base-app"),           # nie die echte Projektliste des Nutzers
                 "NO_COLOR": "1",
             }
         )
@@ -912,6 +913,56 @@ class LocalDevLauncherTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Framework-Befehl gefunden", result.stdout)
+
+    def discovered_repository_fixture(self, directory: Path):
+        """projects.tsv kennt nur `Saved`; die unechte Basis-App kennt zusaetzlich `Found` (Suchordner) und doppelt `Saved`."""
+        for name in ("saved", "found"):
+            (directory / name).mkdir()
+        projects_file = directory / "projects.tsv"
+        projects_file.write_text(f"Saved\t{directory}/saved\n")
+        app = directory / "fake-app"
+        app.write_text(f'#!/bin/sh\n[ "$1" = --list-paths ] && printf "Found\\t%s\\nSaved\\t%s\\n" "{directory}/found" "{directory}/saved"\n')
+        app.chmod(0o755)
+
+        def enable(data):
+            data["repository_selection"].update(enabled=True, projects_file=str(projects_file), remember_last=False)
+
+        return enable, {"LOCAL_DEV_WORKSPACE_LAUNCHER": str(app)}
+
+    def test_repository_check_counts_saved_and_discovered_repositories_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            enable, environment = self.discovered_repository_fixture(directory)
+
+            def add_gateway(data):
+                self.machine_independent(data)
+                enable(data)
+
+            config = self.write_config(directory, add_gateway)
+            result = self.run_launcher(config, "--check", extra_environment=environment)
+            self.assertIn("2 Repositories fuer den Startdialog gefunden", result.stdout)
+
+    def test_repository_dialog_offers_repositories_the_base_app_discovers_not_only_projects_tsv(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            enable, environment = self.discovered_repository_fixture(directory)
+            config, data, start_environment, pid_file = self.ollama_start_fixture(directory)
+            enable(data)
+            config.write_text(json.dumps(data))
+            dialog_arguments = directory / "dialog-arguments.txt"
+            fake_osascript = directory / "fake-osascript"
+            fake_osascript.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{dialog_arguments}"\ncase "$*" in *Saved*) printf "Found\\n";; *) printf "VS Code\\n";; esac\n')
+            fake_osascript.chmod(0o755)
+            start_environment.pop("LOCAL_DEV_REPOSITORY_PATH")
+            start_environment.update(environment, LOCAL_DEV_OSASCRIPT_BIN=str(fake_osascript))
+            try:
+                result = self.run_launcher(config, "start", extra_environment=start_environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                offered = dialog_arguments.read_text().splitlines()
+                self.assertEqual(offered.count("Found"), 1)                                     # aus der Basis-App, nicht aus projects.tsv
+                self.assertEqual(offered.count("Saved"), 1)                                     # in beiden Quellen, aber nur einmal angeboten
+            finally:
+                self.stop_started_server(pid_file)
 
     def test_custom_source_starts_and_exports_session_environment(self):
         with socket.socket() as reservation:
