@@ -314,7 +314,9 @@ derive_ollama_limit() {
     show="$(curl --silent --fail --max-time 5 "$root/api/show" -d "$("$JQ_BIN" -cn --arg model "$MODEL" '{model: $model}')" 2>/dev/null)" || return 1
     tags="$(curl --silent --fail --max-time 5 "$root/api/tags" 2>/dev/null)" || tags='{}'
     ps="$(curl --silent --fail --max-time 5 "$root/api/ps" 2>/dev/null)" || ps='{}'
-    local fraction="$(hardware_provider_value memory_budget.usable_fraction 2>/dev/null || printf '0.75')"
+    # 0,7 statt 0,75: Gemessen (32 GB, 24B-Modell) passt der Kontext aus 0,75 nicht mehr ganz auf die GPU; Ollama lagert dann
+    # Schichten und KV-Cache auf die CPU aus. Mit 0,7 bleibt das Modell komplett auf der GPU.
+    local fraction="$(hardware_provider_value memory_budget.usable_fraction 2>/dev/null || printf '0.7')"
     local kv_bytes="$(hardware_provider_value memory_budget.kv_bytes_per_element 2>/dev/null || printf '2')"
     "$JQ_BIN" -nr --arg model "$MODEL" --arg field "$field" --argjson show "$show" --argjson tags "$tags" --argjson ps "$ps" \
         --argjson memory "$memory" --argjson fraction "$fraction" --argjson kvBytes "$kv_bytes" '
@@ -1282,7 +1284,11 @@ expand_placeholders() {
 ollama_server_env() {
     local context="$(hardware_provider_value model_limits.context 2>/dev/null || source_value model_limits.context 2>/dev/null || true)"
     local line
-    if [[ "$context" == <-> ]]; then printf 'OLLAMA_CONTEXT_LENGTH=%s\n' "$context"; fi
+    if [[ "$context" == <-> ]]; then
+        printf 'OLLAMA_CONTEXT_LENGTH=%s\n' "$context"
+    elif [[ "${OLLAMA_AUTO_CONTEXT:-}" == <-> ]]; then
+        printf 'OLLAMA_CONTEXT_LENGTH=%s\n' "$OLLAMA_AUTO_CONTEXT"
+    fi
     "$JQ_BIN" -r --arg hardware "$HARDWARE_PROFILE" --arg provider "$ACTIVE_SOURCE" '
         (.providers[$provider].server_env // {}), (.hardware_profiles[$hardware].providers[$provider].server_env // {})
         | to_entries[] | "\(.key)=\(.value)"' "$CONFIG_FILE" 2>/dev/null |
@@ -1402,6 +1408,27 @@ warm_ollama_model() {
     curl --silent --fail --max-time "$START_TIMEOUT" "http://${HOST}:${PORT}/api/generate" \
         -d "$("$JQ_BIN" -cn --arg model "$MODEL" '{model: $model}')" >/dev/null 2>&1 ||
         ui_warn "Modell liess sich nicht vorladen; das Limit stuetzt sich dann nicht auf den Serverkontext."
+    [[ -n "${OLLAMA_AUTO_CONTEXT:-}" ]] || return 0
+    # Liegt nicht alles auf der GPU, rechnet Ollama Schichten oder KV-Cache auf der CPU: deutlich langsamer.
+    local offloaded="$(curl --silent --max-time 5 "http://${HOST}:${PORT}/api/ps" 2>/dev/null | "$JQ_BIN" -r --arg model "$MODEL" '
+        [.models[]? | select(.name == $model and .size_vram < .size)][0] // empty |
+        "\((.size_vram / 1073741824 * 10 | round) / 10) von \((.size / 1073741824 * 10 | round) / 10) GiB"' 2>/dev/null)"
+    [[ -z "$offloaded" ]] || ui_warn "Nur $offloaded liegen auf der GPU; das bremst. memory_budget.usable_fraction senken oder model_limits.context setzen."
+}
+
+# Ohne ausdruecklichen Kontext startet Ollama mit seinem VRAM-Standard (bei 25 GiB: 32k), obwohl der Speicher mehr hergibt.
+# Die Rechnung braucht Modellangaben vom Server, OLLAMA_CONTEXT_LENGTH wirkt aber nur beim Start: den eigenen Server einmal neu starten.
+# Ein gesetzter Wert gewinnt immer: model_limits.context, server_env oder die Umgebung des Nutzers.
+fit_ollama_context() {
+    [[ "$SOURCE_TYPE" == ollama && -z "${OLLAMA_CONTEXT_LENGTH:-}" ]] || return 0
+    [[ "$(ollama_server_env)" != *OLLAMA_CONTEXT_LENGTH=* ]] || return 0
+    local budget="$(derive_ollama_limit context 2>/dev/null || true)"
+    [[ "$budget" == <-> ]] || return 0
+    ui_step "Ollama-Kontext aus dem Speicherbudget: $budget Token; starte den Server damit neu"
+    OLLAMA_AUTO_CONTEXT="$budget"
+    stop_source
+    start_source_process
+    wait_for_source
 }
 
 start_source() {
@@ -1441,6 +1468,7 @@ start_source() {
     start_source_process
     wait_for_source
     ensure_ollama_model
+    fit_ollama_context
     warm_ollama_model
 }
 

@@ -354,7 +354,7 @@ class LocalDevLauncherTests(unittest.TestCase):
         "INFO = {'x.block_count': 32, 'x.embedding_length': 4096, 'x.attention.head_count': 32,\n"
         "        'x.attention.head_count_kv': 8, 'x.context_length': 131072}\n"
         "ANSWERS = {'/api/show': {'model_info': INFO}, '/api/tags': {'models': [{'name': 'qwen:7b', 'size': 4000000000}]},\n"
-        "           '/api/ps': {'models': [{'name': 'qwen:7b', 'context_length': 65536}]}}\n"
+        "           '/api/ps': {'models': [{'name': 'qwen:7b', 'context_length': 65536, 'size': 4000000000, 'size_vram': 3000000000}]}}\n"
         "class H(http.server.BaseHTTPRequestHandler):\n"
         "    def respond(self):\n"
         "        self.rfile.read(int(self.headers.get('Content-Length') or 0))\n"
@@ -427,6 +427,7 @@ class LocalDevLauncherTests(unittest.TestCase):
                 self.assertEqual(rendered["provider"]["ollama"]["models"]["qwen:7b"]["limit"],
                                  {"context": 32768, "input": 32768, "output": 4096})
                 self.assertNotIn(warning, first.stdout)
+                self.assertNotIn("liegen auf der GPU", first.stdout)                              # die Pruefung gilt nur dem berechneten Kontext
 
                 again = self.run_launcher(config, "start", extra_environment=environment)         # eigener Prozess laeuft: kein Hinweis
                 self.assertNotIn(warning, again.stdout)
@@ -444,8 +445,9 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertNotIn("ollama", data["hardware_profiles"]["m2-max-32gb"]["providers"])   # nichts Mac-spezifisches hinterlegt
             environment.pop("OLLAMA_CONTEXT_LENGTH", None)
             # 32 Layer, 8 KV-Koepfe, Head-Dimension 128: 131072 Byte je Token; Modell 4 GB; der Server haelt 65536.
-            expected = {16 * 2**30: (65536, 8192),        # Budget ~67k Tokens, Server haelt nur 65536
-                        8 * 2**30: (18432, 2048)}         # Speicher begrenzt: auf 1024 abgerundet, Ausgabe = Kontext / 8
+            # Budget = (Speicher * 0,7 - 4 GB) / 131072 Byte, auf 1024 abgerundet; Ausgabe = Kontext / 8 in 1024er-Schritten.
+            expected = {8 * 2**30: (14336, 1024),         # startet den Server (Budget < 65536 des Fakes)
+                        16 * 2**30: (60416, 7168)}        # laeuft schon, wird nicht neu gestartet
 
             try:
                 for memory, (context, output) in expected.items():
@@ -456,10 +458,37 @@ class LocalDevLauncherTests(unittest.TestCase):
                         limit = json.loads(result.stdout.splitlines()[-1])["provider"]["ollama"]["models"]["qwen:7b"]["limit"]
                         self.assertEqual((limit["context"], limit["output"]), (context, output))
                         self.assertNotIn("Ollama lief schon vor dem Start", result.stdout)        # nichts Konfiguriertes, das ignoriert wuerde
+                        if memory == 8 * 2**30:
+                            self.assertIn("Nur 2.8 von 3.7 GiB liegen auf der GPU", result.stdout)   # Fake meldet size_vram < size
                 recorded = (directory / "serve-env.txt").read_text().splitlines()
-                self.assertFalse([line for line in recorded if line.startswith("OLLAMA_CONTEXT_LENGTH=")])   # Ollamas eigener Standard bleibt
+                self.assertIn("OLLAMA_CONTEXT_LENGTH=14336", recorded)                            # Budget des ersten Laufs (8 GiB), nicht Ollamas Standard
                 self.assertIn("OLLAMA_NUM_PARALLEL=1", recorded)
                 self.assertIn("OLLAMA_MAX_LOADED_MODELS=1", recorded)
+            finally:
+                self.stop_started_server(pid_file)
+
+    def test_a_context_the_user_set_is_never_replaced_by_the_memory_budget(self):
+        restart = "starte den Server damit neu"
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, data, environment, pid_file = self.ollama_start_fixture(directory)
+            environment["LOCAL_DEV_MEMORY_BYTES"] = str(16 * 2**30)
+            data["providers"]["ollama"]["server_env"] = {"OLLAMA_CONTEXT_LENGTH": "40960"}
+            config.write_text(json.dumps(data))
+            try:
+                from_server_env = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(from_server_env.returncode, 0, from_server_env.stdout + from_server_env.stderr)
+                self.assertNotIn(restart, from_server_env.stdout)
+                self.assertIn("OLLAMA_CONTEXT_LENGTH=40960", (directory / "serve-env.txt").read_text().splitlines())
+                self.stop_started_server(pid_file)
+                pid_file.unlink(missing_ok=True)
+
+                del data["providers"]["ollama"]["server_env"]
+                config.write_text(json.dumps(data))
+                from_environment = self.run_launcher(config, "start", extra_environment={**environment, "OLLAMA_CONTEXT_LENGTH": "12288"})
+                self.assertEqual(from_environment.returncode, 0, from_environment.stdout + from_environment.stderr)
+                self.assertNotIn(restart, from_environment.stdout)
+                self.assertIn("OLLAMA_CONTEXT_LENGTH=12288", (directory / "serve-env.txt").read_text().splitlines())
             finally:
                 self.stop_started_server(pid_file)
 
@@ -473,12 +502,12 @@ class LocalDevLauncherTests(unittest.TestCase):
             codex.chmod(0o755)
             data["frameworks"]["codex"]["command"] = str(codex)
             config.write_text(json.dumps(data))
-            environment.update(LOCAL_DEV_FRAMEWORK="codex", LOCAL_DEV_MEMORY_BYTES=str(16 * 2**30))   # 16 GiB: Kontext 65536
+            environment.update(LOCAL_DEV_FRAMEWORK="codex", LOCAL_DEV_MEMORY_BYTES=str(16 * 2**30))   # 16 GiB: Kontext 60416
             try:
                 result = self.run_launcher(config, "start", extra_environment=environment)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 arguments = result.stdout.splitlines()
-                for expected in ("--oss", "features.apps=false", "model_context_window=65536", "model_auto_compact_token_limit=52428"):
+                for expected in ("--oss", "features.apps=false", "model_context_window=60416", "model_auto_compact_token_limit=48332"):
                     self.assertIn(expected, arguments)
             finally:
                 self.stop_started_server(pid_file)
