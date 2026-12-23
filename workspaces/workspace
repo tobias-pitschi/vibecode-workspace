@@ -1,6 +1,11 @@
 #!/bin/zsh
 set -euo pipefail
 ROOT="${0:A:h}"
+if [[ "${1:-}" == preview ]]; then
+  shift
+  command -v node >/dev/null || { print -u2 'Die Handy-Vorschau benötigt Node.js.'; exit 1; }
+  exec node "$ROOT/vscode-extension/auto-open-tabs/mobile-preview.js" "$@"
+fi
 if [[ "${1:-}" == remote ]]; then
   shift
   command -v python3 >/dev/null || { print -u2 'Remote benötigt Python 3 (z. B. brew install python).'; exit 1; }

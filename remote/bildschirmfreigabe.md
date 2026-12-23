@@ -2,6 +2,10 @@
 
 Technische Analyse vom 23. Dezember 2026 · Mac-Companion 0.28.0 (58) · mobile App 1.12 (71)
 
+Wer unterwegs die Web-App aus `npm run dev` prüfen will, kann die
+[Handy-Vorschau des Dev-Servers](../README.md#den-dev-server-unterwegs-am-handy-testen) nutzen.
+Die folgende Analyse behandelt die Übertragung des gesamten Mac-Bildschirms.
+
 **Der Workspace läuft auf dem Mac weiter.** Wer am Telefon ein Testergebnis im Terminal liest
 und danach die lokale Vorschau im Browser prüft, wechselt zwischen zwei Fenstern auf
 demselben Desktop. Dieser Ablauf braucht weder einen zweiten Checkout noch eine

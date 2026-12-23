@@ -457,6 +457,7 @@ exit "\${INSTALL_EXIT_CODE:-0}"
     const manifest = JSON.parse(member('extension/package.json'));
     assert.deepEqual(manifest.extensionKind, ['ui'], 'local installation must also activate in Remote SSH windows');
     assert.equal(member('extension/extension.js'), source);
+    assert.equal(member('extension/mobile-preview.js'), fs.readFileSync(path.join(path.dirname(installer), 'mobile-preview.js'), 'utf8'));
     assert.match(member('\\[Content_Types\\].xml'), /application\/json/);
     const identity = member('extension.vsixmanifest');
     assert.ok(identity.includes(`Id="${manifest.name}" Version="${manifest.version}" Publisher="${manifest.publisher}"`));

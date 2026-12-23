@@ -182,6 +182,31 @@ Beim ersten Öffnen wählst du eine HTTP(S)-Adresse oder einen Localhost-Port (z
 **Agenten** beziehungsweise dieselbe Tastenkombination stellt das Terminal-Layout wieder her. Laufende Terminals und der Browser-Tab
 bleiben erhalten. Mit **URL** änderst du die Adresse oder lädst die Vorschau neu. In SSH-Workspaces leitet VS Code den Port des Remote-Hosts weiter.
 
+### Den Dev-Server unterwegs am Handy testen
+
+Auf dem MacBook läuft beispielsweise `npm run dev`. Am Handy öffnest du dieselbe Web-App, gibst dem Agenten wie gewohnt
+einen Änderungsauftrag und prüfst das Ergebnis im offenen Tab. Unterstützt das Projekt Hot Reload, erscheinen Änderungen
+automatisch. Andernfalls lädst du die Seite neu. Das Handy hat seine eigene Bildschirmgröße, Navigation und Anmeldung.
+
+1. Mac und Handy mit demselben persönlichen Tailscale-Konto verbinden. Der Mac muss wach und online bleiben.
+2. Im lokalen VibeCode-Workspace auf dem Mac **Vorschau** (`⌘⌥V`) wählen und den Port aus dem Terminal eingeben,
+   etwa `5173`. Auch ein direkter Link wie `http://localhost:5173/board` funktioniert.
+3. **Handy** anklicken, das eigene Gerät auswählen und **Freigeben** bestätigen. **Link kopieren** übernimmt die
+   Adresse mit dem gewählten Pfad. Den Link auf dem Handy im Browser öffnen.
+4. **Agenten** lässt die Freigabe laufen. **Handy aktiv → Freigabe beenden**, ein Adresswechsel oder das Schließen
+   des Vorschau-Tabs oder Fensters beendet sie. Der Dev-Server läuft weiter.
+
+**Schon unterwegs?** Der Agent kann im VibeCode-Repository auf dem Mac `workspaces/workspace preview 5173` ausführen
+und dir den ausgegebenen Link geben. Das setzt Node.js und genau ein eigenes Mobilgerät in Tailscale voraus.
+Bei mehreren Geräten den Tailscale-Gerätenamen ergänzen, etwa `workspaces/workspace preview 5173 example-phone`.
+Der Befehl läuft im Vordergrund. Das Terminal offen lassen und die Freigabe mit `Ctrl+C` beenden.
+
+Beide Wege geben für höchstens acht Stunden den **gesamten gewählten Port** samt Quellcode und APIs für das ausgewählte
+Gerät frei. Nur vertrauenswürdige lokale HTTP-Dev-Server ab Port 1024 verwenden. Die Vorschau lauscht auf der Tailscale-Adresse
+des Mac. Der Server kann an `localhost` gebunden bleiben. Der Browser sieht HTTP, sodass Funktionen mit HTTPS-Pflicht
+eingeschränkt sein können. Absolute `localhost`-Links zeigen am Handy auf das Handy selbst. Für weitere Backend-Ports im
+Projekt relative API-Pfade mit dem Proxy des Dev-Servers verwenden.
+
 ### SSH im Fenster
 
 Der Reiter **Remote** ist nach Richtung geordnet: **Tailscale** (das Netz), **Verbindungen von diesem Mac** (hierhin kommst du) und

@@ -2,7 +2,7 @@
   "name": "vibecode-workspace-auto-open-tabs",
   "displayName": "VibeCode Workspace Auto-Open Tabs",
   "description": "Startet Workspace-Terminals in fester Reihenfolge und öffnet hinterlegte URLs als eigene Tabs.",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "publisher": "vibecode-workspace",
   "private": true,
   "engines": { "vscode": "^1.74.0" },
@@ -46,6 +46,12 @@
         "category": "VibeCode",
         "title": "Vorschau-Adresse ändern oder neu laden",
         "enablement": "vibecodeWorkspace.previewAvailable"
+      },
+      {
+        "command": "vibecodeWorkspace.mobilePreview",
+        "category": "VibeCode",
+        "title": "Handy-Vorschau über Tailscale verwalten",
+        "enablement": "vibecodeWorkspace.previewAvailable && isWorkspaceTrusted && !remoteName"
       }
     ],
     "configuration": {

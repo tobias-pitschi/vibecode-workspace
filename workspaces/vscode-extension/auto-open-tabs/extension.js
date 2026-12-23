@@ -547,6 +547,8 @@ function previewAddress(value) {
     return null;
 }
 
+let stopMobilePreview = () => {};
+
 function registerPreviewSwitcher(context, panels, waitForTerminals) {
     const commands = vscode.commands;
     const groups = vscode.window.tabGroups;
@@ -560,11 +562,23 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     addressButton.command = changeAddress;
     addressButton.text = "$(link) URL";
     addressButton.tooltip = "Vorschau-Adresse ändern oder neu laden";
+    const phone = vscode.window.createStatusBarItem("vibecodeWorkspace.mobilePreview", vscode.StatusBarAlignment.Right, 88);
+    phone.name = "VibeCode Handy-Vorschau";
+    phone.command = "vibecodeWorkspace.mobilePreview";
     const configuredUrls = new Set(panels.keys());
     let selectedUrl;
     let selectedPanel;
     let showing = false;
     let switching = false;
+    let mobile;
+    let startingMobile = false;
+    let disposed = false;
+
+    function mobileTarget() {
+        if (selectedUrl && !vscode.env?.remoteName && vscode.workspace.isTrusted) {
+            return require("./mobile-preview").localTarget(selectedUrl);
+        }
+    }
 
     function updateButtons() {
         button.text = showing ? "$(terminal) Agenten" : "$(preview) Vorschau";
@@ -572,6 +586,66 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         button.show();
         if (showing) addressButton.show();
         else addressButton.hide();
+        phone.text = mobile ? "$(broadcast) Handy aktiv" : "$(device-mobile) Handy";
+        phone.tooltip = mobile ? "Link kopieren oder Handy-Vorschau beenden" : "Diesen Dev-Server über Tailscale am Handy testen";
+        if (mobile || (showing && mobileTarget())) phone.show();
+        else phone.hide();
+    }
+
+    async function beginMobile(panel, url) {
+        const preview = require("./mobile-preview");
+        const { devices } = await preview.network();
+        if (disposed || panel !== selectedPanel) return;
+        if (!devices.length) throw new Error("Das Handy mit demselben Tailscale-Konto wie den Mac verbinden.");
+        const choice = await vscode.window.showQuickPick(devices.map((device) => ({
+            label: device.name,
+            description: (device.mobile ? "Mobilgerät" : "Anderes Gerät") + (device.online ? " · Online" : " · Offline"),
+            device,
+        })), {
+            title: `Handy-Vorschau für Port ${url.port}`,
+            placeHolder: "Eigenes Gerät wählen. Fehlt das Handy? Dort Tailscale mit demselben Konto verbinden.",
+        });
+        if (!choice || disposed || panel !== selectedPanel) return;
+        const confirm = await vscode.window.showWarningMessage(
+            `Dev-Server auf Port ${url.port} für „${choice.label}“ freigeben?`,
+            { modal: true, detail: "Alle Pfade des Ports inklusive Quellcode und APIs sind erreichbar. Die Freigabe endet beim Schließen des Vorschau-Tabs oder nach acht Stunden." },
+            "Freigeben");
+        if (confirm !== "Freigeben" || disposed || panel !== selectedPanel) return;
+        mobile = await preview.start(url.href, choice.device, (reason) => {
+            mobile = undefined;
+            if (!disposed) updateButtons();
+            if (reason) vscode.window.showWarningMessage("Handy-Vorschau beendet. " + reason);
+        });
+        if (disposed || panel !== selectedPanel) return mobile.dispose();
+        updateButtons();
+    }
+
+    async function manageMobile() {
+        if (disposed || startingMobile || vscode.env?.remoteName || !vscode.workspace.isTrusted) return;
+        try {
+            if (!mobile) {
+                const url = mobileTarget();
+                if (!selectedPanel || !url) {
+                    vscode.window.showInformationMessage("Zuerst mit ⌘⌥V einen lokalen HTTP-Dev-Server mit Port ab 1024 öffnen.");
+                    return;
+                }
+                startingMobile = true;
+                try {
+                    await beginMobile(selectedPanel, url);
+                } finally {
+                    startingMobile = false;
+                }
+                if (!mobile) return;
+            }
+            const active = mobile;
+            const action = await vscode.window.showInformationMessage(
+                `Handy-Vorschau über Tailscale: ${new URL(active.link).origin}`, "Link kopieren", "Freigabe beenden");
+            if (mobile !== active) return;
+            if (action === "Link kopieren") await vscode.env.clipboard.writeText(active.link);
+            if (action === "Freigabe beenden") active.dispose();
+        } catch (error) {
+            vscode.window.showErrorMessage("Handy-Vorschau: " + error.message);
+        }
     }
 
     async function showAgents() {
@@ -597,6 +671,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
             if (input === undefined) return;
             const url = previewAddress(input);
             if (!url) return;
+            if (selectedUrl !== url) mobile?.dispose();
             if (editAddress && selectedPanel && (url === selectedUrl || !configuredUrls.has(selectedUrl))) {
                 // Eine eigene Vorschau ersetzen; dieselbe Adresse erneut bestätigen lädt sie neu.
                 const old = selectedPanel;
@@ -612,6 +687,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
             selectedPanel = panel;
             panel.onDidDispose(() => {
                 if (selectedPanel !== panel) return;
+                mobile?.dispose();
                 if (showing) void showAgents().catch(reportError);
                 selectedPanel = undefined;
             });
@@ -656,9 +732,15 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         }
     };
     updateButtons();
-    context.subscriptions.push(button, addressButton,
+    stopMobilePreview = () => {
+        disposed = true;
+        mobile?.dispose();
+    };
+    context.subscriptions.push(button, addressButton, phone, { dispose: stopMobilePreview },
+        commands.registerCommand(phone.command, manageMobile),
         commands.registerCommand(toggle, () => switchView()),
         commands.registerCommand(changeAddress, () => switchView(true)));
+    if (!vscode.workspace.isTrusted) context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(updateButtons));
     void commands.executeCommand("setContext", "vibecodeWorkspace.previewAvailable", true);
     return () => showing;
 }
@@ -766,6 +848,7 @@ async function activate(context) {
 }
 
 function deactivate() {
+    stopMobilePreview();
     stopHeartbeat();
     stopWindowRegistry();
 }

@@ -78,7 +78,7 @@ test('forwarding failures show a useful status and disposed tabs stop updating',
     assert.doesNotMatch(closed.panels[0].webview.html, /<iframe/);
 });
 
-function previewSwitch({ grid = true, presetUrl } = {}) {
+function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, mobile } = {}) {
     const handlers = new Map(), actions = [], panels = [], buttons = [], answers = [], forwarded = [];
     class TabInputTerminal {}
     const terminal = { name: 'Example · Claude', show: () => actions.push('agent') };
@@ -88,10 +88,18 @@ function previewSwitch({ grid = true, presetUrl } = {}) {
         TabInputTerminal,
         StatusBarAlignment: { Right: 2 }, ViewColumn: { Active: 1 },
         Uri: { parse: value => ({ toString: () => value }) },
-        env: { remoteName: 'ssh-remote', asExternalUri: async uri => {
-            forwarded.push(uri.toString());
-            return { toString: () => uri.toString().replace('localhost:5173', '127.0.0.1:55173') };
-        } },
+        workspace: {
+            isTrusted: trusted,
+            onDidGrantWorkspaceTrust: listener => { handlers.set('grant', listener); return { dispose() {} }; },
+        },
+        env: {
+            remoteName: remote ? 'ssh-remote' : undefined,
+            clipboard: { writeText: value => actions.push(value) },
+            asExternalUri: async uri => {
+                forwarded.push(uri.toString());
+                return { toString: () => uri.toString().replace('localhost:5173', '127.0.0.1:55173') };
+            },
+        },
         commands: {
             registerCommand: (id, handler) => { handlers.set(id, handler); return { dispose() {} }; },
             executeCommand: async id => actions.push(id),
@@ -106,6 +114,20 @@ function previewSwitch({ grid = true, presetUrl } = {}) {
             showInputBox: async options => {
                 assert.ok(options.validateInput('file:///etc/passwd'));
                 assert.equal(options.validateInput('5173'), undefined);
+                return answers.shift();
+            },
+            showQuickPick: async (choices, options) => {
+                assert.match(options.placeHolder, /Tailscale/);
+                assert.match(choices[0].description, /Mobilgerät · Online/);
+                return choices[0];
+            },
+            showWarningMessage: async (message, options) => {
+                assert.equal(options.modal, true);
+                assert.match(message, /5173.*phone/);
+                return answers.shift();
+            },
+            showInformationMessage: async message => {
+                assert.doesNotMatch(message, /view=demo/);
                 return answers.shift();
             },
             createWebviewPanel: () => {
@@ -126,13 +148,16 @@ function previewSwitch({ grid = true, presetUrl } = {}) {
         return new EventEmitter();
     } };
     const sandbox = { module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : client };
-    vm.runInNewContext(`${source}\nmodule.exports = { rememberTab, registerPreviewSwitcher };`, sandbox);
+        require: name => name === 'vscode' ? vscode : name === './mobile-preview' ? mobile : client };
+    vm.runInNewContext(`${source}\nmodule.exports = { rememberTab, registerPreviewSwitcher, deactivate };`, sandbox);
     const existing = new Map();
     if (presetUrl) sandbox.module.exports.rememberTab(existing, presetUrl);
     sandbox.module.exports.registerPreviewSwitcher({ subscriptions: [] }, existing, async () => {});
     actions.length = 0;
     return { actions, panels, buttons, answers, forwarded,
+        phone: () => handlers.get('vibecodeWorkspace.mobilePreview')(),
+        grant: () => { vscode.workspace.isTrusted = true; handlers.get('grant')(); },
+        deactivate: sandbox.module.exports.deactivate,
         toggle: () => handlers.get('vibecodeWorkspace.togglePreview')(),
         change: () => handlers.get('vibecodeWorkspace.changePreviewAddress')() };
 }
@@ -177,4 +202,89 @@ test('panel terminals return after preview, address can change and a cancelled p
     assert.deepEqual(app.actions, ['agent']);
     await app.toggle();
     assert.equal(app.panels.length, 2);
+});
+
+function phonePreview(options = {}) {
+    const device = { name: 'phone', mobile: true, online: true };
+    const calls = [];
+    const mobile = {
+        localTarget: require('../workspaces/vscode-extension/auto-open-tabs/mobile-preview').localTarget,
+        network: async () => ({ devices: [device] }),
+        start: async (url, selected, stop) => {
+            assert.equal(selected, device);
+            calls.push(url);
+            return {
+                link: url.replace('localhost:5173', '192.0.2.5:55000'),
+                dispose() { calls.push('stop'); stop(); },
+            };
+        },
+    };
+    return { ...previewSwitch({ mobile, remote: false, ...options }), calls, mobile };
+}
+
+test('phone sharing needs consent, survives switching to agents, and can be stopped there', async () => {
+    const app = phonePreview();
+    const url = 'http://localhost:5173/path?view=demo#new';
+    app.answers.push(url);
+    await app.toggle();
+    assert.equal(app.buttons[2].visible, true);
+    await app.phone();
+    assert.deepEqual(app.calls, [], 'dismissal never shares a port');
+    app.answers.push('Freigeben', 'Link kopieren');
+    await app.phone();
+    assert.deepEqual(app.calls, [url]);
+    assert.equal(app.actions.at(-1), 'http://192.0.2.5:55000/path?view=demo#new');
+    await app.toggle();
+    assert.match(app.buttons[2].text, /Handy aktiv/);
+    assert.equal(app.buttons[2].visible, true);
+    app.answers.push('Freigabe beenden');
+    await app.phone();
+    assert.deepEqual(app.calls, [url, 'stop']);
+    assert.equal(app.buttons[2].visible, false);
+});
+
+test('phone sharing ends on port change, panel disposal or extension shutdown', async () => {
+    for (const action of ['change', 'close', 'deactivate']) {
+        const app = phonePreview();
+        app.answers.push('5173', 'Freigeben');
+        await app.toggle();
+        await app.phone();
+        if (action === 'change') {
+            app.answers.push('3000');
+            await app.change();
+        } else if (action === 'close') app.panels[0].dispose();
+        if (action !== 'deactivate') assert.equal(app.calls.at(-1), 'stop');
+        app.deactivate();
+        assert.deepEqual(app.calls, ['http://localhost:5173/', 'stop'], action);
+    }
+});
+
+test('closing a tab while starting a phone preview immediately closes the late listener', async () => {
+    const app = phonePreview();
+    app.answers.push('5173', 'Freigeben');
+    await app.toggle();
+    const start = app.mobile.start;
+    app.mobile.start = async (...args) => {
+        app.panels[0].dispose();
+        return start(...args);
+    };
+    await app.phone();
+    assert.deepEqual(app.calls, ['http://localhost:5173/', 'stop']);
+    assert.equal(app.buttons[2].visible, false);
+});
+
+test('remote, untrusted or public previews never offer a local phone share', async () => {
+    for (const options of [{ remote: true }, { trusted: false }, { url: 'https://example.com' }]) {
+        const app = phonePreview(options);
+        app.mobile.network = () => assert.fail('unexpected Tailscale access');
+        app.answers.push(options.url || '5173');
+        await app.toggle();
+        assert.equal(app.buttons[2].visible, false);
+        await app.phone();
+        assert.deepEqual(app.calls, []);
+        if (options.trusted === false) {
+            app.grant();
+            assert.equal(app.buttons[2].visible, true);
+        }
+    }
 });
