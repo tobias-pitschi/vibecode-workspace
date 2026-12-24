@@ -86,8 +86,8 @@ teilweise geladen“). **Entfernen…** fragt zuerst und löscht sofort, ohne Pa
   Ist nur der Ordner `models--…` weg, bleiben die Gigabytes liegen. Zum Entfernen braucht VibeCode dann ein aktuelles MLX-LM oder vLLM.
   Die Zeile nennt die installierten Runtimes, die den Ordner nutzen. Ist ein Modell in einem eigenen Profil eingestellt, nennt sie dieses,
   denn nicht jedes Modell läuft in jeder Runtime.
-- **Magnitude und Ollama** entfernen ihre Modelle selbst; ist das Programm nicht installiert, erscheinen sie nicht in der Liste. Bei Ollama
-  (`ollama rm`) muss der Dienst laufen.
+- **Magnitude und Ollama** entfernen ihre Modelle selbst; ist das Programm nicht installiert, erscheinen sie nicht in der Liste. Läuft
+  der Dienst nicht, startet VibeCode ihn zum Löschen kurz und beendet ihn danach wieder.
 - **LM Studio:** Ein Modell aus dem Katalog kann mehrere Einträge haben, die sich Dateien teilen. Die Dateien gehen mit dem letzten Eintrag.
 
 **Entfernen…** bei einer Runtime nennt vorher, was gelöscht wird und was bleibt, und öffnet dann ein Terminal. Homebrew-Pakete entfernt Homebrew; Apps und

@@ -369,22 +369,31 @@ def healthy(url):
         return False
 
 
-@contextmanager
 def magnitude_service(cli):
-    """Use the running service, or run one for as long as this download takes."""
-    url = profiles().get('magnitude', {}).get('health_url') or MAGNITUDE_HEALTH
+    return service('Magnitude', cli, profiles().get('magnitude', {}).get('health_url') or MAGNITUDE_HEALTH)
+
+
+def ollama_service():
+    cli, env = models.program()
+    # NOPRUNE: starting for one removal must not clear away interrupted downloads of other models.
+    return service('Ollama', cli, f'http://{env["OLLAMA_HOST"]}/api/version', dict(env, OLLAMA_NOPRUNE='1'))
+
+
+@contextmanager
+def service(name, cli, url, env=None):
+    """Use the running service, or run one for as long as this takes."""
     if healthy(url):
         yield
         return
-    print('→ Magnitude startet (beim ersten Mal dauert das etwas)', flush=True)
+    print(f'→ {name} startet (beim ersten Mal dauert das etwas)', flush=True)
     # Its own session: Ctrl-C must reach only this script, which still needs the service to cancel the download.
     process = subprocess.Popen([cli, 'serve'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               start_new_session=True)
+                               start_new_session=True, env=env)
     try:
         deadline = time.monotonic() + START_TIMEOUT
         while not healthy(url):
             if process.poll() is not None or time.monotonic() > deadline:
-                raise ValueError('Magnitude ist nicht gestartet. Prüfe es im Terminal mit: magnitude serve')
+                raise ValueError(f'{name} ist nicht gestartet. Prüfe es im Terminal mit: {name.lower()} serve')
             time.sleep(POLL)
         yield
     finally:
@@ -661,7 +670,8 @@ def remove_model(store, name):
     if store == 'huggingface':
         hub_remove(name, found[name][0])
     elif store == 'ollama':
-        models.remove(name)
+        with ollama_service():
+            models.remove(name)
     elif store == 'magnitude':
         cli = executable(host_by_id(store))
         if cli is None:

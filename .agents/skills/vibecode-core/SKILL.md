@@ -231,7 +231,8 @@ MLX-LM and vLLM run a Python outside their own folder, so `stop_processes` looks
 **Ollama models and combinations (Local Dev tab).** `local-dev/models.py` (stdlib, Python 3.9, imported by `hosts.py`) lists installed
 models from the manifests on disk (name, size = sum of layer sizes), never calls `ollama` and never touches the network, so `state()` can
 call `hosts.py list` on every redraw (`launcher.zsh --options*` starts many `jq` processes and must not run per redraw). Ollama deletes with
-`ollama rm`, because models share layers. Names: `MODEL_NAME`, no leading `-`, no `..`, argv only. Combinations are
+`ollama rm`, because models share layers; `service()` runs `ollama serve` for that long if none answers (with `OLLAMA_NOPRUNE`, else the
+start deletes interrupted downloads). Names: `MODEL_NAME`, no leading `-`, no `..`, argv only. Combinations are
 `{provider, model, framework}` in `~/.config/vibecode-workspace/local-combos.json` (`combos_load/combo_action`, same reject-never-replace
 rule as `workspaces.json`, parts limited to `COMBO_PART` because they travel space-separated in a preset prompt). The preset editor offers
 them as extra items of the "Terminal" popup and stores the **triple itself** in the terminal (`type: "Local Dev"`, `prompt: "P M F"`),

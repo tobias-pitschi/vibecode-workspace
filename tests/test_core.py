@@ -5,7 +5,9 @@ Schreibtisch werden nie berührt.
 """
 import importlib.util
 import io
+import http.server
 import json
+import threading
 import os
 import shlex
 from pathlib import Path
@@ -2183,7 +2185,11 @@ class LlmRuntimeTests(unittest.TestCase):
         log, fake, config = tmp / 'calls.log', tmp / 'ollama', tmp / 'local-ai.json'
         fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n')
         fake.chmod(0o755)
-        config.write_text(json.dumps({'providers': {'ollama': {'type': 'ollama', 'server_command': str(fake)}}}), encoding='utf-8')
+        service = http.server.HTTPServer(('127.0.0.1', 0), type('Quiet', (http.server.BaseHTTPRequestHandler,), {
+            'do_GET': lambda self: (self.send_response(200), self.end_headers()), 'log_message': lambda *args: None}))      # Ollama is open
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (service.shutdown(), service.server_close()))
+        config.write_text(json.dumps({'providers': {'ollama': {'type': 'ollama', 'port': service.server_port, 'server_command': str(fake)}}}), encoding='utf-8')
         manifest = tmp / 'models/manifests/registry.ollama.ai/library/b/2b'
         manifest.parent.mkdir(parents=True)
         manifest.write_text(json.dumps({'config': {'size': 1}, 'layers': [{'size': 9}]}), encoding='utf-8')

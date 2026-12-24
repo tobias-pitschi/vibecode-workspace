@@ -722,7 +722,7 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
   Namen oder den Link eines Modells und lädt es im Terminal (oft mehrere GB); danach **Aktualisieren** klicken.
 - **Modelle:** Eine Liste zeigt die geladenen Modelle aller Runtimes mit Größe und dazu, womit sie laufen, auch halb geladene. Modelle von
   LM Studio und Hugging Face stehen auch dann da, wenn das Programm nicht mehr installiert ist. **Entfernen…** fragt zuerst und löscht das
-  Modell von der Platte; bei Ollama muss dafür der Dienst laufen.
+  Modell von der Platte. Ist Ollama oder Magnitude dabei geschlossen, startet VibeCode den Dienst kurz und beendet ihn wieder.
 - **Kombinationen:** **Kombination anlegen…** speichert ein Paar aus Modell und CLI (aus derselben Liste wie **Einstellen…**, also nur
   zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Modell zeigt die Zeile
   vorher in Orange; es würde beim ersten Start geladen. Der Preset-Editor unter **Projekte** bietet die Kombinationen als Terminal an.

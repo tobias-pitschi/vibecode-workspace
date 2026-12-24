@@ -2,10 +2,12 @@
 import importlib.util
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +19,24 @@ models = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(models)
 
 
+FAKE_SERVICE = '''
+import http.server, os
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+    def log_message(self, *args): pass
+host, port = os.environ['OLLAMA_HOST'].split(':')
+open(os.environ['FAKE_LOG'] + '.pid', 'w').write(f"{os.getpid()} {os.environ.get('OLLAMA_NOPRUNE')}")
+http.server.HTTPServer((host, int(port)), Handler).serve_forever()
+'''
+
+
+def free_port():
+    with socket.socket() as found:
+        found.bind(('127.0.0.1', 0))
+        return found.getsockname()[1]
+
+
 class ModelsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='vibecode-models-'))
@@ -24,7 +44,8 @@ class ModelsTests(unittest.TestCase):
         self.models = self.tmp / 'models'
         self.log = self.tmp / 'calls.log'
         self.fake = self.tmp / 'ollama'
-        self.fake.write_text('#!/bin/sh\necho "$OLLAMA_HOST $*" >> "$FAKE_LOG"\n[ -n "$FAKE_FAIL" ] && { echo "$FAKE_FAIL" >&2; exit 1; }\nexit 0\n')
+        self.fake.write_text('#!/bin/sh\necho "$OLLAMA_HOST $*" >> "$FAKE_LOG"\n[ "$1" = rm ] && [ -n "$FAKE_RM_FAIL" ] && { echo "$FAKE_RM_FAIL" >&2; exit 1; }\n[ -n "$FAKE_FAIL" ] && { echo "$FAKE_FAIL" >&2; exit 1; }\n'
+                             f'[ "$1" = serve ] && exec "{sys.executable}" -c "$FAKE_SERVICE"\nexit 0\n')
         self.fake.chmod(self.fake.stat().st_mode | stat.S_IXUSR)
         self.config = self.tmp / 'local-ai.json'
         self.write_config()
@@ -43,7 +64,7 @@ class ModelsTests(unittest.TestCase):
     def run_hosts(self, *args, script=SCRIPT, **extra):
         env = dict(os.environ, HOME=str(self.tmp), HF_HOME='', PATH='/usr/bin:/bin', LOCAL_DEV_SYSTEM_ROOT=str(self.tmp / 'system'),
                    LOCAL_DEV_STATE_DIR=str(self.tmp / 'state'), LOCAL_DEV_CONFIG_FILE=str(self.config), OLLAMA_MODELS=str(self.models),
-                   FAKE_LOG=str(self.log), FAKE_FAIL='')
+                   FAKE_LOG=str(self.log), FAKE_FAIL='', FAKE_SERVICE=FAKE_SERVICE, LOCAL_DEV_HOSTS_POLL_SECONDS='0.05')
         env.update(extra)
         return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
 
@@ -99,12 +120,42 @@ class ModelsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, command)
             self.assertRegex(result.stderr, 'Ollama (ist nicht installiert|wurde nicht gefunden)')
 
+    def running_service(self):
+        """An Ollama that is already open."""
+        port = free_port()
+        self.write_config(port=port)
+        process = subprocess.Popen([sys.executable, '-c', FAKE_SERVICE], env=dict(os.environ, OLLAMA_HOST=f'127.0.0.1:{port}', FAKE_LOG=str(self.tmp / 'open')))
+        self.addCleanup(lambda: (process.kill(), process.wait()))
+        for _ in range(200):
+            with socket.socket() as probe:
+                if probe.connect_ex(('127.0.0.1', port)) == 0:
+                    return port, process
+            time.sleep(0.05)
+        self.fail('fake service did not start')
+
+    def test_remove_with_ollama_closed_runs_it_only_for_that_long(self):
+        for fail in ('', 'kaputt'):
+            self.manifest('qwen2.5-coder:7b')
+            port = free_port()
+            self.write_config(port=port)
+            result = self.run_hosts('remove-model', 'ollama', 'qwen2.5-coder:7b', FAKE_RM_FAIL=fail)
+            self.assertEqual(result.returncode, 1 if fail else 0, result.stderr)
+            self.assertIn('kaputt' if fail else 'wurde entfernt.', result.stderr if fail else result.stdout.splitlines()[-1])
+            self.assertEqual(self.log.read_text().splitlines(), [f'127.0.0.1:{port} serve', f'127.0.0.1:{port} rm qwen2.5-coder:7b'])
+            pid, noprune = Path(f'{self.log}.pid').read_text().split()
+            self.assertEqual(noprune, '1')
+            self.assertRaises(ProcessLookupError, os.kill, int(pid), 0)
+            self.log.unlink()
+        broken = self.run_hosts('remove-model', 'ollama', 'qwen2.5-coder:7b', FAKE_SERVICE='raise SystemExit(1)')
+        self.assertIn('Ollama ist nicht gestartet', broken.stderr)
+
     def test_remove_runs_ollama_rm_for_an_installed_model_only(self):
         self.manifest('qwen2.5-coder:7b')
-        self.write_config(host='127.0.0.1', port=11555)
+        port, process = self.running_service()
         ok = self.run_hosts('remove-model', 'ollama', 'qwen2.5-coder:7b')
         self.assertEqual((ok.returncode, ok.stdout.strip()), (0, '„qwen2.5-coder:7b“ wurde entfernt.'))
-        self.assertEqual(self.log.read_text().strip(), '127.0.0.1:11555 rm qwen2.5-coder:7b')
+        self.assertEqual(self.log.read_text().strip(), f'127.0.0.1:{port} rm qwen2.5-coder:7b')
+        self.assertIsNone(process.poll())                                          # an open Ollama stays open
         self.log.unlink()
         other = self.run_hosts('remove-model', 'ollama', 'llama3.1:8b')
         self.assertEqual(other.returncode, 1)
@@ -113,6 +164,7 @@ class ModelsTests(unittest.TestCase):
 
     def test_remove_reports_why_ollama_failed(self):
         self.manifest('qwen2.5-coder:7b')
+        self.running_service()
         failed = self.run_hosts('remove-model', 'ollama', 'qwen2.5-coder:7b', FAKE_FAIL='could not connect to ollama app, is it running?')
         self.assertEqual(failed.returncode, 1)
         self.assertIn('could not connect to ollama app, is it running?', failed.stderr)
