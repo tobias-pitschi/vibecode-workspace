@@ -21,6 +21,55 @@
       "changes": "Homebrew legt Ollama.app in den Programme-Ordner und den Befehl ollama in den PATH. Danach wird Ollama einmal geöffnet, damit der Dienst läuft.",
       "remove": {"formula": "ollama", "cask": "ollama-app", "paths": ["/Applications/Ollama.app", "~/Applications/Ollama.app"], "link": "/usr/local/bin/ollama"},
       "keeps": "Geladene Modelle in ~/.ollama."
+    },
+    {
+      "id": "lmstudio",
+      "name": "LM Studio",
+      "note": "App mit Modellsuche und Chat, für OpenCode und Codex",
+      "homepage": "https://lmstudio.ai/download",
+      "command": "lms",
+      "executables": ["/Applications/LM Studio.app/Contents/Resources/app/.webpack/lms", "~/Applications/LM Studio.app/Contents/Resources/app/.webpack/lms", "~/.lmstudio/llmster/../bin/lms"],
+      "install": {"cask": "lm-studio", "open": "LM Studio"},
+      "apple_silicon": true,
+      "changes": "Etwa 700 MB Download, 2 GB auf der Festplatte. Homebrew legt LM Studio.app in den Programme-Ordner. Danach wird LM Studio einmal geöffnet und richtet ~/.lmstudio ein.",
+      "remove": {"cask": "lm-studio", "paths": ["/Applications/LM Studio.app", "~/Applications/LM Studio.app", "~/.lmstudio/llmster", "~/.lmstudio/extensions", "~/.lmstudio/bin"]},
+      "keeps": "Geladene Modelle, Chats und Einstellungen in ~/.lmstudio.",
+      "models": true
+    },
+    {
+      "id": "mlx-lm",
+      "name": "MLX-LM",
+      "note": "Schlanker MLX-Server von Apple, für OpenCode",
+      "homepage": "https://github.com/ml-explore/mlx-lm",
+      "command": "mlx_lm.server",
+      "install": {"formula": "mlx-lm"},
+      "apple_silicon": true,
+      "changes": "Homebrew installiert mlx-lm mit seinen Abhängigkeiten und aktualisiert dabei veraltete Pakete, die mlx-lm mitbenutzt.",
+      "remove": {"formula": "mlx-lm", "paths": []},
+      "keeps": "Geladene Modelle in ~/.cache/huggingface und die mitinstallierten Abhängigkeiten (weg damit: brew autoremove).",
+      "models": [
+        {"name": "mlx-community/Qwen3.5-9B-MLX-4bit", "gb": 6.0, "memory": 16},
+        {"name": "mlx-community/Qwen3.8-27B-4bit", "gb": 16.1, "memory": 32},
+        {"name": "mlx-community/Qwen3.6-35B-A3B-4bit", "gb": 20.4, "memory": 64}
+      ]
+    },
+    {
+      "id": "vllm",
+      "name": "vLLM",
+      "note": "vLLM für Apple-Chips (vllm-metal), für OpenCode und Codex",
+      "homepage": "https://github.com/vllm-project/vllm-metal",
+      "command": "vllm",
+      "executables": ["~/.venv-vllm-metal/bin/vllm"],
+      "install": {"script": "https://raw.githubusercontent.com/vllm-project/vllm-metal/main/install.sh", "args": ["--stable"]},
+      "apple_silicon": true,
+      "changes": "Etwa 2 GB nach ~/.venv-vllm-metal, ohne Administratorrechte. Fehlt das Hilfsprogramm uv, installiert der Installer es mit.",
+      "remove": {"paths": ["~/.venv-vllm-metal"]},
+      "keeps": "Geladene Modelle in ~/.cache/huggingface und das Hilfsprogramm uv.",
+      "models": [
+        {"name": "mlx-community/Qwen3.5-9B-MLX-4bit", "gb": 6.0, "memory": 16},
+        {"name": "mlx-community/Qwen3.8-27B-4bit", "gb": 16.1, "memory": 32},
+        {"name": "mlx-community/Qwen3.6-35B-A3B-4bit", "gb": 20.4, "memory": 64}
+      ]
     }
   ]
 }

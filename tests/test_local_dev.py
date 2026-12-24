@@ -2,6 +2,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -797,6 +798,131 @@ else:
                 stopped = self.run_launcher(config, "--stop", extra_environment=environment)
             self.assertIn("wurde gestoppt", stopped.stdout)
 
+    def runtime_fixture(self, directory: Path, provider: str, model: str):
+        """Example profile of one runtime on a free port, `echo` as Codex, and no real program of this Mac in sight."""
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        data = json.loads(EXAMPLE.read_text())
+        profile = data["providers"][provider]
+        profile["port"] = port
+        if "base_url" in profile:
+            profile["base_url"] = f"http://127.0.0.1:{port}/v1"
+        data["providers"] = {provider: profile}
+        data.update(provider=provider, model=model, framework="codex")
+        data["frameworks"]["codex"]["command"] = "/bin/echo"
+        config = directory / "local-ai.json"
+        config.write_text(json.dumps(data))
+        environment = {"HOME": str(directory / "home"), "LOCAL_DEV_SYSTEM_ROOT": str(directory / "system"), "HF_HOME": str(directory / "hf"),
+                       "LOCAL_DEV_PROVIDER": provider, "LOCAL_DEV_MODEL": model, "LOCAL_DEV_FRAMEWORK": "codex",
+                       "LOCAL_DEV_REPOSITORY_PATH": str(directory), "LOCAL_DEV_OSASCRIPT_BIN": "/definitely/missing/osascript"}
+        return config, environment
+
+    @unittest.skipUnless(shutil.which("lsof"), "lsof required")
+    def test_vllm_completes_a_partial_download_once_and_gets_the_parser_the_model_needs(self):
+        model = "example/tiny-4bit"
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, environment = self.runtime_fixture(directory, "vllm", model)
+            log, snapshot = directory / "calls.log", directory / "hf/hub/models--example--tiny-4bit/snapshots/abc"
+            binary = directory / "home/.venv-vllm-metal/bin/vllm"
+            binary.parent.mkdir(parents=True)
+            binary.write_text(f"""#!{sys.executable}
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+open({str(log)!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")
+option = lambda name: sys.argv[sys.argv.index(name) + 1]
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({{"data": [{{"id": option("--model"), "max_model_len": 65536}}]}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+HTTPServer(("127.0.0.1", int(option("--port"))), Handler).serve_forever()
+""")
+            python = binary.with_name("python")
+            python.write_text(f"""#!/bin/sh
+echo "download $4" >> '{log}'
+touch '{snapshot}/model-00002-of-00002.safetensors'
+echo '<tool_call><function=name></think>' > '{snapshot}/chat_template.jinja'
+""")
+            for path in (binary, python):
+                path.chmod(0o755)
+            empty = self.run_launcher(config, "--start", extra_environment=dict(environment, LOCAL_DEV_MODEL=""))
+            self.assertIn("Noch kein Modell für 'vllm' geladen", empty.stderr)
+            for path, text in ((snapshot / "config.json", "{}"), (snapshot / "model-00001-of-00002.safetensors", ""),          # abgebrochener Download
+                               (snapshot / "model.safetensors.index.json", json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}})),
+                               (snapshot.parents[1] / "blobs/0000.deadbeef.incomplete", "")):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            try:
+                started = self.run_launcher(config, "--start", extra_environment=environment)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertIn("model_context_window=65536", started.stdout)                     # aus max_model_len, nicht konfiguriert
+                download, serve = log.read_text().splitlines()
+                self.assertEqual(download, f"download {model}")
+                self.assertTrue(serve.startswith("serve "), serve)
+                self.assertIn("--enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --model " + model, serve)
+                options = self.run_launcher(config, "--options", extra_environment=environment)
+                self.assertEqual({line.split("\t")[2] for line in options.stdout.splitlines()}, {model}, options.stderr)
+                self.run_launcher(config, "--stop", extra_environment=environment)
+                again = self.run_launcher(config, "--start", extra_environment=environment)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertEqual(log.read_text().count("download"), 1)                          # die alte Teildatei löst keinen neuen aus
+            finally:
+                stopped = self.run_launcher(config, "--stop", extra_environment=environment)
+            self.assertIn("wurde gestoppt", stopped.stdout)
+
+    def test_vllm_parsers_follow_the_chat_template(self):
+        function = re.search(r"^vllm_parser_args\(\) \{\n.*?^\}\n", LAUNCHER.read_text(), re.MULTILINE | re.DOTALL).group()
+        auto = ["--enable-auto-tool-choice", "--tool-call-parser"]
+        for template, expected in (("<tool_call><function=x> </think>", [*auto, "qwen3_coder", "--reasoning-parser", "qwen3"]),
+                                   ('<tool_call>{"name": x}</tool_call>', [*auto, "hermes"]),
+                                   ("<tool_call>name<arg_key>", []), ("nothing about tools </think>", [])):
+            for name, text in (("chat_template.jinja", template), ("tokenizer_config.json", json.dumps({"chat_template": template, "added": "<function="}))):
+                with self.subTest(template=template, file=name), tempfile.TemporaryDirectory() as folder:
+                    Path(folder, name).write_text(text)
+                    result = subprocess.run(["zsh", "-c", function + 'expand_home() { print -r -- "$1" }; JQ_BIN=jq; MODEL=$1; vllm_parser_args', "zsh", folder],
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual((result.stdout.split(), result.stderr), (expected, ""))
+
+    def test_lm_studio_session_loads_its_model_with_the_agents_context_and_closes_what_it_opened(self):
+        from tests.test_local_hosts import FAKE_LMS
+        model = "example/tiny-GGUF/tiny.gguf"
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, environment = self.runtime_fixture(directory, "lmstudio", model)
+            environment["FAKE_LOG"] = str(directory / "calls.log")
+            state, studio = directory / "lms.json", directory / "home/.lmstudio"
+            weights = studio / "models" / model
+            for folder in (studio / "bin", studio / "llmster", weights.parent):
+                folder.mkdir(parents=True)
+            weights.write_text("x")
+            (studio / "bin/lms").write_text(FAKE_LMS)
+            (studio / "bin/lms").chmod(0o755)
+            options = self.run_launcher(config, "--options", extra_environment=environment)
+            self.assertEqual({line.split("\t")[2] for line in options.stdout.splitlines()}, {model}, options.stderr)
+            self.assertFalse(state.exists())                                                    # auflisten oeffnet LM Studio nie
+            try:
+                started = self.run_launcher(config, "--start", extra_environment=environment)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertIn(f"--model {model}", started.stdout)
+                self.assertIn("model_context_window=32768", started.stdout)
+                self.assertEqual([entry["identifier"] for entry in json.loads(state.read_text())["loaded"]], [model])
+            finally:
+                stopped = self.run_launcher(config, "--stop", extra_environment=environment)
+            self.assertIn("wurde gestoppt", stopped.stdout)
+            self.assertEqual(json.loads(state.read_text()), {"running": False, "server": 0, "loaded": []})
+
+            unknown = dict(environment, LOCAL_DEV_MODEL="example/unknown")
+            failed = self.run_launcher(config, "--start", extra_environment=unknown)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("konnte das Modell nicht laden", failed.stderr)
+            self.assertFalse(json.loads(state.read_text())["running"])                          # kein Server bleibt zurueck
+
     @unittest.skipUnless(shutil.which("lsof"), "lsof required")
     def test_running_answers_silently_with_exit_0_when_the_provider_runs_and_10_when_it_does_not(self):
         class Healthy(BaseHTTPRequestHandler):
@@ -966,7 +1092,7 @@ else:
             result = self.run_launcher(
                 config,
                 "--setup",
-                input_text="3\n\n\n",
+                input_text="5\n\n\n",
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -980,7 +1106,7 @@ else:
             config = self.write_config(Path(temp))
             before = config.read_text()
 
-            result = self.run_launcher(config, "--setup", input_text="1\n\n\n", extra_environment={"HOME": temp})      # Magnitude, ohne Modell
+            result = self.run_launcher(config, "--setup", input_text="2\n\n\n", extra_environment={"HOME": temp})      # Magnitude, ohne Modell
 
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Modell-ID darf nicht leer sein", result.stderr)

@@ -430,8 +430,8 @@ resolve_executable() {
     local expanded="$(expand_home "$configured")"
     if [[ "$expanded" == ollama ]]; then
         python3 "$LOCAL_DEV_DIR/models.py" executable
-    elif [[ "$expanded" == magnitude ]]; then
-        python3 "$LOCAL_DEV_DIR/hosts.py" executable magnitude 2>/dev/null
+    elif [[ "$expanded" == (magnitude|lms|mlx_lm.server|vllm) ]]; then
+        python3 "$LOCAL_DEV_DIR/hosts.py" executable "$expanded" 2>/dev/null
     elif [[ "$expanded" == */* ]]; then
         [[ -x "$expanded" ]] || return 1
         printf '%s\n' "$expanded"
@@ -1242,34 +1242,34 @@ current_mlx_models() {
 
 offer_external_mlx_restart() {
     local current_models="$(current_mlx_models)"
-    ui_warn "MLX liefert aktuell: ${current_models:-unbekannt}"
-    [[ -t 0 ]] || fail "Beende den extern gestarteten MLX-Server oder waehle dessen Modell-ID."
+    ui_warn "An Port $PORT laeuft aktuell: ${current_models:-unbekannt}"
+    [[ -t 0 ]] || fail "Beende den extern gestarteten Server oder waehle dessen Modell-ID."
 
     local -a listener_pids
     listener_pids=("${(@f)$(lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null)}")
-    (( ${#listener_pids} == 1 )) || fail "Der Prozess am MLX-Port konnte nicht eindeutig bestimmt werden."
+    (( ${#listener_pids} == 1 )) || fail "Der Prozess an Port $PORT konnte nicht eindeutig bestimmt werden."
     local listener_pid="$listener_pids[1]"
     local listener_command="$(ps -p "$listener_pid" -o command= 2>/dev/null)"
     local configured_command="$(source_value server_command 2>/dev/null || true)"
     local expected_name="${$(expand_home "$configured_command"):t}"
     if [[ "$listener_command" != *mlx_lm.server* && "$listener_command" != *spark-mlx-server* && "$listener_command" != *"$expected_name"* ]]; then
-        fail "Port $PORT gehoert nicht eindeutig zu einem MLX-Server und wird nicht beendet."
+        fail "Port $PORT gehoert nicht eindeutig zu $SOURCE_NAME und wird nicht beendet."
     fi
 
-    printf 'Diesen MLX-Server neu mit %s starten? [j/N]: ' "$MODEL"
+    printf 'Diesen Server neu mit %s starten? [j/N]: ' "$MODEL"
     local confirmation
     read -r confirmation
     [[ "$confirmation" == [Jj] || "$confirmation" == [Jj][Aa] ]] || fail "Modellwechsel abgebrochen."
 
-    ui_step "Beende den bisherigen MLX-Prozess $listener_pid"
-    kill "$listener_pid" 2>/dev/null || fail "MLX-Prozess $listener_pid konnte nicht beendet werden."
+    ui_step "Beende den bisherigen Prozess $listener_pid"
+    kill "$listener_pid" 2>/dev/null || fail "Prozess $listener_pid konnte nicht beendet werden."
     local attempt=0
     while kill -0 "$listener_pid" 2>/dev/null && (( attempt < 40 )); do
         sleep 0.25
         (( attempt += 1 ))
     done
-    kill -0 "$listener_pid" 2>/dev/null && fail "MLX-Prozess $listener_pid wurde nicht rechtzeitig beendet."
-    ui_ok "Bisheriger MLX-Server wurde beendet"
+    kill -0 "$listener_pid" 2>/dev/null && fail "Prozess $listener_pid wurde nicht rechtzeitig beendet."
+    ui_ok "Bisheriger Server wurde beendet"
 }
 
 expand_placeholders() {
@@ -1309,6 +1309,22 @@ warn_ollama_settings_ignored() {
     ui_warn "Ollama lief schon vor dem Start: Kontext und Parallelitaet gelten erst nach dessen Neustart. Das Limit im Agenten gilt trotzdem."
 }
 
+# vLLM braucht den Parser, der zum Werkzeugformat des Modells passt; mit dem falschen verschwinden Antworten ohne Fehlermeldung.
+# Welches Format es ist, steht in der Chat-Vorlage. Ohne Ausgabe ist es unbekannt.
+vllm_parser_args() {
+    local folder="$(expand_home "$MODEL")"
+    [[ -d "$folder" ]] || folder="${$(model_architecture_file "$MODEL"):h}"
+    local template="$(cat "$folder/chat_template.jinja" 2>/dev/null ||
+        "$JQ_BIN" -r '.chat_template // empty | tostring' "$folder/tokenizer_config.json" 2>/dev/null)"
+    case "$template" in
+        *'<arg_key>'*) return ;;
+        *'<function='*) printf '%s\n' --enable-auto-tool-choice --tool-call-parser qwen3_coder ;;
+        *'<tool_call>'*) printf '%s\n' --enable-auto-tool-choice --tool-call-parser hermes ;;
+        *) return ;;
+    esac
+    if [[ "$template" == *'</think>'* ]]; then printf '%s\n' --reasoning-parser qwen3; fi
+}
+
 start_source_process() {
     mkdir -p "$STATE_DIR" "${LOG_FILE:h}"
     local command_path=""
@@ -1318,9 +1334,9 @@ start_source_process() {
     case "$SOURCE_TYPE" in
         mlx)
             local configured_command="$(source_value server_command 2>/dev/null || true)"
-            [[ -n "$configured_command" ]] || fail "server_command fehlt fuer den MLX-Provider."
+            [[ -n "$configured_command" ]] || fail "server_command fehlt fuer $SOURCE_NAME."
             command_path="$(resolve_executable "$configured_command" || true)"
-            [[ -n "$command_path" ]] || fail "MLX-Server nicht gefunden: $configured_command"
+            [[ -n "$command_path" ]] || fail "$SOURCE_NAME nicht gefunden: $configured_command"
             local configured_arg
             while IFS= read -r configured_arg; do
                 command_args+=("$(expand_placeholders "$configured_arg")")
@@ -1332,6 +1348,12 @@ start_source_process() {
                 --arg provider "$ACTIVE_SOURCE" \
                 '.hardware_profiles[$hardware].providers[$provider].server_args[]? // empty' \
                 "$CONFIG_FILE")
+            if [[ "$configured_command" == vllm && "${command_args[(Ie)--tool-call-parser]}" == 0 ]]; then
+                local -a parser_args
+                parser_args=(${(f)"$(vllm_parser_args)"})
+                command_args+=("${parser_args[@]}")
+                (( ${#parser_args} )) || ui_warn "Werkzeugformat von $MODEL unbekannt; Agenten brauchen es. Trage --tool-call-parser unter vllm → server_args ein."
+            fi
             command_args+=(--model "$MODEL" --host "$HOST" --port "$PORT")
             ui_step "Starte $SOURCE_NAME mit $MODEL"
             nohup "$command_path" "${command_args[@]}" >> "$LOG_FILE" 2>&1 &
@@ -1360,6 +1382,8 @@ start_source_process() {
             command_path="$(resolve_executable "$first" || true)"
             [[ -n "$command_path" ]] || fail "Startbefehl nicht gefunden: $first"
             command_args[1]="$command_path"
+            # `lms server start` kehrt sofort zurueck; hosts.py haelt den Server als Prozess, den stop_source beenden kann.
+            [[ "$first" == lms ]] && command_args=(python3 "$LOCAL_DEV_DIR/hosts.py" serve lmstudio "$PORT")
             ui_step "Starte $SOURCE_NAME"
             nohup "${command_args[@]}" >> "$LOG_FILE" 2>&1 &
             ;;
@@ -1413,6 +1437,25 @@ ensure_magnitude_model() {
     python3 "$LOCAL_DEV_DIR/hosts.py" pull magnitude "$MODEL" || fail "Magnitude-Modell konnte nicht geladen werden: $MODEL"
 }
 
+# LM Studio laedt sonst erst bei der Anfrage und mit seinem eigenen Standardkontext, der kleiner sein kann als das Limit im Agenten.
+# "fresh": dieser Start hat den Server gestartet; ohne Modell soll er nicht weiterlaufen.
+ensure_lmstudio_model() {
+    [[ "$(source_value 'start_command[0]' 2>/dev/null || true)" == lms ]] || return 0
+    ui_step "Lade $MODEL in den Speicher"
+    python3 "$LOCAL_DEV_DIR/hosts.py" load lmstudio "$MODEL" "$(effective_model_limit context 2>/dev/null || printf '32768')" && return 0
+    [[ "${1:-}" == fresh ]] && stop_source
+    fail "LM Studio konnte das Modell nicht laden: $MODEL"
+}
+
+# MLX-LM und vLLM laden ein fehlendes Modell sonst still beim Start; START_TIMEOUT reicht dafuer nicht. Ein lokaler Ordner bleibt, wie er ist.
+ensure_hub_model() {
+    local runtime="$(source_value server_command 2>/dev/null || true)"
+    [[ "$SOURCE_TYPE" == mlx && "$runtime" == (mlx_lm.server|vllm) && ! -d "$(expand_home "$MODEL")" ]] || return 0
+    python3 "$LOCAL_DEV_DIR/hosts.py" models "$runtime" 2>/dev/null | grep -Fxq -- "$MODEL" && return 0
+    ui_step "Lade Modell $MODEL"
+    python3 "$LOCAL_DEV_DIR/hosts.py" pull "$runtime" "$MODEL" || fail "Modell konnte nicht geladen werden: $MODEL"
+}
+
 # Vorladen, damit /api/ps den Kontext nennt, mit dem der Server das Modell wirklich haelt (Grundlage der abgeleiteten Limits).
 # Das Modell wird ohnehin gebraucht; bei ausdruecklich konfiguriertem Kontext entfaellt es.
 warm_ollama_model() {
@@ -1452,6 +1495,7 @@ start_source() {
         warn_ollama_settings_ignored
         ensure_ollama_model
         ensure_magnitude_model
+        ensure_lmstudio_model
         warm_ollama_model
         return 0
     fi
@@ -1461,11 +1505,11 @@ start_source() {
         if [[ -f "$state_file" ]]; then
             local owned_pid="$(<"$state_file")"
             if [[ "$owned_pid" == <-> ]] && kill -0 "$owned_pid" 2>/dev/null; then
-                ui_warn "MLX laeuft mit einem anderen Modell; starte das konfigurierte Modell neu"
+                ui_warn "$SOURCE_NAME laeuft mit einem anderen Modell; starte das konfigurierte Modell neu"
                 stop_source
             else
                 rm -f "$state_file"
-                fail "Am MLX-Port laeuft ein extern gestartetes anderes Modell. Beende den Server oder waehle dessen Modell-ID."
+                fail "An Port $PORT laeuft ein extern gestartetes anderes Modell. Beende den Server oder waehle dessen Modell-ID."
             fi
         else
             offer_external_mlx_restart
@@ -1480,10 +1524,12 @@ start_source() {
         rm -f "$state_file"
     fi
 
+    ensure_hub_model
     start_source_process
     wait_for_source
     ensure_ollama_model
     ensure_magnitude_model
+    ensure_lmstudio_model fresh
     fit_ollama_context
     warm_ollama_model
 }
@@ -1786,9 +1832,10 @@ model_ids_for_provider() {
                 seen[$remote_id]=1
                 printf '%s\n' "$remote_id"
             done < <(
-                # Magnitude: geladene Modelle auch dann zeigen, wenn der Dienst gerade nicht laeuft.
-                [[ "$start" == magnitude ]] && python3 "$LOCAL_DEV_DIR/hosts.py" models magnitude 2>/dev/null
-                curl --silent --fail --max-time 2 "${base%/}/models" 2>/dev/null | "$JQ_BIN" -r '.data[]?.id' 2>/dev/null
+                # Geladene Modelle auch dann zeigen, wenn der Dienst gerade nicht laeuft.
+                [[ "$start" == (magnitude|lms) ]] && python3 "$LOCAL_DEV_DIR/hosts.py" models "$start" 2>/dev/null
+                # LM Studio nennt dieselben Modelle dort noch einmal unter Kurznamen, dazu sein Embedding-Modell.
+                [[ "$start" == lms ]] || curl --silent --fail --max-time 2 "${base%/}/models" 2>/dev/null | "$JQ_BIN" -r '.data[]?.id' 2>/dev/null
             )
         fi
     fi
@@ -1897,13 +1944,13 @@ CHOICE_APPLESCRIPT
     [[ "${choices[(Ie)$CHOSEN_PROFILE]}" -gt 0 ]]
 }
 
-# Ohne konfigurierte Limits: Manche Server (z. B. Magnitude) nennen den Kontext je Modell in /models. Ausgabe wie bei Ollama:
+# Ohne konfigurierte Limits: Manche Server (Magnitude, vLLM) nennen den Kontext je Modell in /models. Ausgabe wie bei Ollama:
 # Kontext/8, 1024..8192.
 derive_served_limit() {
     local field="$1"
-    [[ "$SOURCE_TYPE" == openai-compatible && ( "$field" == context || "$field" == output ) ]] || return 1
+    [[ "$SOURCE_TYPE" != ollama && ( "$field" == context || "$field" == output ) ]] || return 1
     curl --silent --fail --max-time 5 "${BASE_URL%/}/models" 2>/dev/null | "$JQ_BIN" -er --arg model "$MODEL" --arg field "$field" '
-        [.data[]? | select(.id == $model) | .context_length | numbers][0] // empty |
+        [.data[]? | select(.id == $model) | (.context_length // .max_model_len) | numbers][0] // empty |
         if $field == "context" then . else ([[. / 8 | floor, 1024] | max, 8192] | min) end' 2>/dev/null
 }
 
@@ -1947,9 +1994,10 @@ select_start_profiles() {
     if [[ -z "$selected_model" ]]; then
         models=(${(f)"$(model_ids_for_provider "$requested_provider")"})
         if (( ${#models} == 0 )); then
-            case "$("$JQ_BIN" -r --arg id "$requested_provider" '.providers[$id] | .start_command[0] // .type' "$CONFIG_FILE")" in
+            case "$("$JQ_BIN" -r --arg id "$requested_provider" '.providers[$id] | if .type == "ollama" then .type else .start_command[0] // .server_command end' "$CONFIG_FILE")" in
                 ollama) fail "Kein Ollama-Modell installiert. Wähle in VibeCode unter „Local Dev“ zuerst „Modell laden…“." ;;
                 magnitude) fail "Kein Magnitude-Modell installiert. Wähle in VibeCode unter „Local Dev“ zuerst „Modell laden…“." ;;
+                lms|mlx_lm.server|vllm) fail "Noch kein Modell für '$requested_provider' geladen. Wähle in VibeCode unter „Local Dev“ zuerst „Modell laden…“." ;;
             esac
             fail "Keine Modelle fuer Provider '$requested_provider' gefunden"
         fi
@@ -2254,7 +2302,7 @@ stop_source() {
                 local configured_command="$(source_value server_command 2>/dev/null || true)"
                 local expected_name="${$(expand_home "$configured_command"):t}"
                 if [[ "$listener_command" == *mlx_lm.server* || "$listener_command" == *spark-mlx-server* || ( -n "$expected_name" && "$listener_command" == *"$expected_name"* ) ]]; then
-                    ui_step "Stoppe MLX-Server $lpid auf Port $PORT"
+                    ui_step "Stoppe $SOURCE_NAME (PID $lpid) auf Port $PORT"
                     kill "$lpid" 2>/dev/null || true
                     local attempt=0
                     while kill -0 "$lpid" 2>/dev/null && (( attempt < 20 )); do

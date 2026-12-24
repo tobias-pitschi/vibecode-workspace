@@ -210,6 +210,12 @@ Three things that looked done and were not: a requested download resumes at the 
 service (so `serve` gets its own session, and `terminal_session.py` waits after Ctrl-C instead of killing the command); `recommend` grows
 in batches with the small models last, and its `initializing` flag stays false; a model can be absent from `models list` right after `pull`.
 
+LM Studio facts: `lms server start` returns at once, so `hosts.py serve lmstudio PORT` stays in the foreground as the process the launcher stops.
+Every `lms` command except `daemon status` opens LM Studio if it is closed; ask that first in any cleanup. `lms load` takes only the
+`modelKey`, the API any `--identifier`; the launcher loads under the listed name with a TTL, and only models with a TTL are ever unloaded.
+vLLM: with a parser of the wrong model family the reply comes back empty without an error, so `vllm_parser_args` reads the chat template.
+MLX-LM and vLLM run a Python outside their own folder, so `stop_processes` looks at the script path for Python programs.
+
 **Ollama models and combinations (Local Dev tab).** `local-dev/models.py` (hidden entry `local-models`, stdlib, Python 3.9) lists installed
 models from the manifests on disk (name, size = sum of layer sizes), never calls `ollama` and never touches the network, so `state()` can
 call it on every redraw (`ollama_models()`; `launcher.zsh --options*` starts many `jq` processes and must not run per redraw). Not

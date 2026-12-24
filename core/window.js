@@ -15,13 +15,13 @@ const PRESET_PLACEMENTS = [
 ];
 const PRESET_ROWS = { min: 6, max: 12 };
 // Anzeigenamen für die Kombinationen; ein unbekannter Anbieter oder eine unbekannte CLI erscheint unter ihrer ID.
-const PROVIDER_NAMES = { mlx: "MLX", ollama: "Ollama", magnitude: "Magnitude" };
+const PROVIDER_NAMES = { mlx: "MLX", ollama: "Ollama", magnitude: "Magnitude", lmstudio: "LM Studio", "mlx-lm": "MLX-LM", vllm: "vLLM" };
 const FRAMEWORK_NAMES = { opencode: "OpenCode", codex: "Codex", claude: "Claude Code", continue: "Continue" };
 // Wie in terminal-setup.js (localDevParts): drei Wörter ohne Leerzeichen und Anführungszeichen, sie reisen im Prompt des Terminals.
 const COMBO_PART = /^[A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,150}$/;
 const comboValid = (combo) => ["provider", "model", "framework"].every((key) => COMBO_PART.test(String(combo[key])));
-// Magnitude nennt Modelle hf:besitzer/repo/datei.gguf; zu lesen ist nur die Datei.
-const modelLabel = (model) => /^hf:.+\.gguf$/.test(model) ? model.split("/").pop().slice(0, -5) : model;
+// Magnitude und LM Studio nennen Modelle besitzer/repo/datei.gguf (Magnitude mit hf: davor); zu lesen ist nur die Datei.
+const modelLabel = (model) => /\/.+\.gguf$/.test(model) ? model.split("/").pop().slice(0, -5) : model;
 const comboLabel = (combo) => `${modelLabel(combo.model)} → ${FRAMEWORK_NAMES[combo.framework] || combo.framework}`;
 const comboPrompt = (combo) => `${combo.provider} ${combo.model} ${combo.framework}`;
 const sameCombo = (a, b) => a.provider === b.provider && a.model === b.model && a.framework === b.framework;
@@ -1339,7 +1339,7 @@ function buildLocalDevSetting(choices, kind) {
     alert.informativeText = $(kind === "combo"
         ? "Eine Kombination aus Anbieter, Modell und CLI. Der Preset-Editor unter Projekte bietet sie danach als Terminal an; " +
           "das Terminal startet den lokalen Modellserver und darauf die CLI im Repository."
-        : "Das ist die Vorauswahl beim Start von Local Dev: Anbieter (MLX, Ollama oder Magnitude), Modell und CLI " +
+        : "Das ist die Vorauswahl beim Start von Local Dev: Anbieter (alles unter LLM-Runtime), Modell und CLI " +
           "(OpenCode, Codex, Claude). Nicht installierte Einträge lassen sich einstellen und starten, sobald sie installiert sind. " +
           "Für einen einzelnen Workspace wählst du Local Dev im Dialog des Workspaces.");
     alert.accessoryView = popup;

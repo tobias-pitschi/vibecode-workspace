@@ -8,10 +8,13 @@
     hosts.py remove ID             uninstall it the way it was installed; downloaded models and the profile stay (meant for a Terminal)
     hosts.py add ID                copy the profile from local-ai.example.json into local-ai.json if it is missing
     hosts.py executable ID         path of the installed program, for launcher.zsh
-    hosts.py models magnitude      downloaded model IDs, one per line (reads files only)
-    hosts.py pull magnitude [NAME] download a model and wait for it; without NAME it shows what fits this Mac and asks
+    hosts.py models ID             downloaded model names, one per line (reads files only)
+    hosts.py pull ID [NAME]        download a model and wait for it; without NAME it shows suggestions and asks
+    hosts.py serve lmstudio PORT   run LM Studio's server in the foreground, for launcher.zsh
+    hosts.py load lmstudio NAME CONTEXT   load a model into the running LM Studio under exactly this name, for launcher.zsh
 
-The catalog is hosts.json. The window passes only an ID, never a command or URL. Ollama's own models are in models.py.
+The catalog is hosts.json; ID is its `id` or its `command`. The window passes only an ID, never a command or URL. Ollama's own models are
+in models.py.
 
 Standard library only (Python 3.9 is enough). Reads the same local-ai.json as launcher.zsh (LOCAL_DEV_CONFIG_FILE overrides it).
 """
@@ -39,6 +42,7 @@ MEASURE_TIMEOUT = 300               # recommendations stay empty until Magnitude
 OPTIMIZE_TIMEOUT = 300
 APPEAR_TIMEOUT = 20                 # a model may take a moment to show up in `models list` after `models pull`
 POLL = float(os.environ.get('LOCAL_DEV_HOSTS_POLL_SECONDS') or 2)
+GONE_TIMEOUT = 15 * POLL            # a server that is starting or busy with a big model may miss some checks
 SETTLE = 5 * POLL                   # recommendations arrive in batches, the small models last
 # Passed as one argument, never through a shell: no leading "-", no spaces or control characters.
 MODEL = re.compile(r'[A-Za-z0-9][!-~]{0,300}')
@@ -52,7 +56,7 @@ def catalog():
 
 def host_by_id(host_id):
     for host in catalog():
-        if host['id'] == host_id:
+        if host_id in (host['id'], host.get('command')):
             return host
     raise ValueError(f'Unbekannte LLM-Runtime „{host_id}“.')
 
@@ -65,11 +69,11 @@ def located(path):
 def executable(host):
     if host['id'] == 'ollama':
         return models.resolve_executable(None)
-    for candidate in host['executables']:
+    for candidate in host.get('executables', []):                      # a path through "llmster/.." exists only while llmster does
         found = models.resolve_executable(located(candidate))
         if found:
             return found
-    return shutil.which(host['id'])
+    return models.resolve_executable(host.get('command', host['id']))
 
 
 def brew():
@@ -78,7 +82,13 @@ def brew():
 
 def blocked(host):
     """Why the install button cannot work on this Mac, or ''."""
-    return 'Homebrew fehlt, bitte von der Webseite laden' if 'cask' in host['install'] and not brew() else ''
+    if host.get('apple_silicon') and os.uname().machine != 'arm64':
+        return 'Braucht einen Mac mit Apple-Chip'
+    return 'Homebrew fehlt, bitte von der Webseite laden' if 'script' not in host['install'] and not brew() else ''
+
+
+def brew_package(install):
+    return ['--cask', install['cask']] if 'cask' in install else ['--formula', install['formula']]
 
 
 def configured(host):
@@ -100,16 +110,54 @@ def magnitude_models():
     return sorted(found, key=str.casefold)
 
 
+def lmstudio_models():
+    """Downloaded models as `lms ls` names their path: OWNER/NAME from LM Studio's own catalog, else OWNER/REPO or OWNER/REPO/FILE.gguf."""
+    home = Path.home() / '.lmstudio'
+    root = Path((models.read_json(home / 'settings.json') or {}).get('downloadsFolder') or home / 'models')
+    found, covered = set(), set()
+    for manifest in (home / 'hub' / 'models').glob('*/*/manifest.json'):
+        sources = [source for part in (models.read_json(manifest) or {}).get('dependencies') or [] for source in part.get('sources') or []]
+        present = {name for name in (f'{source.get("user")}/{source.get("repo")}' for source in sources) if (root / name).is_dir()}
+        if present:                                                     # the catalog entry stays behind when its files are deleted
+            found.add('/'.join(manifest.parts[-3:-1]))
+            covered |= present
+    for repository in root.glob('*/*/'):
+        name = '/'.join(repository.parts[-2:])
+        if name not in covered:
+            found |= {f'{name}/{file.name}' for file in repository.glob('*.gguf') if not NOT_A_MODEL.search(file.name)}
+            found |= {name for _ in repository.glob('*.safetensors')}
+    return sorted(found, key=str.casefold)
+
+
+def weights_complete(folder):
+    """The small files arrive first. An interrupted download leaves its *.incomplete blob behind for good, so only the weights count."""
+    index = (models.read_json(folder / 'model.safetensors.index.json') or {}).get('weight_map')
+    if isinstance(index, dict):
+        return all((folder / name).exists() for name in set(index.values()))
+    return any('-of-' not in path.name and path.exists() for path in folder.glob('*.safetensors'))
+
+
+def hub_models():
+    """Completely downloaded models in the Hugging Face cache, which MLX-LM and vLLM share."""
+    hub = Path(os.environ.get('HF_HOME') or Path.home() / '.cache' / 'huggingface') / 'hub'
+    return sorted({'/'.join(path.parts[-4].split('--')[1:]) for path in hub.glob('models--*/snapshots/*/config.json')
+                   if weights_complete(path.parent)}, key=str.casefold)
+
+
+def downloaded_models(host):
+    return {'magnitude': magnitude_models, 'lmstudio': lmstudio_models}.get(host['id'], hub_models)() if host.get('models') else []
+
+
 def listing():
     result = []
     for host in catalog():
         install = host['install']
         item = {'id': host['id'], 'name': host['name'], 'note': host['note'], 'homepage': host['homepage'],
-                'changes': host['changes'], 'source': install.get('script') or f'brew install --cask {install["cask"]}',
+                'changes': host['changes'], 'source': install.get('script') or ' '.join(['brew', 'install', *brew_package(install)]),
                 'installed': executable(host) is not None, 'configured': configured(host), 'blocked': blocked(host),
                 'removes': [text for text, _, _ in removal(host)], 'keeps': host['keeps']}
         if host.get('models'):
-            item['models'] = magnitude_models()
+            item['models'] = downloaded_models(host)
         result.append(item)
     return {'available': True, 'hosts': result}
 
@@ -135,7 +183,7 @@ def add(host):
     return f'{host["name"]} steht jetzt in Local Dev.'
 
 
-def run_script(url):
+def run_script(url, arguments):
     # Never `curl | sh`: a broken download would run half a script or end as success.
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory) / 'install.sh'
@@ -144,7 +192,8 @@ def run_script(url):
             raise ValueError(f'Der Installer konnte nicht geladen werden: {url}')
         if not script.read_bytes().startswith(b'#!'):
             raise ValueError(f'Unter {url} liegt kein Installer. Es wurde nichts ausgeführt.')
-        return subprocess.run(['/bin/sh', str(script)]).returncode
+        script.chmod(0o700)                                             # its first line says which shell it needs
+        return subprocess.run([str(script), *arguments]).returncode
 
 
 def install(host):
@@ -153,7 +202,8 @@ def install(host):
             raise ValueError(blocked(host) + f': {host["homepage"]}')
         steps = host['install']
         print(f'→ {host["name"]} wird installiert', flush=True)
-        code = run_script(steps['script']) if 'script' in steps else subprocess.run([brew(), 'install', '--cask', steps['cask']]).returncode
+        code = run_script(steps['script'], steps.get('args', [])) if 'script' in steps \
+            else subprocess.run([brew(), 'install', *brew_package(steps)]).returncode
         if code or executable(host) is None:
             raise ValueError(f'{host["name"]} wurde nicht installiert (Status {code}). Die Meldung darüber nennt den Grund.')
         if steps.get('open'):
@@ -194,9 +244,15 @@ def stop_processes(folder):
         buffer = ctypes.create_string_buffer(4096)
         return os.fsdecode(buffer.value) if libproc.proc_pidpath(pid, buffer, len(buffer)) > 0 else ''
 
+    def belongs(pid, arguments):
+        path = program(pid)
+        if os.path.basename(path).lower().startswith('python'):         # MLX-LM and vLLM: their script is inside, their Python is not
+            path = os.path.realpath((arguments.split() + ['', ''])[1])
+        return path.startswith(inside)
+
     def running():
-        pids = subprocess.run(['ps', '-xo', 'pid='], capture_output=True, text=True).stdout.split()
-        return [pid for pid in map(int, pids) if program(pid).startswith(inside)]
+        lines = subprocess.run(['ps', '-xo', 'pid=,args='], capture_output=True, text=True).stdout.splitlines()
+        return [int(pid) for pid, _, arguments in (line.strip().partition(' ') for line in lines) if belongs(int(pid), arguments)]
     deadline = time.monotonic() + STOP_TIMEOUT
     while time.monotonic() < deadline:
         pids = running()
@@ -283,6 +339,20 @@ def magnitude(cli, *args):
     return data
 
 
+def ask_model(title, example, offers):
+    """offers: [(name, text for people)]. Returns the chosen or typed name, or ''."""
+    print(f'\n{title} (frei auf der Festplatte: {shutil.disk_usage(Path.home()).free / 1e9:.0f} GB):')
+    for number, (_, text) in enumerate(offers, 1):
+        print(f'  {number}) {text}')
+    try:
+        answer = input(f'\nNummer, Hugging-Face-Name ({example}) oder leer zum Abbrechen: ').strip()
+    except EOFError:
+        answer = ''
+    if answer.isdigit() and 1 <= int(answer) <= len(offers):
+        return offers[int(answer) - 1][0]
+    return answer
+
+
 def choose_model(cli):
     print('→ Magnitude misst diesen Mac und sucht passende Modelle (beim ersten Mal einige Minuten)', flush=True)
     offers, changed = magnitude(cli, 'recommend').get('models') or [], time.monotonic()
@@ -293,16 +363,8 @@ def choose_model(cli):
         if len(latest) != len(offers):
             offers, changed = latest, time.monotonic()
     offers = [offer['model'] for offer in offers]
-    print(f'\n{"Empfohlen für diesen Mac" if offers else "Magnitude hat noch keine Empfehlung"} (frei auf der Festplatte: {shutil.disk_usage(Path.home()).free / 1e9:.0f} GB):')
-    for number, model in enumerate(offers, 1):
-        print(f'  {number}) {model["presentation"]["displayName"]}  {model["storageBytes"] / 1e9:.1f} GB')
-    try:
-        answer = input('\nNummer, Hugging-Face-Name (besitzer/repo:Q4_K_M) oder leer zum Abbrechen: ').strip()
-    except EOFError:
-        answer = ''
-    if answer.isdigit() and 1 <= int(answer) <= len(offers):
-        return offers[int(answer) - 1]['modelId']
-    return answer
+    return ask_model('Empfohlen für diesen Mac' if offers else 'Magnitude hat noch keine Empfehlung', 'besitzer/repo:Q4_K_M',
+                     [(model['modelId'], f'{model["presentation"]["displayName"]}  {model["storageBytes"] / 1e9:.1f} GB') for model in offers])
 
 
 def wait_for_model(cli, model_id):
@@ -338,6 +400,10 @@ def pull(host, name):
         raise ValueError(f'{host["name"]} ist nicht installiert.')
     if not host.get('models'):
         raise ValueError(f'Modelle für {host["name"]} lädt models.py.')
+    {'magnitude': magnitude_pull, 'lmstudio': lmstudio_pull}.get(host['id'], hub_pull)(host, cli, name)
+
+
+def magnitude_pull(host, cli, name):
     with magnitude_service(cli):
         name = name or choose_model(cli)
         if not name:
@@ -357,13 +423,134 @@ def pull(host, name):
             raise ValueError('Abgebrochen.') from None
 
 
+# --- MLX-LM and vLLM: models from Hugging Face, downloaded with the runtime's own Python. ----------------------------------------
+
+HUB_DOWNLOAD = """
+import sys
+from huggingface_hub import snapshot_download
+KNOWN = {'RepositoryNotFoundError': 'Dieses Modell gibt es auf Hugging Face nicht, oder es ist privat.',
+         'GatedRepoError': 'Hugging Face verlangt für dieses Modell eine Anmeldung.',
+         'LocalEntryNotFoundError': 'Keine Verbindung zu Hugging Face.'}
+try:
+    snapshot_download(sys.argv[1], allow_patterns=['*.json', '*.safetensors', '*.py', '*.model', '*.tiktoken', '*.txt', '*.jsonl', '*.jinja'])
+except KeyboardInterrupt:
+    sys.exit(130)
+except Exception as error:
+    name = type(error).__name__
+    sys.exit(KNOWN.get(name) or f'{name}: ' + (str(error).strip().splitlines() or [''])[0])
+"""
+
+
+def hub_pull(host, cli, name):
+    memory = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2 ** 30
+    name = name or ask_model(f'Vorschläge für {host["name"]}, dieser Mac hat {memory:.0f} GB Arbeitsspeicher', 'besitzer/repo',
+                             [(model['name'], f'{model["name"]}  {model["gb"]:.1f} GB, ab {model["memory"]} GB Arbeitsspeicher')
+                              for model in host['models']])
+    if not name:
+        print('Abgebrochen, es wurde nichts geladen.')
+        return
+    if not re.fullmatch(r'[A-Za-z0-9][\w.-]*/[\w.-]+', name, re.ASCII):
+        raise ValueError('Ungültiger Modellname. Beispiel: mlx-community/Qwen3.5-9B-MLX-4bit')
+    folder = Path(os.path.realpath(cli)).parent
+    python = next((path for path in (folder / 'python', folder / 'python3') if path.exists()), None)
+    if python is None:
+        raise ValueError(f'Zu {cli} gehört kein Python. Lade das Modell selbst: hf download {name}')
+    print(f'→ Lade {name} (Abbrechen mit Ctrl-C, später geht es dort weiter)', flush=True)
+    code = subprocess.run([str(python), '-I', '-c', HUB_DOWNLOAD, name]).returncode
+    if code:
+        raise ValueError('Abgebrochen.' if code == 130 else 'Das Modell wurde nicht geladen. Die Meldung darüber nennt den Grund.')
+    print(f'✓ {name} ist bereit')
+
+
+# --- LM Studio: `lms` starts a server in the background; the launcher wants a process it can stop. -------------------------------
+
+def lms(cli, *arguments):
+    result = subprocess.run([cli, *arguments, '--json'], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise ValueError('LM Studio hat keine lesbare Antwort gegeben. Öffne LM Studio einmal und versuche es erneut.') from None
+
+
+def lmstudio_pull(host, cli, name):
+    if name and not MODEL.fullmatch(name):
+        raise ValueError('Ungültiger Modellname. Beispiel: besitzer/repo')
+    if subprocess.run([cli, 'get', *([name] if name else [])]).returncode:
+        raise ValueError('Das Modell wurde nicht geladen. Die Meldung darüber nennt den Grund.')
+
+
+def unload_agent_models(cli, keep=None):
+    """Free what agents asked for: only models with an expiry. What the person loaded in the LM Studio window stays."""
+    for model in lms(cli, 'ps'):
+        if model.get('ttlMs') and model['identifier'] != keep:
+            subprocess.run([cli, 'unload', model['identifier']], stdout=subprocess.DEVNULL)
+
+
+def load(host, name, context):
+    cli = executable(host)
+    if cli is None:
+        raise ValueError(f'{host["name"]} ist nicht installiert.')
+
+    def find():
+        return next((model for model in lms(cli, 'ls') if name in (model.get('path'), model.get('modelKey'))), None)
+    known = find()
+    if known is None:
+        lmstudio_pull(host, cli, name)
+        known = find()
+        if known is None:
+            raise ValueError(f'LM Studio kennt „{name}“ nicht. Wähle ein Modell aus „Modell laden…“.')
+    wanted = min(int(context), known.get('maxContextLength') or int(context))
+    if wanted < int(context):
+        print(f'  Das Modell kann höchstens {wanted} Token Kontext. Trage das in local-ai.json unter lmstudio → model_limits ein.')
+    unload_agent_models(cli, keep=name)
+    loaded = next((model for model in lms(cli, 'ps') if model['identifier'] == name), None)
+    if loaded and (loaded.get('contextLength') or 0) >= wanted:
+        return
+    if loaded:
+        subprocess.run([cli, 'unload', name], stdout=subprocess.DEVNULL)
+    if subprocess.run([cli, 'load', known['modelKey'], '--identifier', name, '--context-length', str(wanted), '--ttl', '3600', '--yes']).returncode:
+        raise ValueError('LM Studio konnte das Modell nicht laden. Die Meldung darüber nennt den Grund.')
+
+
+def serve(host, port):
+    cli = executable(host)
+    if cli is None:
+        raise ValueError(f'{host["name"]} ist nicht installiert.')
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    was_running = lms(cli, 'daemon', 'status').get('status') == 'running'
+    try:
+        if subprocess.run([cli, 'server', 'start', '--port', port]).returncode:
+            raise ValueError('Der Server von LM Studio ist nicht gestartet.')
+        answered = time.monotonic()
+        while time.monotonic() - answered < GONE_TIMEOUT:
+            if healthy(f'http://127.0.0.1:{port}/v1/models'):
+                answered = time.monotonic()
+            time.sleep(POLL)
+        raise ValueError('Der Server von LM Studio wurde beendet.')
+    except KeyboardInterrupt:
+        pass
+    finally:                                                            # launcher.zsh waits 5 seconds before it kills
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        status = lms(cli, 'daemon', 'status')
+        if status.get('status') != 'running':
+            pass                                                        # the person quit LM Studio; any other command would open it again
+        elif not was_running and status.get('isDaemon'):
+            subprocess.run([cli, 'daemon', 'down'])
+        else:
+            unload_agent_models(cli)
+            subprocess.run([cli, 'server', 'stop'])
+
+
 def main(argv):
-    command, host_id, name = (argv + [None] * 3)[:3]
-    signal.signal(signal.SIGHUP, signal.default_int_handler)            # closing the Terminal window cleans up like Ctrl-C
+    command, host_id, name, context = (argv + [None] * 4)[:4]
+    if command in ('install', 'remove', 'pull'):
+        signal.signal(signal.SIGHUP, signal.default_int_handler)        # closing the Terminal window cleans up like Ctrl-C
     try:
         if argv == ['list']:
             print(json.dumps(listing(), ensure_ascii=False))
-        elif len(argv) == 2 and command in ('check', 'install', 'check-remove', 'remove', 'add', 'executable', 'models') or len(argv) in (2, 3) and command == 'pull':
+        elif len(argv) == 2 and command in ('check', 'install', 'check-remove', 'remove', 'add', 'executable', 'models') \
+                or len(argv) in (2, 3) and command == 'pull' \
+                or argv[:2] == ['serve', 'lmstudio'] and len(argv) == 3 or argv[:2] == ['load', 'lmstudio'] and len(argv) == 4:
             host = host_by_id(host_id)
             if command == 'check':
                 if executable(host) is None and blocked(host):
@@ -384,12 +571,17 @@ def main(argv):
                     raise ValueError(f'{host["name"]} ist nicht installiert.')
                 print(found)
             elif command == 'models':
-                for model in magnitude_models() if host.get('models') else []:
+                for model in downloaded_models(host):
                     print(model)
+            elif command == 'serve':
+                serve(host, name)
+            elif command == 'load':
+                load(host, name, context)
             else:
                 pull(host, name)
         else:
-            print('Aufruf: hosts.py list | check ID | install ID | check-remove ID | remove ID | add ID | executable ID | models ID | pull ID [NAME]', file=sys.stderr)
+            print('Aufruf: hosts.py list | check ID | install ID | check-remove ID | remove ID | add ID | executable ID | models ID | '
+                  'pull ID [NAME] | serve lmstudio PORT | load lmstudio NAME CONTEXT', file=sys.stderr)
             return 2
     except ValueError as exc:
         print(f'\n× {exc}' if command in ('install', 'remove', 'pull') else f'× {exc}', file=sys.stderr)

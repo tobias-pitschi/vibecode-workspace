@@ -83,6 +83,53 @@
       "base_url": "http://127.0.0.1:10100/inference/v1",
       "health_url": "http://127.0.0.1:10100/health",
       "start_command": ["magnitude", "serve"]
+    },
+    "lmstudio": {
+      "type": "openai-compatible",
+      "protocol": "openai-responses",
+      "provider_id": "lmstudio",
+      "name": "LM Studio (lokal)",
+      "host": "127.0.0.1",
+      "port": 1234,
+      "base_url": "http://127.0.0.1:1234/v1",
+      "start_command": ["lms", "server", "start"],
+      "model_limits": {
+        "context": 32768,
+        "output": 4096
+      }
+    },
+    "mlx-lm": {
+      "type": "mlx",
+      "protocol": "openai-chat",
+      "provider_id": "mlx-lm",
+      "name": "MLX-LM (lokal)",
+      "host": "127.0.0.1",
+      "port": 8010,
+      "server_command": "mlx_lm.server",
+      "server_args": ["--max-tokens", "4096", "--prompt-cache-size", "2"],
+      "health_path": "/health",
+      "readiness_path": "/chat/completions",
+      "readiness_timeout_seconds": 120,
+      "readiness_max_tokens": 1,
+      "model_limits": {
+        "context": 32768,
+        "output": 4096
+      }
+    },
+    "vllm": {
+      "type": "mlx",
+      "protocol": "openai-responses",
+      "provider_id": "vllm",
+      "name": "vLLM (lokal)",
+      "host": "127.0.0.1",
+      "port": 8020,
+      "server_command": "vllm",
+      "server_args": [
+        "serve",
+        "--max-model-len", "auto",
+        "--max-num-batched-tokens", "1024"
+      ],
+      "health_path": "/health"
     }
   },
   "frameworks": {

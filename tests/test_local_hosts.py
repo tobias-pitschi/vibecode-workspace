@@ -46,6 +46,48 @@ esac
 '''.replace('MODEL', MODEL)
 
 
+# Behaves like LM Studio's CLI: the service and its server live in the background, `ls` and `ps` print JSON, and every command except
+# `daemon status` opens LM Studio when it is closed. State is in files next to FAKE_LOG.
+FAKE_LMS = f'''#!{sys.executable}
+import json, os, pathlib, signal, subprocess, sys
+log = pathlib.Path(os.environ['FAKE_LOG'])
+state = log.parent / 'lms.json'
+data = json.loads(state.read_text()) if state.exists() else {{'running': False, 'server': 0, 'loaded': []}}
+args = [arg for arg in sys.argv[1:] if arg != '--json']
+with log.open('a') as file:
+    file.write(' '.join(args) + chr(10))
+def stop():
+    if data['server']:
+        os.kill(data['server'], signal.SIGKILL)
+        data['server'] = 0
+if args == ['daemon', 'status']:
+    print(json.dumps({{'status': 'running', 'isDaemon': True}} if data['running'] else {{'status': 'not-running'}}))
+    sys.exit()
+data['running'] = args != ['daemon', 'down']
+if args == ['daemon', 'down']:
+    stop()
+    data['loaded'] = []
+elif args[:2] == ['server', 'start']:
+    (log.parent / 'www' / 'v1').mkdir(parents=True, exist_ok=True)
+    (log.parent / 'www' / 'v1' / 'models').write_text('{{"data":[]}}')
+    data['server'] = subprocess.Popen([sys.executable, '-m', 'http.server', args[3], '--bind', '127.0.0.1', '--directory', str(log.parent / 'www')],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True).pid
+elif args[:2] == ['server', 'stop']:
+    stop()
+elif args[0] == 'ls':
+    print(json.dumps([{{'path': 'example/tiny-GGUF/tiny.gguf', 'modelKey': 'tiny', 'maxContextLength': 8192}}, {{'path': 'example/big', 'modelKey': 'big', 'maxContextLength': 99999}}]))
+elif args[0] == 'ps':
+    print(json.dumps(data['loaded']))
+elif args[0] == 'load':
+    data['loaded'].append({{'identifier': args[3], 'contextLength': int(args[5]), 'ttlMs': int(args[7]) * 1000}})
+elif args[0] == 'unload':
+    data['loaded'] = [model for model in data['loaded'] if model['identifier'] != args[1]]
+elif args[0] == 'get':
+    sys.exit(1)
+state.write_text(json.dumps(data))
+'''
+
+
 class Healthy(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -226,6 +268,125 @@ esac
         self.assertTrue(self.binary.exists())
         (self.system / 'usr' / 'bin' / 'trash').unlink()
         self.assertIn('keinen Befehl für den Papierkorb', self.run_hosts('remove', 'magnitude').stderr)
+
+    def test_a_server_whose_python_lies_elsewhere_ends_before_its_folder_goes(self):
+        self.removable()
+        script = self.program(self.home / '.venv-vllm-metal' / 'bin' / 'vllm', 'import time\ntime.sleep(60)\n')
+        reader = subprocess.Popen(['/usr/bin/tail', '-f', str(script)], stdout=subprocess.DEVNULL)          # only has a file open: not a runtime
+        server = subprocess.Popen([sys.executable, str(script), 'serve'])
+        self.addCleanup(reader.kill)
+        self.addCleanup(server.kill)
+        threading.Thread(target=server.wait, daemon=True).start()
+        result = self.run_hosts('remove', 'vllm')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(server.wait(timeout=5), -signal.SIGTERM)
+        self.assertIsNone(reader.poll())
+        self.assertFalse(self.listed('vllm')['installed'])
+
+    def test_each_runtime_is_installed_its_own_way_and_found_by_its_command(self):
+        self.program(self.system / 'opt' / 'homebrew' / 'bin' / 'brew', f'''#!/bin/sh
+echo "brew $*" >> "$FAKE_LOG"
+case "$3" in mlx-lm) new="{self.system}/opt/homebrew/bin/mlx_lm.server" ;; *) new="{self.system}/Applications/LM Studio.app/Contents/Resources/app/.webpack/lms" ;; esac
+mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
+''')
+        self.program(self.bin / 'open', '#!/bin/sh\necho "open $*" >> "$FAKE_LOG"\n')
+        script = self.installer('#!/usr/bin/env bash\nset -o pipefail\n[[ -n "$BASH_VERSION" ]] && echo "script $*" >> "$FAKE_LOG"\n'
+                                'mkdir -p ~/.venv-vllm-metal/bin\nprintf "#!/bin/sh\\n" > ~/.venv-vllm-metal/bin/vllm\nchmod +x ~/.venv-vllm-metal/bin/vllm\n')
+        for host_id, command, calls in (('mlx-lm', 'mlx_lm.server', ['brew install --formula mlx-lm']),
+                                        ('lmstudio', 'lms', ['brew install --cask lm-studio', 'open -a LM Studio']),
+                                        ('vllm', 'vllm', ['script --stable'])):
+            with self.subTest(host_id):
+                self.log.unlink(missing_ok=True)
+                self.assertFalse(self.listed(host_id)['installed'])
+                result = self.run_hosts('install', host_id, FAKE_INSTALLER=script)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.log.read_text().splitlines(), calls)
+                self.assertEqual(self.providers()['providers'][host_id], EXAMPLE['providers'][host_id])
+                found = self.run_hosts('executable', command)
+                self.assertEqual((found.returncode, Path(found.stdout.strip()).name), (0, command))
+
+    def test_downloaded_models_of_lm_studio_and_the_shared_hugging_face_cache(self):
+        studio, elsewhere = self.home / '.lmstudio', self.tmp / 'models'
+        for path in ('example/tiny-GGUF/tiny.gguf', 'example/tiny-GGUF/mmproj-tiny.gguf', 'example/mlx/model-00001-of-00002.safetensors',
+                     'example/mlx/model-00002-of-00002.safetensors', 'maker/base-GGUF/base.gguf'):
+            self.program(elsewhere / path, 'x')
+        source = {'type': 'huggingface', 'user': 'maker'}
+        self.program(studio / 'hub/models/shop/base/manifest.json', json.dumps({'dependencies': [{'sources': [dict(source, repo='base-GGUF')]}]}))
+        self.program(studio / 'hub/models/shop/deleted/manifest.json', json.dumps({'dependencies': [{'sources': [dict(source, repo='gone')]}]}))
+        self.program(studio / 'settings.json', json.dumps({'downloadsFolder': str(elsewhere)}))
+        self.assertEqual(self.run_hosts('models', 'lms').stdout.splitlines(), ['example/mlx', 'example/tiny-GGUF/tiny.gguf', 'shop/base'])
+        hub = self.home / '.cache/huggingface/hub'
+        shards = {'a': 'model-00001-of-00002.safetensors', 'b': 'model-00002-of-00002.safetensors'}
+        for folder, weights in (('models--example--mlx-4bit', ['model.safetensors']), ('models--example--sharded', shards.values()),
+                                ('models--example--half', [shards['a']]), ('models--example--empty', []), ('datasets--example--data', ['model.safetensors'])):
+            for name in ('config.json', *weights):
+                self.program(hub / folder / 'snapshots/abc' / name, '{}')
+            if 'sharded' in folder or 'half' in folder:
+                self.program(hub / folder / 'snapshots/abc/model.safetensors.index.json', json.dumps({'weight_map': shards}))
+            self.program(hub / folder / 'blobs/0000.deadbeef.incomplete', '')                   # an interrupted download leaves this for good
+        for host_id in ('mlx-lm', 'vllm'):
+            self.assertEqual(self.listed(host_id)['models'], ['example/mlx-4bit', 'example/sharded'])
+
+    def test_a_hugging_face_model_is_loaded_with_the_python_of_the_runtime(self):
+        self.assertIn('ist nicht installiert', self.run_hosts('pull', 'vllm', 'example/tiny').stderr)
+        binary = self.program(self.home / '.venv-vllm-metal' / 'bin' / 'vllm', '#!/bin/sh\n')
+        self.assertIn('gehört kein Python', self.run_hosts('pull', 'vllm', 'example/tiny').stderr)
+        self.program(binary.parent / 'python', '#!/bin/sh\necho "$1 $2 $4" >> "$FAKE_LOG"\ncase "$4" in example/fails) exit 1 ;; esac\n')
+        for name in ('tiny', '../x/y', '-x/y', 'a/b c', 'a/b/c'):
+            self.assertIn('Ungültiger Modellname', self.run_hosts('pull', 'vllm', name).stderr)
+        self.assertIn('nichts geladen', self.run_hosts('pull', 'vllm', stdin='\n').stdout)
+        self.assertFalse(self.log.exists())
+        self.assertIn('wurde nicht geladen', self.run_hosts('pull', 'vllm', 'example/fails').stderr)
+        result = self.run_hosts('pull', 'vllm', stdin='1\n')                                    # the first suggestion
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ['-I -c example/fails', '-I -c mlx-community/Qwen3.5-9B-MLX-4bit'])
+
+    def test_lm_studio_loads_under_the_exact_name_and_frees_only_what_agents_loaded(self):
+        self.program(self.system / 'Applications/LM Studio.app/Contents/Resources/app/.webpack/lms', FAKE_LMS)
+        state = self.tmp / 'lms.json'
+        mine = {'identifier': 'mine', 'contextLength': 4096, 'ttlMs': None}
+        state.write_text(json.dumps({'running': True, 'server': 0, 'loaded': [mine, {'identifier': 'example/big', 'contextLength': 32768, 'ttlMs': 5}]}))
+        result = self.run_hosts('load', 'lmstudio', 'example/tiny-GGUF/tiny.gguf', '32768')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('höchstens 8192 Token', result.stdout)
+        tiny = {'identifier': 'example/tiny-GGUF/tiny.gguf', 'contextLength': 8192, 'ttlMs': 3600000}
+        self.assertEqual(json.loads(state.read_text())['loaded'], [mine, tiny])
+        self.assertIn('load tiny --identifier example/tiny-GGUF/tiny.gguf', self.log.read_text())
+        self.log.unlink()
+        self.assertEqual(self.run_hosts('load', 'lmstudio', 'example/tiny-GGUF/tiny.gguf', '32768').returncode, 0)
+        self.assertNotIn('load', self.log.read_text())                                          # already there: no second copy
+        self.assertEqual(self.run_hosts('load', 'lmstudio', 'example/unknown', '32768').returncode, 1)
+        self.assertEqual(json.loads(state.read_text())['loaded'], [mine, tiny])                 # a name that does not exist costs nobody their model
+
+    def test_lm_studio_server_ends_with_the_session_but_the_open_app_stays(self):
+        self.program(self.system / 'Applications/LM Studio.app/Contents/Resources/app/.webpack/lms', FAKE_LMS)
+        state = self.tmp / 'lms.json'
+        mine, agents = {'identifier': 'mine', 'ttlMs': None}, {'identifier': 'agents', 'ttlMs': 5}
+        self.addCleanup(lambda: subprocess.run(['pkill', '-f', str(self.tmp / 'www')]))
+        env = dict(os.environ, HOME=str(self.home), LOCAL_DEV_SYSTEM_ROOT=str(self.system), FAKE_LOG=str(self.log), LOCAL_DEV_HOSTS_POLL_SECONDS='0.2')
+        for case, before, after in (('LM Studio was closed', False, (False, [])), ('it was open', True, (True, [mine])), ('the person quits it', True, None)):
+            with self.subTest(case), socket.socket() as reservation:
+                reservation.bind(('127.0.0.1', 0))
+                port = str(reservation.getsockname()[1])
+                reservation.close()
+                state.write_text(json.dumps({'running': before, 'server': 0, 'loaded': [mine, agents] if before else []}))
+                serve = subprocess.Popen([sys.executable, str(SCRIPT), 'serve', 'lmstudio', port], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                self.addCleanup(serve.kill)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not json.loads(state.read_text() or '{}').get('server'):
+                    time.sleep(0.05)
+                server = json.loads(state.read_text())['server']
+                time.sleep(1)
+                self.assertIsNone(serve.poll())
+                if after is None:
+                    state.write_text(json.dumps({'running': False, 'server': 0, 'loaded': []}))
+                    os.kill(server, signal.SIGKILL)
+                else:
+                    serve.terminate()
+                _, error = serve.communicate(timeout=8 if after is None else 5)                                          # launcher.zsh kills after 5 seconds
+                now = json.loads(state.read_text())
+                self.assertEqual((now['running'], now['loaded'], now['server']), (*(after or (False, [])), 0))
+                self.assertEqual(serve.returncode, 1 if after is None else 0, error)
 
     def test_a_runtime_in_use_by_local_dev_is_not_removed(self):
         self.removable()

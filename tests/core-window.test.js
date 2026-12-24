@@ -864,6 +864,13 @@ test('LLM-Runtime: jeder Zustand zeigt genau das, was man als Nächstes tun kann
     ]);
 });
 
+test('LLM-Runtime: geladene Modelle von LM Studio stehen mit kurzem Namen da, die Kombination nennt die Runtime beim Namen', () => {
+    const [row] = hostItems([HOST({ id: 'lmstudio', name: 'LM Studio', models: ['example/tiny-GGUF/tiny-Q4.gguf', 'example/mlx-4bit'] })]);
+    assert.match(row.detail, /2 Modelle geladen: tiny-Q4, example\/mlx-4bit$/);
+    const names = JSON.parse(jxa(`${library}\nfunction run() { return JSON.stringify(PROVIDER_NAMES); }`));
+    for (const host of JSON.parse(fs.readFileSync(path.join(root, 'local-dev', 'hosts.json'), 'utf8')).hosts) assert.equal(names[host.id], host.name);
+});
+
 test('LLM-Runtime: Installieren fragt zuerst und nennt Quelle und Änderungen; ohne Ja passiert nichts', () => {
     const install = { action: 'hostInstall', host: HOST() };
     const calls = flowRun({ state: STATE(), confirmHostInstall: [false, true], hostResults: ['Terminal geöffnet.', 'Eingetragen.', 'Terminal geöffnet.'],
@@ -2699,7 +2706,7 @@ test('Local Dev einstellen: echtes Auswahlmenü, vorgewählt, Speichern liefert 
     assert.equal(out.selected, 0);                                                           // MLX · Spark → OpenCode: der gespeicherte Eintrag
     assert.deepEqual(out.buttons, ['Speichern', 'Abbrechen']);
     assert.equal(out.title, 'Local Dev einstellen');
-    assert.match(out.text, /MLX, Ollama oder Magnitude.*OpenCode, Codex, Claude/s);
+    assert.match(out.text, /alles unter LLM-Runtime.*OpenCode, Codex, Claude/s);
     assert.deepEqual(out.saved, { provider: 'ollama', model: 'qwen:7b', framework: 'codex' });
     assert.equal(out.cancelled, null);
     assert.equal(out.noneSelected, 0);
