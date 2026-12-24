@@ -48,7 +48,7 @@ GONE_TIMEOUT = 15 * POLL            # a server that is starting or busy with a b
 MODEL = re.compile(r'[A-Za-z0-9][!-~]{0,300}')
 HUB_MODEL = re.compile(r'[A-Za-z0-9][\w.-]*/[\w.-]+', re.ASCII)
 # Files next to a model that are not a model: image input, drafters, and every part of a split model except the first.
-NOT_A_MODEL = re.compile(r'mmproj|draft|-(?!0*1-of-)\d+-of-\d+\.gguf$', re.IGNORECASE)
+NOT_A_MODEL = re.compile(r'mmproj|draft|dflash|lilicorr|(?:^|/)mtp-|-(?!0*1-of-)\d+-of-\d+\.gguf$', re.IGNORECASE)
 
 
 def catalog():

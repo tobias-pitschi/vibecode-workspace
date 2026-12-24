@@ -447,6 +447,14 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         self.assertEqual(self.log.read_text(), f'models rm {MODEL} --json\n')
         self.assertIn('Unbekannter Modellordner', self.run_hosts('remove-model', 'anders', 'a:1b').stderr)
 
+    def test_files_that_only_speed_up_a_model_are_not_offered_as_models(self):
+        hub = self.home / '.magnitude/models/hub'
+        for path in ('models--example--tiny-MTP-GGUF/snapshots/a/Q4/tiny-Q4.gguf', 'models--example--tiny-MTP-GGUF/snapshots/a/mmproj-tiny.gguf',
+                     'models--example--tiny-MTP-GGUF/snapshots/a/MTP/mtp-tiny.gguf', 'models--maker--tiny-GGUF/snapshots/b/dflash-tiny-Q4.gguf',
+                     'models--maker--tiny-GGUF/snapshots/b/tiny-DFlash2-BF16.gguf', 'models--maker--other/snapshots/c/tiny-LiLiCorr.gguf'):
+            self.program(hub / path, 'x')
+        self.assertEqual(self.run_hosts('models', 'magnitude').stdout.splitlines(), ['hf:example/tiny-MTP-GGUF/Q4/tiny-Q4.gguf'])
+
     def test_a_link_to_a_page_about_a_model_counts_as_its_name(self):
         hub = 'https://huggingface.co/example/tiny-GGUF'
         cases = [
