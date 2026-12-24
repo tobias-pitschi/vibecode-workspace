@@ -1073,7 +1073,7 @@ def tailscale_action(action, *options):
         raise ValueError('Das Remote-Modul fehlt.')
     if action == 'setup':
         open_in_terminal(entry_argv(entries['remote'], ['tailscale', 'setup']))
-        return 'Terminal geöffnet. Dort wird Tailscale eingerichtet. Ist es fertig, hier im Bereich Remote auf „Aktualisieren“ klicken, dann erscheint „Anmelden…“.'
+        return 'Terminal geöffnet. Dort wird Tailscale eingerichtet. Der Bereich Remote zeigt den neuen Status automatisch an.'
     args = {'auto-on': ['auto', 'on'], 'auto-off': ['auto', 'off']}.get(action, [action, *options])
     result = call_module('remote', ['tailscale'] + args, timeout=60)
     if result['code']:
@@ -1545,7 +1545,7 @@ def usage(entries):
              '  vibecode shortcuts sync       Schreibtisch-Shortcuts neu anlegen',
              '  vibecode settings keep-awake on|off',
              '  vibecode agents local|remote  was die Coding-Agenten gerade tun (JSON; remote nur auf Anfrage, per SSH)',
-             '  vibecode tailscale up|down|login|logout|auto-on|auto-off|setup   Tailscale steuern (Fenster: Bereich Remote)',
+             '  vibecode tailscale show|up|down|login|logout|auto-on|auto-off|setup   Tailscale steuern (Fenster: Bereich Remote)',
              '  vibecode projects             Projekte, die der Launcher kennt',
              '  vibecode open-folder ORDNER   Repositories dieses Ordners zum Ankreuzen zeigen und öffnen (Schreibtisch-Shortcut)',
              '  vibecode open-remote HOST     Repositories dieses SSH-Hosts zum Ankreuzen zeigen und öffnen (Schreibtisch-Shortcut)',
@@ -1623,8 +1623,8 @@ def main(argv):
         return 0
     if command == 'tailscale':
         if not rest:
-            raise ValueError('Aufruf: vibecode tailscale ' + '|'.join(TAILSCALE_ACTIONS) + '|dashboard')
-        print(tailscale_action(*rest))
+            raise ValueError('Aufruf: vibecode tailscale show|' + '|'.join(TAILSCALE_ACTIONS) + '|dashboard')
+        print(json.dumps(tailscale_info(), ensure_ascii=False) if rest == ['show'] else tailscale_action(*rest))
         return 0
     if command == 'open-folder':
         if len(rest) != 1:

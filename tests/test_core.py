@@ -1721,6 +1721,10 @@ class CoreTests(unittest.TestCase):
             core.tailscale_action('up')
 
     def test_the_command_line_runs_tailscale_actions(self):
+        with self.module_answer(out=json.dumps(self.SHOW)) as call:
+            self.assertEqual(json.loads(self.cli('tailscale', 'show')[1]), dict(self.SHOW, available=True))
+            call.assert_called_once_with('remote', ['tailscale', 'show'], timeout=15)
+            self.autostart.assert_not_called()
         with self.module_answer(out='Tailscale ist getrennt.'):
             self.assertEqual(self.cli('tailscale', 'down'), (0, 'Tailscale ist getrennt.\n'))
         for bad in (['tailscale'], ['tailscale', 'up', 'down'], ['tailscale', 'nope'], ['tailscale', 'dashboard'],

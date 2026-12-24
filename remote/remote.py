@@ -753,7 +753,7 @@ def set_mobile_dashboard(args):
     # Recheck the device at confirmation time, even if the menu has been open for a while.
     identity, _, devices = mobile_network(tailscale_query()[1])
     if not any(d['id'] == args[1] for d in devices):
-        raise ValueError('Gerät nicht mehr im eigenen Tailscale-Konto gefunden. Verbindung prüfen und „Aktualisieren“ wählen.')
+        raise ValueError('Gerät nicht mehr im eigenen Tailscale-Konto gefunden. Verbindung prüfen und erneut versuchen.')
     write(MOBILE_DASHBOARD, dict(identity, device=args[1], scope=args[0]))
 
 

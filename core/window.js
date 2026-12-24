@@ -625,7 +625,7 @@ function perform(ui, backend, state, choice) {
     case "mobileDashboard": {
         const mobile = state.tailscale.mobileDashboard;
         if (!mobile.devices.length) {
-            ui.info("Verbinde den Mac und dein Handy mit demselben persönlichen Tailscale-Konto. Klicke dann unter „Remote“ auf „Aktualisieren“.");
+            ui.info("Verbinde den Mac und dein Handy mit demselben persönlichen Tailscale-Konto. Das Gerät erscheint dann automatisch in der Auswahl.");
             return false;
         }
         const pick = ui.askMobileDashboard(mobile);
@@ -650,7 +650,7 @@ function perform(ui, backend, state, choice) {
             throw error;
         }
         ui.info(result.url
-            ? "Der Anmelde-Link wurde im Browser geöffnet. Melde dich dort an und klicke danach im Bereich Remote auf „Aktualisieren“.\n\n" + result.url
+            ? "Der Anmelde-Link wurde im Browser geöffnet. Melde dich dort an. Der Bereich Remote zeigt den neuen Status automatisch an.\n\n" + result.url
             : "Dieser Mac ist schon bei Tailscale angemeldet und verbunden.");
         return false;
     }
@@ -667,7 +667,7 @@ function perform(ui, backend, state, choice) {
         // Ein Gerät aus dem eigenen Tailnet als SSH-Ziel: ohne Zeilen zwischen den Macs; Tailscale bestätigt, dass es dein Gerät ist.
         const devices = sshDevices(state.tailscale);
         if (!devices.length) {
-            ui.info("Gerade ist kein anderes Gerät deines Tailnets online. Schalte es ein (und dort „Wachhalten“), dann hier auf „Aktualisieren“ klicken.");
+            ui.info("Gerade ist kein anderes Gerät deines Tailnets online. Schalte es ein und aktiviere dort bei Bedarf „Wachhalten“.");
             return false;
         }
         const pick = ui.askTailscaleDevice(devices, state.tailscale.localUser || "");
@@ -685,8 +685,6 @@ function perform(ui, backend, state, choice) {
         }
         return false;
     }
-    case "tailscaleRefresh":
-        return false;                                   // die Übersicht liest den Stand ohnehin neu
     case "sshNew":
         return newConnection(ui, backend, state.ssh);
     case "sshGuide":
@@ -846,7 +844,7 @@ function agentsFlow(ui, backend, state) {
 
 // ---------------------------------------------------------------- Tailscale (Modell, ohne Widgets)
 
-// Je Zustand: Punkt, Text, Knöpfe. Ohne Zustand zu raten: ein unbekannter Zustand bietet nur „Aktualisieren“ an.
+// Bei unbekanntem Zustand keine Verbindungsaktion anbieten.
 const TAILSCALE_STATES = {
     missing: { level: "off", text: "nicht installiert", buttons: ["setup"],
         note: "„Einrichten…“ öffnet ein Terminal: Homebrew, einmal dein Admin-Passwort." },
@@ -872,9 +870,6 @@ const TAILSCALE_BUTTONS = {
     logout: { label: "Abmelden…", action: { action: "tailscaleLogout" } },
 };
 
-// Die Übersicht liest den Stand nur beim Aufbau. Nach dem Einrichten im Terminal oder der Anmeldung im Browser zeigt sie ihn erst
-// nach einem Klick hierauf; darum gibt es den Knopf in jedem Zustand (auch bei einem Lesefehler).
-const TAILSCALE_REFRESH = { type: "footer", buttons: [{ label: "Aktualisieren", action: { action: "tailscaleRefresh" } }] };
 const MOBILE_OS = ["ios", "android", "tvos", "watchos", "ipados"];
 
 // Geräte, auf die man per SSH kommen kann: online und kein Telefon. Ob es wirklich ein eigenes Gerät ist, prüft das Modul.
@@ -909,8 +904,8 @@ function mobileRows(mobile) {
     const device = mobile.devices.find((item) => item.id === mobile.device);
     const hints = {
         ready: "Läuft · Als Lesezeichen auf dem Handy speichern.",
-        busy: "Port 47831 belegt. Andere Vorschau beenden und aktualisieren.",
-        waiting: "Warte auf den Editor. In 10 Sekunden aktualisieren.",
+        busy: "Port 47831 belegt. Andere Vorschau beenden. VibeCode versucht es automatisch erneut.",
+        waiting: "Warte auf den Editor …",
         reload: "Den VibeCode-Workspace im Editor einmal neu laden.",
         closed: "Einen vertrauenswürdigen lokalen VibeCode-Workspace öffnen.",
     };
@@ -931,7 +926,7 @@ function mobileRows(mobile) {
 function tailscaleRows(tailscale) {
     const rows = [{ type: "section", text: "Tailscale" }];
     if (tailscale.error) {
-        rows.push({ type: "note", text: `⚠︎ ${tailscale.error}`, level: "warn" }, TAILSCALE_REFRESH);
+        rows.push({ type: "note", text: `⚠︎ ${tailscale.error}`, level: "warn" });
         return rows;
     }
     const known = TAILSCALE_STATES[tailscale.state] || TAILSCALE_STATES.unknown;
@@ -951,7 +946,6 @@ function tailscaleRows(tailscale) {
             action: { action: "tailscaleAuto", enabled: !tailscale.auto } }] });
     if (tailscale.autoError) rows.push({ type: "note", text: `⚠︎ ${tailscale.autoError}`, level: "warn" });
     if (tailscale.mobileDashboard) rows.push(...mobileRows(tailscale.mobileDashboard));
-    rows.push(TAILSCALE_REFRESH);
     return rows;
 }
 
@@ -1611,9 +1605,10 @@ const HEIGHTS = { section: 43, item: 54, note: 29, footer: 44 };
 
 // Knöpfe im Fenster brauchen ein Ziel für ihre Aktion. Das Ergebnis wandert in dashboardAction;
 // danach beendet das Fenster seine modale Schleife.
-let dashboardActions = [];
+let dashboardButtons = [];
 let dashboardAction = null;
 let selectDashboardTab;
+let pollTailscale, receiveTailscale;
 ObjC.registerSubclass({
     name: "VibeWorkspaceHandler",
     superclass: "NSObject",
@@ -1621,7 +1616,7 @@ ObjC.registerSubclass({
         "act:": {
             types: ["void", ["id"]],
             implementation: function (sender) {
-                dashboardAction = dashboardActions[Number(sender.tag)] || { action: "close" };
+                dashboardAction = dashboardButtons[Number(sender.tag)]?.action || { action: "close" };
                 $.NSApp.stopModalWithCode(1);
             },
         },
@@ -1629,7 +1624,16 @@ ObjC.registerSubclass({
             types: ["void", ["id"]],
             implementation: function (sender) {
                 selectDashboardTab(Number(sender.tag));
+                pollTailscale?.();
             },
+        },
+        "pollTailscale:": {
+            types: ["void", ["id"]],
+            implementation: function () { pollTailscale?.(); },
+        },
+        "receiveTailscale:": {
+            types: ["void", ["id"]],
+            implementation: function (note) { receiveTailscale?.(note); },
         },
         "windowWillClose:": {
             types: ["void", ["id"]],
@@ -1660,8 +1664,10 @@ function styled(text, frame, options) {
     return field;
 }
 
-function dashboardPage(rows, total, frame, makeButton) {
-    const scroll = $.NSScrollView.alloc.initWithFrame(frame);
+function dashboardPage(rows, total, frame, makeButton, existing) {
+    const scroll = existing || $.NSScrollView.alloc.initWithFrame(frame);
+    const top = existing ? Number(scroll.documentView.frame.size.height) - Number(scroll.contentView.bounds.origin.y)
+        - Number(scroll.contentSize.height) : 0;
     scroll.hasVerticalScroller = total > Number(frame.size.height);
     scroll.drawsBackground = false;
     scroll.borderType = $.NSNoBorder;
@@ -1713,15 +1719,16 @@ function dashboardPage(rows, total, frame, makeButton) {
         }
     });
     scroll.documentView = document;
-    scroll.contentView.scrollToPoint($.NSMakePoint(0, documentHeight - Number(scroll.contentSize.height)));
+    scroll.contentView.scrollToPoint($.NSMakePoint(0, Math.max(0, documentHeight - Number(scroll.contentSize.height) - Math.max(0, top))));
+    scroll.reflectScrolledClipView(scroll.contentView);
     return scroll;
 }
 
 function buildDashboard(pages, selected = "workspaces") {
     const handler = $.VibeWorkspaceHandler.alloc.init;
-    dashboardActions = [];
     dashboardAction = null;
     const buttons = [];
+    dashboardButtons = buttons;
     const makeButton = (button, x, y, width) => {
         const view = $.NSButton.alloc.initWithFrame($.NSMakeRect(x, y, width, 26));
         view.title = $(button.label);
@@ -1735,14 +1742,14 @@ function buildDashboard(pages, selected = "workspaces") {
                 view.font = $.NSFont.boldSystemFontOfSize(12);
             }
         }
-        view.tag = dashboardActions.length;
+        view.tag = buttons.length;
         view.target = handler;
         view.action = "act:";
-        dashboardActions.push(button.action);
         buttons.push({ view, title: button.label, action: button.action });
         return view;
     };
-    const totals = pages.map((page) => page.rows.reduce((sum, row) => sum + HEIGHTS[row.type], 18));
+    const height = (rows) => rows.reduce((sum, row) => sum + HEIGHTS[row.type], 18);
+    const totals = pages.map((page) => height(page.rows));
     const total = Math.max(...totals);
     const visible = Math.min(Math.max(320, total), maxContent() - TAB_BAR);
     const window = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
@@ -1798,7 +1805,75 @@ function buildDashboard(pages, selected = "workspaces") {
     const close = makeButton({ label: "Schließen", action: { action: "close" } }, PANEL - PAD - BUTTON_WIDTH, 13, BUTTON_WIDTH);
     close.keyEquivalent = $("\u001b");
     window.contentView.addSubview(close);
-    return { window, buttons, tabs, navigation, total };
+    const updateRemote = (rows) => {
+        const page = pages.find((item) => item.id === "remote");
+        if (JSON.stringify(page.rows) === JSON.stringify(rows)) return;
+        page.rows = rows;
+        const scroll = tabs.selectedTabViewItem.view;
+        // Nur den Inhalt dieses Reiters ersetzen. Die übrigen Knöpfe behalten ihre Aktionen.
+        for (let i = buttons.length - 1; i >= 0; i--) {
+            if (buttons[i].view.isDescendantOf(scroll)) buttons.splice(i, 1);
+        }
+        buttons.forEach((button, index) => { button.view.tag = index; });
+        dashboardPage(rows, height(rows), frame, makeButton, scroll);
+    };
+    return { window, buttons, tabs, navigation, total, updateRemote };
+}
+
+// Den Tailscale-Status im sichtbaren Remote-Reiter nachführen. Auch bei langsamer CLI bleibt das Fenster bedienbar.
+function watchTailscale(built, state, python, core) {
+    const handler = built.window.delegate;
+    const center = $.NSNotificationCenter.defaultCenter;
+    const mode = $.NSModalPanelRunLoopMode;
+    const finished = $.NSFileHandleReadToEndOfFileCompletionNotification;
+    const unobserve = () => center.removeObserverNameObject(handler, finished, $());
+    const visible = () => ObjC.unwrap(built.tabs.selectedTabViewItem.identifier) === "remote";
+    let task;
+    const update = (next) => {
+        if (!visible()) return;
+        state.tailscale = next;
+        built.updateRemote(remoteRows(state));
+    };
+    const failed = () => update({ available: true, error: "Tailscale-Status nicht lesbar. VibeCode versucht es erneut." });
+    receiveTailscale = (note) => {
+        unobserve();
+        task = null;
+        let next;
+        try {
+            const data = note.userInfo.objectForKey($.NSFileHandleNotificationDataItem);
+            next = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)));
+        } catch { return failed(); }
+        if (typeof next?.available === "boolean") update(next);
+        else failed();
+    };
+    pollTailscale = () => {
+        if (task || !visible()) return;
+        const pipe = $.NSPipe.pipe;
+        task = $.NSTask.alloc.init;
+        task.launchPath = $(python);
+        task.arguments = $([core, "tailscale", "show"]);
+        task.standardInput = $.NSFileHandle.fileHandleWithNullDevice;
+        task.standardOutput = pipe;
+        task.standardError = $.NSFileHandle.fileHandleWithNullDevice;
+        const reader = pipe.fileHandleForReading;
+        center.addObserverSelectorNameObject(handler, "receiveTailscale:", finished, reader);
+        try {
+            task.launch;
+            reader.readToEndOfFileInBackgroundAndNotifyForModes($.NSArray.arrayWithObject(mode));
+        } catch {
+            unobserve();
+            task = null;
+            failed();
+        }
+    };
+    const timer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(4, handler, "pollTailscale:", $(), true);
+    $.NSRunLoop.currentRunLoop.addTimerForMode(timer, mode);
+    return () => {
+        timer.invalidate;
+        unobserve();
+        if (task && task.running) task.terminate;
+        pollTailscale = receiveTailscale = null;
+    };
 }
 
 // Einziger Ort, an dem die Übersicht wirklich angezeigt wird; Tests ersetzen ihn.
@@ -1814,14 +1889,17 @@ function presentDashboard(built) {
     return dashboardAction || { action: "close" };
 }
 
-function nativeUi(app) {
+function nativeUi(app, python, core) {
     let selectedTab = "workspaces";
     return {
         dashboard(state) {
             const built = buildDashboard(dashboardModel(state), selectedTab);
-            const choice = presentDashboard(built);
-            selectedTab = ObjC.unwrap(built.tabs.selectedTabViewItem.identifier);
-            return choice;
+            const stop = python && state.tailscale?.available ? watchTailscale(built, state, python, core) : null;
+            try {
+                const choice = presentDashboard(built);
+                selectedTab = ObjC.unwrap(built.tabs.selectedTabViewItem.identifier);
+                return choice;
+            } finally { stop?.(); }
         },
         edit(state, draft, existing, message, local) {
             let note = message;
@@ -2200,6 +2278,6 @@ function run(argv) {
     application.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
     installEditMenu(application);
     application.activateIgnoringOtherApps(true);
-    flow(nativeUi(app), makeBackend(app, python, core));
+    flow(nativeUi(app, python, core), makeBackend(app, python, core));
     return "";
 }

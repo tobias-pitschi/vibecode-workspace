@@ -14,7 +14,7 @@ const library = windowSource.split('function run(argv)')[0];
 const PRESENT = 'function present(alert, widgets) {\n    return alert.runModal;\n}';
 assert.ok(library.includes(PRESENT), 'present() hook changed: update the test harness');
 const PRESENT_DASHBOARD = library.slice(library.indexOf('function presentDashboard(built) {'),
-    library.indexOf('function nativeUi(app) {')).trim();
+    library.indexOf('function nativeUi(')).trim();
 assert.ok(PRESENT_DASHBOARD.startsWith('function presentDashboard') && PRESENT_DASHBOARD.endsWith('}'),
     'presentDashboard() hook changed: update the test harness');
 
@@ -560,11 +560,7 @@ test('Übersicht: der Tailscale-Bereich zeigt je Zustand Punkt, Text und genau d
         assert.equal(row.level, level, state);
         assert.ok(row.detail.startsWith(text), `${state}: ${row.detail}`);
         assert.deepEqual(row.buttons.map((b) => b.label), buttons, state);
-        // „Aktualisieren“ gibt es in jedem Zustand, als Fußzeile des Bereichs: nach dem Einrichten im Terminal oder der Anmeldung im
-        // Browser liest die Übersicht den Stand sonst nicht neu (so blieb „nicht installiert“ stehen, obwohl alles fertig war).
-        const footers = rows(TS({ state })).filter((r) => r.type === 'footer' && r.buttons.some((b) => b.label === 'Aktualisieren'));
-        assert.equal(footers.length, 1, state);
-        assert.deepEqual(footers[0].buttons.at(-1).action, { action: 'tailscaleRefresh' });                  // „Aktualisieren“ steht immer zuletzt
+        assert.ok(!remoteTab({ tailscale: TS({ state }) }).some((r) => r.buttons?.some((b) => b.label === 'Aktualisieren')), state);
     });
     const running = item(TS({ ours: true }));
     assert.equal(running.detail, 'verbunden · Kommandozeile · von VibeCode gestartet');
@@ -651,16 +647,16 @@ test('Remote ordnet nach Richtung: erst Tailscale, dann Verbindungen von diesem 
     const rows = remoteTab({ ssh: SSH, tailscale: TS() });
     const sections = rows.filter((row) => row.type === 'section').map((row) => row.text);
     assert.deepEqual(sections, ['Tailscale', 'Verbindungen von diesem Mac', 'Zugriff auf diesen Mac']);
-    // Jeder Bereich endet mit den Knöpfen, die zu ihm gehören; die Einrichtung steht bei den Zielen, nicht in einem eigenen Bereich.
+    // Die Einrichtung steht bei den Zielen. Tailscale aktualisiert sich automatisch und braucht keine Fußzeile.
     const footerLabels = rows.filter((row) => row.type === 'footer').map((row) => row.buttons.map((b) => b.label));
-    assert.deepEqual(footerLabels, [['Aktualisieren'], ['Neue Verbindung…', 'Geführte Einrichtung…'], ['Diesen Mac freigeben…', 'Einladungen abholen']]);
+    assert.deepEqual(footerLabels, [['Neue Verbindung…', 'Geführte Einrichtung…'], ['Diesen Mac freigeben…', 'Einladungen abholen']]);
     const guide = rows.flatMap((row) => row.buttons || []).find((button) => button.label === 'Geführte Einrichtung…');
     const calls = flowRun({ state: ssh(), dashboard: [guide.action] });
     assert.deepEqual(calls.filter((call) => call[0] === 'sshOpen'), [['sshOpen', 'guided', null]]);
     // Ohne Ziele steht dort ein Satz statt einer leeren Fläche, und die Knöpfe bleiben.
     const empty = remoteTab({ ssh: Object.assign({}, SSH, { hosts: [], mac: null }), tailscale: TS() });
     assert.ok(empty.some((row) => row.type === 'note' && /Noch keine Verbindung/.test(row.text)));
-    assert.deepEqual(empty.filter((row) => row.type === 'footer').map((row) => row.buttons.length), [1, 2, 2]);
+    assert.deepEqual(empty.filter((row) => row.type === 'footer').map((row) => row.buttons.length), [2, 2]);
 });
 
 test('Remote: ein Punkt steht nur für einen Zustand, der jetzt stimmt', () => {
@@ -788,7 +784,7 @@ test('Übersicht: ohne Remote-Modul gibt es keinen Tailscale-Bereich, ein Lesefe
     assert.ok(broken.some((row) => row.type === 'section' && row.text === 'Tailscale'));
     assert.deepEqual(broken.filter((row) => row.type === 'note' && /Ungültige Antwort/.test(row.text)).map((row) => row.level), ['warn']);
     assert.ok(!broken.some((row) => row.title === 'Verbindung'));
-    assert.ok(broken.some((row) => row.type === 'footer' && row.buttons[0].label === 'Aktualisieren'));         // auch ein Lesefehler lässt sich neu laden
+    assert.ok(!remoteTab({ tailscale: { available: true, error: 'Fehler' } }).some((r) => r.type === 'footer'));
 });
 
 test('Tailscale: Einrichten bestätigt zuerst, öffnet dann nur das Terminal und bricht ohne Ja ab', () => {
@@ -803,9 +799,9 @@ test('Tailscale: Einrichten bestätigt zuerst, öffnet dann nur das Terminal und
 test('Tailscale: Verbinden, Trennen und der Schalter rufen genau ihre feste Aktion auf', () => {
     const calls = flowRun({ state: STATE({ tailscale: TS() }), tailscaleResults: ['ok', 'ok', 'ok', 'ok'],
         dashboard: [{ action: 'tailscaleUp' }, { action: 'tailscaleDown' }, { action: 'tailscaleAuto', enabled: true },
-            { action: 'tailscaleAuto', enabled: false }, { action: 'tailscaleRefresh' }, back] });
+            { action: 'tailscaleAuto', enabled: false }, back] });
     assert.deepEqual(calls.filter((c) => c[0] === 'tailscale').map((c) => c[1]), ['up', 'down', 'auto-on', 'auto-off']);
-    assert.equal(kinds(calls).filter((k) => k === 'dashboard').length, 6);                               // danach liest die Übersicht neu
+    assert.equal(kinds(calls).filter((k) => k === 'dashboard').length, 5);
 });
 
 test('Tailscale: Anmelden sagt vorher Bescheid, nennt den geöffneten Link und kennt „schon angemeldet“', () => {
@@ -817,7 +813,7 @@ test('Tailscale: Anmelden sagt vorher Bescheid, nennt den geöffneten Link und k
     assert.match(calls.find((c) => c[0] === 'notify')[1], /Anmelde-Link/);
     const infos = calls.filter((c) => c[0] === 'info').map((c) => c[1]);
     assert.match(infos[0], /im Browser geöffnet/);
-    assert.match(infos[0], /Aktualisieren/);
+    assert.match(infos[0], /automatisch/);
     assert.ok(infos[0].endsWith(url));
     assert.match(infos[1], /schon bei Tailscale angemeldet/);
 });
@@ -1333,10 +1329,10 @@ test('Tailscale: „Gerät per SSH verbinden…“ gibt es nur, solange Tailscal
     const footer = (tailscale) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
         { tailscale: ${JSON.stringify(tailscale)} }), "remote"));`))
         .filter((row) => row.type === 'footer').flatMap((row) => row.buttons.map((button) => button.label));
-    assert.deepEqual(footer(TS({ devices: [DEVICE('studio')] })), ['Aktualisieren', 'Gerät per SSH verbinden…', 'Einladungen abholen']);
-    assert.deepEqual(footer(TS({ devices: [] })), ['Aktualisieren', 'Einladungen abholen']);                // allein im Tailnet: nur Antworten könnten warten
-    assert.deepEqual(footer(TS({ state: 'stopped', devices: [DEVICE('studio')] })), ['Aktualisieren']);     // getrennt: nichts anzubieten
-    assert.deepEqual(footer(TS({ state: 'needs-login', devices: [DEVICE('studio')] })), ['Aktualisieren']);
+    assert.deepEqual(footer(TS({ devices: [DEVICE('studio')] })), ['Gerät per SSH verbinden…', 'Einladungen abholen']);
+    assert.deepEqual(footer(TS({ devices: [] })), ['Einladungen abholen']);                // allein im Tailnet: nur Antworten könnten warten
+    assert.deepEqual(footer(TS({ state: 'stopped', devices: [DEVICE('studio')] })), []);   // getrennt: nichts anzubieten
+    assert.deepEqual(footer(TS({ state: 'needs-login', devices: [DEVICE('studio')] })), []);
 });
 
 test('Tailscale: ein Gerät per SSH verbinden fragt nur nach online erreichbaren Rechnern und meldet das Ergebnis', () => {
@@ -1786,6 +1782,54 @@ test('Übersicht: native Reiter wechseln im Fenster und bleiben nach einer Aktio
     assert.deepEqual(out.chosen, { action: 'connect', item: SPARK });
     assert.deepEqual(out.seen, ['workspaces', 'remote']);
     assert.deepEqual(out.again, { action: 'close' });
+});
+
+test('Remote liest Tailscale im Hintergrund nach und wechselt die Knöpfe nach der Anmeldung im selben Fenster', (t) => {
+    const home = fs.mkdtempSync('/private/tmp/vibecode-test-');
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const cli = path.join(home, 'tailscale');
+    fs.writeFileSync(cli, `#!/bin/sh
+[ "$*" = "status --json" ] || exit 1
+if [ -f "$HOME/calls" ]; then
+    echo '{"BackendState":"Running","Peer":{"a":{"HostName":"example-phone","OS":"iOS","Online":true}}}'
+else
+    echo '{"BackendState":"NeedsLogin"}'
+fi
+echo status >> "$HOME/calls"
+`, { mode: 0o700 });
+    const out = JSON.parse(runJxa(`${library}
+function run(argv) {
+    const state = ${JSON.stringify(STATE({ tailscale: { available: true, error: 'Fehler' } }))};
+    const built = buildDashboard(dashboardModel(state));
+    const stop = watchTailscale(built, state, '/usr/bin/python3', argv[0]);
+    const waitFor = (name) => {
+        const deadline = Date.now() + 8000;
+        while (state.tailscale.state !== name && Date.now() < deadline) {
+            $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSModalPanelRunLoopMode, $.NSDate.dateWithTimeIntervalSinceNow(0.1));
+        }
+        return built.buttons.map(b => b.title);
+    };
+    pollTailscale();                                      // Workspaces: keine Abfrage
+    built.navigation[2].view.performClick($());            // Remote: sofort lesen
+    pollTailscale();                                      // laufende Abfrage nicht doppeln
+    const before = waitFor('needs-login');
+    const after = waitFor('running');                      // der Timer erkennt die Anmeldung
+    stop();
+    const actions = ['tailscaleDown', 'new', 'close'].map(action => {
+        built.buttons.find(b => b.action.action === action).view.performClick($());
+        return dashboardAction.action;
+    });
+    return JSON.stringify({ before, after, actions, selected: ObjC.unwrap(built.tabs.selectedTabViewItem.identifier),
+        phone: state.tailscale.devices[0].name, stopped: !pollTailscale && !receiveTailscale });
+}`, [path.join(root, 'core', 'vibecode.py')], { env: { ...process.env, HOME: home, VIBECODE_TAILSCALE: cli,
+        VIBECODE_CONFIG_DIR: home, VIBECODE_REMOTE_DIR: path.join(home, 'remote'), VIBECODE_WINDOWS_DIR: path.join(home, 'windows') } }));
+    assert.ok(out.before.includes('Anmelden…'));
+    assert.ok(out.after.includes('Trennen') && !out.after.includes('Anmelden…'));
+    assert.deepEqual(out.actions, ['tailscaleDown', 'new', 'close']);
+    assert.equal(out.selected, 'remote');
+    assert.equal(out.phone, 'example-phone');
+    assert.equal(out.stopped, true);
+    assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'status\nstatus\n');
 });
 
 test('Editor: echte Checkboxen, vorbelegt, fehlende Projekte sichtbar, Eingaben auslesbar', () => {

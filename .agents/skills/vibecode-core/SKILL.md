@@ -268,12 +268,15 @@ modules is present, so a removed module only hides what it provided.
   overview never waits on SSH. Not verified: the heuristics against every agent version; Codex "waiting for approval" is not modelled.
 - **Tailscale section.** `state()['tailscale']` is `tailscale_info()` (`remote tailscale show`, run in the same thread pool as the module
   statuses; `{'available': False}` without the remote module, `{'available': True, 'error'}` when unreadable, never an exception). The
-  window only triggers `TAILSCALE_ACTIONS` (`up down login logout auto-on auto-off setup`) through `vibecode.py tailscale ACTION`; `setup`
+  window triggers `TAILSCALE_ACTIONS` (`up down login logout auto-on auto-off setup`) and `dashboard` through `vibecode.py tailscale ACTION`. `setup`
   just opens a Terminal with the module's fixed script. `tailscale_autostart(names)` runs before **every** workspace launch (`run_workspace`,
   `start_workspace`, `open_workspace`, `open_folder`, the one-off `launch` entry both as `open launch` and directly) and never opens or
   fails anything itself; it waits up to 10 s only for `[SSH: …]` projects or an unknown selection. Opening the overview does **not**
   trigger it. Tests replace the hook in `setUp` (`self.autostart`) and set `VIBECODE_TAILSCALE=''`; `REAL_AUTOSTART` tests the real one.
-  Window model: `tailscaleRows()` with the state table `TAILSCALE_STATES`; an unknown state offers no guessed buttons. **"Aktualisieren" is a footer row in every state** (also after a read error): the overview reads the state only when it is built, so after the setup Terminal or the browser login nothing changes until it is clicked (a user once saw "nicht installiert" although the install had finished).
+  The Remote tab uses `tailscaleRows()` with `TAILSCALE_STATES`. While visible, `watchTailscale()` runs
+  `vibecode.py tailscale show` asynchronously every four seconds, including after setup, browser login and read errors.
+  Keep the timer and pipe notifications in `NSModalPanelRunLoopMode`. Refresh only the changed Remote rows and keep
+  `state.tailscale` current for device selection. Avoid running the full `_state` on the timer.
 - **Tailscale in the share mask.** `share --json` also carries `via`, `localLine` and `tailscale` (see the remote-ssh skill). `buildShare`
   adds one status line about how far the line reaches and shows nothing for an older module that does not send them. The
   *Remote-Ordner hinzufügen…* dialog is prefilled with the saved Mac's `user@host` (port 22 only), so the host is spelled the same everywhere.

@@ -282,8 +282,10 @@ class RemoteTests(unittest.TestCase):
             if len(ticks) == 3:                      # the controller's first report arrives on the third look
                 r.write('health.json', {'updated': now, 'until': now + 600, 'awake': True})
         answers, output = iter(['1', 'q']), []
-        with patch.object(r, 'CONTROLLER_WAIT', 5), patch.object(r.time, 'time', return_value=now), patch.object(r, 'activate', side_effect=lambda **_: r.save_settings(keep_awake=True)), \
-             patch.object(r.time, 'sleep', side_effect=controller_reports):
+        # Only count the controller's polls. subprocess also calls time.sleep while waiting for the app status.
+        clock = types.SimpleNamespace(time=lambda: now, sleep=controller_reports)
+        with patch.object(r, 'CONTROLLER_WAIT', 5), patch.object(r, 'time', clock), \
+             patch.object(r, 'activate', side_effect=lambda **_: r.save_settings(keep_awake=True)):
             r.control_loop(lambda _: next(answers), output.append)
         self.assertEqual(len(ticks), 3)
         self.assertRegex('\n'.join(output), r'\[1\] ● Wachhalten +AN +Mac bleibt wach')

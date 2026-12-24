@@ -196,9 +196,8 @@ automatisch. Andernfalls lädst du die Seite neu. Das Handy hat seine eigene Bil
    **Alle Webprojekte** schließt auch Dev-Server ein, die du zum Beispiel in einem anderen Terminal gestartet hast.
    Die Auswahl gilt für aktuelle und zukünftig erkannte Server. Das gewählte Gerät kann den gesamten jeweiligen Port
    einschließlich Quellcode und APIs öffnen. Mit **Freigeben** bestätigen.
-3. Einen vertrauenswürdigen lokalen VibeCode-Workspace öffnen. Unter **Remote** nach etwa zehn Sekunden
-   **Aktualisieren** anklicken. Ein grüner Punkt bei **Handy-Übersicht** zeigt, dass sie läuft. War der Editor
-   schon vor dem Update offen, sein Fenster einmal neu laden.
+3. Einen vertrauenswürdigen lokalen VibeCode-Workspace öffnen. Unter **Remote** erscheint automatisch ein grüner
+   Punkt bei **Handy-Übersicht**, sobald sie läuft. War der Editor schon vor dem Update offen, sein Fenster einmal neu laden.
 4. **Link kopieren** und die Übersicht im Handy-Browser als Lesezeichen speichern. Die Adresse verwendet die
    [Tailscale-IP des Mac](https://tailscale.com/docs/concepts/tailscale-ip-addresses) mit dem festen Port `47831`.
    Die sichtbare Seite prüft alle fünf Sekunden, welche Projekte laufen. Tippe auf ein Projekt, um seine Vorschau
@@ -296,7 +295,8 @@ Remote-Mac muss dafür wach sein (Wach halten).
 
 ### Tailscale im Fenster
 
-Unter **Remote → Tailscale** steuerst du die Verbindung. Es genügt die **Kommandozeilen-Variante**
+Unter **Remote → Tailscale** steuerst du die Verbindung. Solange der Reiter offen ist, prüft VibeCode alle vier
+Sekunden den Status der Verbindung, der Geräte und der Handy-Übersicht. Es genügt die **Kommandozeilen-Variante**
 (`brew install tailscale`: nur die Programme `tailscale` und `tailscaled`). Die App von tailscale.com geht ebenso; VibeCode erkennt, was da ist.
 
 - **Einrichten…** (nur Kommandozeile): öffnet ein Terminal, das Tailscale per Homebrew installiert, den Systemdienst startet
@@ -305,8 +305,8 @@ Unter **Remote → Tailscale** steuerst du die Verbindung. Es genügt die **Komm
   einmalige Schritt nötig; ohne ihn lehnt Tailscale `up` und `down` für normale Konten ab (das Fenster sagt dann „Zugriff verweigert“).
   Ist die Tailscale-App installiert, bricht das Terminal ab: zwei Tailscale-Dienste auf einem Mac stören sich.
   Tailscale selbst empfiehlt eher die App; die Kommandozeilen-Variante ist weniger getestet und nicht in den macOS-VPN-Einstellungen sichtbar.
-- **Anmelden…**: holt den Anmelde-Link von Tailscale und öffnet ihn im Browser (nur `https://`). Nach der Anmeldung dort auf **Aktualisieren**
-  klicken. **Abmelden…** fragt vorher nach, weil dieser Mac dann nicht mehr erreichbar ist.
+- **Anmelden…** holt den Anmelde-Link von Tailscale und öffnet ihn im Browser (nur `https://`).
+  **Abmelden…** fragt vorher nach, weil dieser Mac dann nicht mehr erreichbar ist.
 - **Verbinden** / **Trennen** sind ein einfaches `tailscale up` / `tailscale down` (ohne Optionen, damit deine Einstellungen bleiben).
 - **Geräte…** listet die anderen Geräte deines Tailnets: Name, 100.x-Adresse, System, online oder zuletzt gesehen.
 - **Gerät aus Tailscale freigeben…** (im Dialog **Diesen Mac freigeben…**, nur wenn „Entfernte Anmeldung“ an ist und ein eigenes Gerät online
