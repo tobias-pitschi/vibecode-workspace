@@ -50,6 +50,25 @@ Kombination, mit Tabs getrennt: Anbieter-ID, Anbietername, Modell, lokal 1/0, CL
 installierte, erreichbare und zueinander passende Paare. Läuft schon ein anderes MLX-Modell, startet der Starter es mit dem
 gewählten neu (wie bei jedem Start). Die Speicherfreigabe (z. B. Chrome schließen) gilt auch hier.
 
+## Host-Software im Fenster
+
+**VibeCode-App → Local Dev → Host-Software** zeigt die Programme, die lokale Modelle ausführen: Magnitude und Ollama. **Installieren…**
+nennt zuerst Quelle und Änderungen und öffnet dann ein Terminal. Danach steht der Anbieter in `local-ai.json`; deine Vorauswahl
+bleibt. Ist ein Programm schon da, fehlt aber in deiner Konfiguration, trägt **Eintragen** nur das Profil ein.
+
+| Host | Installation | Modelle |
+|------|--------------|---------|
+| Magnitude | offizieller Installer `https://magnitude.dev/install.sh` (ohne Administratorrechte, ab macOS 15, ergänzt den PATH in den Shell-Dateien) | **Modell laden…** zeigt im Terminal, was auf diesen Mac passt; jedes andere GGUF-Modell geht über `besitzer/repo:VARIANTE` |
+| Ollama | `brew install --cask ollama-app` (ohne Homebrew bleibt der Knopf „Webseite“) | siehe nächster Abschnitt |
+
+Magnitude läuft mit OpenCode und Codex über seine Responses-API. Fehlt das eingestellte Modell, lädt der Start es zuerst. Direkt nach
+dem Laden passt Magnitude ein Modell einmalig an den Mac an; das kann einige Minuten dauern. Ein Modell entfernen geht bei laufendem
+Dienst mit `magnitude models rm MODELL-ID`. `magnitude connections connect` ist nicht nötig: Es würde die globalen Konfigurationen von
+Codex und OpenCode ändern, der Launcher übergibt alles nur für die Sitzung.
+
+Der Katalog ist `hosts.json`, die Logik `hosts.py` (`list`, `check`, `install`, `add`, `models`, `pull`). Ein weiterer Host braucht einen
+Eintrag dort und ein Profil mit derselben ID in `local-ai.example.json`.
+
 ## Modelle und Kombinationen im Fenster
 
 Bei Ollama bietet VibeCode für den Start und für neue Kombinationen nur installierte Modelle an. Ist genau eines installiert,

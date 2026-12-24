@@ -50,6 +50,9 @@ class CoreTests(unittest.TestCase):
         models = patch.object(core, 'ollama_models', return_value={'available': False})
         models.start()
         self.addCleanup(models.stop)
+        hosts = patch.object(core, 'host_software', return_value={'available': False})
+        hosts.start()
+        self.addCleanup(hosts.stop)
 
     def save(self, name='Demo', projects=('A', 'B'), shortcut=False, rename_from=None):
         return core.save_workspace(name, list(projects), shortcut, rename_from)
@@ -279,7 +282,7 @@ class CoreTests(unittest.TestCase):
 
     def test_repository_modules_register_themselves(self):
         entries = {e['id']: e for e in core.module_entries()}
-        self.assertEqual(set(entries), {'launch', 'setup', 'preset-store', 'search-folders', 'hosts', 'remote', 'local', 'local-models'})
+        self.assertEqual(set(entries), {'launch', 'setup', 'preset-store', 'search-folders', 'hosts', 'remote', 'local', 'local-models', 'local-hosts'})
         self.assertFalse(entries['hosts'].get('menu'))        # Hilfseintrag, kein Menüpunkt
         argv = core.entry_argv(entries['remote'], ['ssh', 'share'])
         self.assertEqual(argv[0], 'python3')
@@ -2251,6 +2254,36 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(shlex.split(run.call_args.args[0][-1]),
                          ['exec', sys.executable, str(ROOT / 'core' / 'terminal_session.py'),
                           '/bin/zsh', str(ROOT / 'local-dev' / 'launcher.zsh')])
+
+
+class HostSoftwareTests(unittest.TestCase):
+    """The host software part of the Local Dev tab; no real program is started or installed."""
+
+    def test_the_list_comes_from_the_module_and_a_broken_answer_is_a_message(self):
+        with patch.object(core, 'call_module', return_value={'code': 0, 'out': '{"available": true, "hosts": []}', 'err': ''}) as call:
+            self.assertEqual(core.host_software(), {'available': True, 'hosts': []})
+        call.assert_called_once_with('local-hosts', ['list'], timeout=15)
+        for answer in ({'code': 1, 'out': '', 'err': '× kaputt'}, {'code': 0, 'out': '[1]', 'err': ''}):
+            with patch.object(core, 'call_module', return_value=answer):
+                self.assertIn('Host-Software:', core.host_software()['error'])
+        with patch.object(core, 'module_entries', return_value=[]):
+            self.assertEqual(core.host_software(), {'available': False})
+
+    def test_install_and_pull_open_a_terminal_with_the_id_only_and_only_after_the_check(self):
+        for action in ('install', 'pull'):
+            with patch.object(core, 'call_module', return_value={'code': 0, 'out': 'ok', 'err': ''}) as call, \
+                    patch.object(core, 'open_in_terminal') as terminal:
+                self.assertIn('Terminal geöffnet', core.host_action(action, 'magnitude'))
+            call.assert_called_once_with('local-hosts', ['check', 'magnitude'], timeout=15)
+            self.assertEqual(terminal.call_args.args[0], ['python3', str(ROOT / 'local-dev' / 'hosts.py'), action, 'magnitude'])
+        with patch.object(core, 'open_in_terminal') as terminal:
+            with self.assertRaisesRegex(ValueError, 'Unbekannte Host-Software'):
+                core.host_action('install', 'https://example.invalid/x.sh')
+            with self.assertRaisesRegex(ValueError, 'Unbekannte Host-Aktion'):
+                core.host_action('uninstall', 'magnitude')
+            with patch.object(core, 'call_module', return_value={'code': 0, 'out': 'Magnitude steht jetzt in Local Dev.', 'err': ''}):
+                self.assertEqual(core.host_action('add', 'magnitude'), 'Magnitude steht jetzt in Local Dev.')
+        terminal.assert_not_called()
 
 
 class OllamaModelTests(unittest.TestCase):

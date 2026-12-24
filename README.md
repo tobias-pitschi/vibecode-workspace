@@ -30,7 +30,7 @@ Ein Doppelklick auf `VibeCode Workspace.command` öffnet die Übersicht auf **Wo
 | **Workspaces** | Gespeicherte Workspaces starten und bearbeiten, Projekte spontan öffnen, Schreibtisch-Shortcuts, Agentenübersicht und Wachhalten. |
 | **Projekte** | Lokale und entfernte Suchordner mit den gefundenen Repository-Zahlen sowie Terminal- und Browser-Presets. |
 | **Remote** | Tailscale, Verbindungen von diesem Mac zu anderen Macs und Servern (mit der Einrichtung) und der Zugriff auf diesen Mac (Freigaben, Einladungen). |
-| **Local Dev** | Anbieter, Modell und CLI als Vorauswahl festlegen, Ollama-Modelle verwalten (laden, entfernen), Kombinationen aus Modell und CLI speichern oder Local Dev öffnen. |
+| **Local Dev** | Magnitude oder Ollama installieren, Anbieter, Modell und CLI als Vorauswahl festlegen, Modelle laden, Kombinationen aus Modell und CLI speichern oder Local Dev öffnen. |
 
 Der Punkt vor einer Zeile zeigt den Zustand: grün = eingerichtet und in Ordnung, orange = braucht Aufmerksamkeit
 (z. B. keine Projekte gefunden), grau = aus oder nicht eingerichtet. **Öffnen** und **Verbinden** starten das Ziel im
@@ -445,7 +445,7 @@ Modulordner, verschwinden seine Einträge; ein neues Modul braucht nur einen Ord
 
 | Feature | Beschreibung |
 |---------|-------------|
-| **Providerprofile** | MLX, Ollama und eigene kompatible APIs |
+| **Providerprofile** | MLX, Ollama, Magnitude und eigene kompatible APIs |
 | **Freie Modellwahl** | Spark, Gemma, Qwen oder andere Backend-Modelle |
 | **Frameworkprofile** | OpenCode, Codex, Claude Code und eigene Clients |
 | **Sitzungsisolation** | Keine Änderung globaler Logins oder Abo-Konfigurationen |
@@ -710,13 +710,15 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
 | Datei | Zweck |
 |-------|-------|
 | `local-ai.json` | Persönliche Auswahl von Provider, Modell und Framework |
-| `local-ai.example.json` | Versionierte Vorlage mit MLX-, Ollama- und Frameworkprofilen |
+| `local-ai.example.json` | Versionierte Vorlage mit MLX-, Ollama-, Magnitude- und Frameworkprofilen |
 
 **Usage:**
 - **VibeCode-App → Local Dev → Starten** zeigt den Verfügbarkeitsbaum und die Auswahl für Repository, Hosting, Modell und kompatible CLI.
   Läuft eine Local-Dev-Sitzung, zeigt die Übersicht das aktive Modell und der Knopf heißt **Stoppen**.
   Bei nur einem installierten Ollama-Modell wählt VibeCode es automatisch. Für eine schnellere erste Antwort überspringt
   OpenCode mit Ollama den automatischen Chattitel und die globalen Skills aus `~/.agents` und `~/.claude`.
+- **Host-Software:** Der Reiter **Local Dev** zeigt Magnitude und Ollama. **Installieren…** nennt Quelle und Änderungen, fragt und öffnet
+  ein Terminal; danach steht der Anbieter in Local Dev. Bei Magnitude zeigt **Modell laden…** im Terminal, was auf diesen Mac passt.
 - **Ollama-Modelle:** Der Reiter **Local Dev** listet die geladenen Modelle mit Größe (aus den Manifesten unter `~/.ollama/models`,
   ohne Ollama aufzurufen) und darunter, was **noch nicht geladen** ist: das in Local Dev eingestellte Modell und eine kurze
   Vorschlagsliste (`local-dev/ollama-suggestions.json`). Eine Bibliotheks-Abfrage gibt es nicht; jedes andere Modell lädst du mit
@@ -726,9 +728,9 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
 - **Kombinationen:** **Kombination anlegen…** speichert ein Paar aus Modell und CLI (aus derselben Liste wie **Einstellen…**, also nur
   zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Ollama-Modell zeigt die Zeile
   vorher in Orange; es würde beim ersten Start geladen. Der Preset-Editor unter **Projekte** bietet die Kombinationen als Terminal an.
-- Unter **VibeCode-App → Local Dev → Einstellen…** kannst du Anbieter (MLX oder Ollama), Modell und CLI (OpenCode, Codex, Claude)
+- Unter **VibeCode-App → Local Dev → Einstellen…** kannst du Anbieter (MLX, Ollama oder Magnitude), Modell und CLI (OpenCode, Codex, Claude)
   in einem Auswahlmenü festlegen. Das ist die Vorauswahl beim Start von Local Dev (sie landet in `local-ai.json`, die Statuszeile zeigt
-  sie sofort). Das Menü zeigt bei Ollama nur installierte Modelle. Anbieter und CLIs kannst du schon vor der Installation
+  sie sofort). Das Menü zeigt bei Ollama und Magnitude nur geladene Modelle. Anbieter und CLIs kannst du schon vor der Installation
   auswählen (Hinweis „Anbieter fehlt“ oder „CLI fehlt“). Ein unpassendes Paar (z. B. Codex mit MLX)
   gibt es dort nicht, und das Modul lehnt es auch beim Speichern ab. Für einen einzelnen Workspace wählst du Local Dev stattdessen im
   Dialog des Workspaces (dort nur, was sich jetzt starten lässt). Im Terminal: `./VibeCode\ Workspace.command local --set-default ANBIETER MODELL CLI`.
@@ -838,7 +840,7 @@ vibecode-workspace/
 
 ### Local Dev
 - Zsh, `curl` und `jq`
-- Das Programm des gewählten Providerprofils, z. B. MLX-LM oder Ollama
+- Das Programm des gewählten Providerprofils, z. B. MLX-LM, Ollama oder Magnitude
 - Der gewählte Terminal-Client, z. B. `opencode`, `codex` oder `claude`
 
 ---
@@ -894,7 +896,7 @@ vibecode-workspace/
   oder Tailscale läuft
 
 ### Local Dev
-- **Ollama nicht installiert:** [ollama.com](https://ollama.com)
+- **Ollama oder Magnitude nicht installiert:** **VibeCode-App → Local Dev → Host-Software**
 - **Modell lädt nicht:** `ollama pull modellname` manuell ausführen
 - **OpenCode nicht gefunden:** App in `/Applications` installieren
 

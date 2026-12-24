@@ -174,6 +174,7 @@ class LocalDevLauncherTests(unittest.TestCase):
         manifest.parent.mkdir(parents=True)
         manifest.write_text("{}")
         data = json.loads(config.read_text())
+        del data["providers"]["magnitude"]                       # sonst zaehlt, was auf diesem Mac unter ~/.magnitude liegt
         data["providers"]["mlx"]["server_command"] = "/usr/bin/true"
         data["providers"]["ollama"]["server_command"] = "/usr/bin/true"
         data["frameworks"]["opencode"]["command"] = "/usr/bin/true"
@@ -729,6 +730,73 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertNotIn("deepseek-coder", result.stdout)
             self.assertNotIn("Modell:  ·", result.stdout)
 
+    def test_magnitude_lists_downloaded_models_offline_and_loads_a_missing_one_before_the_cli_starts(self):
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            home, log, loaded = directory / "home", directory / "calls.log", directory / "loaded"
+            here = "hf:example/here-GGUF/here.gguf"
+            missing = "hf:example/missing-GGUF/missing.gguf"
+            weights = home / ".magnitude/models/hub/models--example--here-GGUF/snapshots/abc/here.gguf"
+            weights.parent.mkdir(parents=True)
+            weights.write_text("x")
+            fake = home / ".magnitude/bin/magnitude"
+            fake.parent.mkdir(parents=True)
+            fake.write_text(f"""#!{sys.executable}
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+MISSING, LOADED = {missing!r}, {str(loaded)!r}
+open({str(log)!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = [{{"id": MISSING, "context_length": 65536}}] if os.path.exists(LOADED) else []
+        body = json.dumps({{"data": data}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+if sys.argv[1] == "serve":
+    HTTPServer(("127.0.0.1", {port}), Handler).serve_forever()
+elif sys.argv[2] == "pull":
+    open(LOADED, "w").close()
+    print(json.dumps({{"_tag": "Model", "modelId": MISSING}}))
+else:
+    print(json.dumps({{"models": [{{"modelId": MISSING, "acquisitionState": {{"_tag": "Installed"}}}}]}}))
+""")
+            fake.chmod(0o755)
+            data = json.loads(EXAMPLE.read_text())
+            profile = data["providers"]["magnitude"]
+            profile.update(port=port, base_url=f"http://127.0.0.1:{port}/inference/v1", health_url=f"http://127.0.0.1:{port}/health")
+            data["providers"] = {"magnitude": profile}
+            data.update(provider="magnitude", model=missing, framework="codex")
+            data["frameworks"]["codex"]["command"] = "/bin/echo"
+            config = directory / "local-ai.json"
+            config.write_text(json.dumps(data))
+            environment = {"HOME": str(home), "LOCAL_DEV_PROVIDER": "magnitude", "LOCAL_DEV_MODEL": missing, "LOCAL_DEV_FRAMEWORK": "codex",
+                           "LOCAL_DEV_REPOSITORY_PATH": temp, "LOCAL_DEV_OSASCRIPT_BIN": "/definitely/missing/osascript"}
+            try:
+                options = self.run_launcher(config, "--options", extra_environment=environment)
+                self.assertEqual({line.split("\t")[2] for line in options.stdout.splitlines()}, {here}, options.stderr)
+                self.assertFalse(log.exists())                                                  # auflisten startet Magnitude nie
+
+                started = self.run_launcher(config, "--start", extra_environment=environment)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertIn(f"--model {missing}", started.stdout)
+                self.assertIn("model_context_window=65536", started.stdout)                     # aus /models, nicht konfiguriert
+                self.assertIn(f"models pull {missing} --json", log.read_text())
+
+                log.unlink()
+                again = self.run_launcher(config, "--start", extra_environment=environment)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertFalse(log.exists())                                                  # laeuft und Modell da: weder serve noch pull
+            finally:
+                stopped = self.run_launcher(config, "--stop", extra_environment=environment)
+            self.assertIn("wurde gestoppt", stopped.stdout)
+
     @unittest.skipUnless(shutil.which("lsof"), "lsof required")
     def test_running_answers_silently_with_exit_0_when_the_provider_runs_and_10_when_it_does_not(self):
         class Healthy(BaseHTTPRequestHandler):
@@ -898,7 +966,7 @@ class LocalDevLauncherTests(unittest.TestCase):
             result = self.run_launcher(
                 config,
                 "--setup",
-                input_text="2\n\n\n",
+                input_text="3\n\n\n",
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -906,6 +974,17 @@ class LocalDevLauncherTests(unittest.TestCase):
             self.assertEqual(saved["provider"], "ollama")
             self.assertEqual(saved["model"], "deepseek-coder:6.7b")
             self.assertEqual(saved["framework"], "opencode")
+
+    def test_setup_never_offers_the_model_of_the_previous_provider(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = self.write_config(Path(temp))
+            before = config.read_text()
+
+            result = self.run_launcher(config, "--setup", input_text="1\n\n\n", extra_environment={"HOME": temp})      # Magnitude, ohne Modell
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Modell-ID darf nicht leer sein", result.stderr)
+            self.assertEqual(config.read_text(), before)
 
     def test_claude_rejects_openai_chat_source_without_rewriting_config(self):
         with tempfile.TemporaryDirectory() as temp:

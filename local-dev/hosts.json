@@ -1,0 +1,22 @@
+{
+  "hosts": [
+    {
+      "id": "magnitude",
+      "name": "Magnitude",
+      "note": "Lädt Modelle passend zu diesem Mac, für OpenCode und Codex",
+      "homepage": "https://magnitude.dev",
+      "executables": ["~/.magnitude/bin/magnitude", "/Applications/Magnitude.app/Contents/Resources/magnitude", "~/Applications/Magnitude.app/Contents/Resources/magnitude"],
+      "install": {"script": "https://magnitude.dev/install.sh"},
+      "changes": "Etwa 150 MB nach ~/.magnitude, ohne Administratorrechte. Der Installer trägt ~/.magnitude/bin in den PATH deiner Shell-Dateien ein (z. B. ~/.zshrc). Braucht macOS 15 oder neuer.",
+      "models": true
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "note": "Große Modellbibliothek, für OpenCode und Codex",
+      "homepage": "https://ollama.com/download",
+      "install": {"cask": "ollama-app", "open": "Ollama"},
+      "changes": "Homebrew legt Ollama.app in den Programme-Ordner und den Befehl ollama in den PATH. Danach wird Ollama einmal geöffnet, damit der Dienst läuft."
+    }
+  ]
+}

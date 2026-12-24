@@ -111,6 +111,7 @@ const ui = {
     confirmTailscale: (kind) => { calls.push(['confirmTailscale', kind]); return next('confirmTailscale'); },
     confirmModelPull: (name) => { calls.push(['confirmModelPull', name]); return next('confirmModelPull'); },
     confirmModelRemove: (name) => { calls.push(['confirmModelRemove', name]); return next('confirmModelRemove'); },
+    confirmHostInstall: (host) => { calls.push(['confirmHostInstall', host.id]); return next('confirmHostInstall'); },
     askModelName: () => { calls.push(['askModelName']); return next('askModelName'); },
     showAgents: (model) => { calls.push(['showAgents', model.text, model.remoteLabel]); return next('showAgents'); },
     askTailscaleDevice: (devices, user) => { calls.push(['askTailscaleDevice', devices.map((d) => d.name), user]); return next('askTailscaleDevice'); },
@@ -154,6 +155,7 @@ const backend = {
     tailscale: (...args) => { calls.push(['tailscale', ...args]); const answer = next('tailscaleResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     combo: (action, value) => { calls.push(['combo', action, value]); const answer = next('comboResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     model: (action, name) => { calls.push(['model', action, name]); const answer = next('modelResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
+    host: (action, id) => { calls.push(['host', action, id]); return next('hostResults'); },
     ssh: (action, line) => { calls.push(['ssh', action, line === undefined ? null : line]); return next('sshResults'); },
 };
 function run() { flow(ui, backend); return JSON.stringify(calls); }
@@ -839,6 +841,43 @@ test('Tailscale: Abmelden fragt zuerst, ändert ohne Ja nichts und Geräte zeigt
         '● laptop · 100.64.0.9 · macOS', '○ phone · 100.64.0.8 · iOS · zuletzt 2026-11-20'].join('\n'));
     const empty = flowRun({ state: STATE({ tailscale: TS({ state: 'running', devices: [] }) }), dashboard: [{ action: 'tailscaleDevices' }, back] });
     assert.match(empty.find((c) => c[0] === 'info')[1], /Keine weiteren Geräte im Tailnet gefunden/);
+});
+
+// ------------------------------------------------------------------ Host-Software
+
+const HOST = (extra = {}) => Object.assign({ id: 'magnitude', name: 'Magnitude', note: 'Für OpenCode und Codex', homepage: 'https://magnitude.dev',
+    source: 'https://magnitude.dev/install.sh', changes: 'Etwa 150 MB nach ~/.magnitude.', installed: true, configured: true, blocked: '',
+    models: ['hf:example/tiny-GGUF/tiny-Q4.gguf'] }, extra);
+const hostItems = (hosts) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
+    { hostSoftware: { available: true, hosts: ${JSON.stringify(hosts)} } }), "localDev"));`)).filter((row) => row.type === 'item' && hosts.some((h) => h.name === row.title));
+
+test('Host-Software: jeder Zustand zeigt genau das, was man als Nächstes tun kann', () => {
+    const rows = hostItems([HOST(), HOST({ name: 'Leer', models: [] }), HOST({ name: 'Neu', installed: false }), HOST({ name: 'Fremd', configured: false }),
+        HOST({ name: 'Ohne Brew', installed: false, blocked: 'Homebrew fehlt' }), HOST({ name: 'Ollama', models: undefined })]);
+    assert.deepEqual(rows.map((row) => [row.title, row.detail, row.level, row.buttons.map((b) => b.label)]), [
+        ['Magnitude', 'Installiert · 1 Modell geladen: tiny-Q4', 'ok', ['Modell laden…']],
+        ['Leer', 'Installiert · noch kein Modell geladen', 'ok', ['Modell laden…']],
+        ['Neu', 'Nicht installiert · Für OpenCode und Codex', 'off', ['Webseite', 'Installieren…']],
+        ['Fremd', 'Installiert, fehlt noch in Local Dev', 'ok', ['Eintragen']],
+        ['Ohne Brew', 'Nicht installiert · Homebrew fehlt', 'off', ['Webseite']],
+        ['Ollama', 'Installiert', 'ok', []],
+    ]);
+});
+
+test('Host-Software: Installieren fragt zuerst und nennt Quelle und Änderungen; ohne Ja passiert nichts', () => {
+    const install = { action: 'hostInstall', host: HOST() };
+    const calls = flowRun({ state: STATE(), confirmHostInstall: [false, true], hostResults: ['Terminal geöffnet.', 'Eingetragen.', 'Terminal geöffnet.'],
+        dashboard: [install, install, { action: 'hostAdd', host: HOST() }, { action: 'hostPull', host: HOST() }, back] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'host'), [['host', 'install', 'magnitude'], ['host', 'add', 'magnitude'], ['host', 'pull', 'magnitude']]);
+    assert.deepEqual(calls.filter((c) => c[0] === 'info').map((c) => c[1]), ['Terminal geöffnet.', 'Eingetragen.', 'Terminal geöffnet.']);
+    const texts = JSON.parse(widgets(`
+        const texts = [];
+        present = (alert) => { texts.push(ObjC.unwrap(alert.messageText), ObjC.unwrap(alert.informativeText)); return $.NSAlertSecondButtonReturn; };
+        const answer = nativeUi({}).confirmHostInstall(${JSON.stringify(HOST())});
+        return JSON.stringify({ texts, answer });`));
+    assert.equal(texts.answer, false);
+    assert.equal(texts.texts[0], 'Magnitude installieren?');
+    assert.match(texts.texts[1], /https:\/\/magnitude\.dev\/install\.sh[^]*Etwa 150 MB nach/);
 });
 
 // ------------------------------------------------------------------ Ollama-Modelle
@@ -2723,7 +2762,7 @@ test('Local Dev einstellen: echtes Auswahlmenü, vorgewählt, Speichern liefert 
     assert.equal(out.selected, 0);                                                           // MLX · Spark → OpenCode: der gespeicherte Eintrag
     assert.deepEqual(out.buttons, ['Speichern', 'Abbrechen']);
     assert.equal(out.title, 'Local Dev einstellen');
-    assert.match(out.text, /MLX oder Ollama.*OpenCode, Codex, Claude/s);
+    assert.match(out.text, /MLX, Ollama oder Magnitude.*OpenCode, Codex, Claude/s);
     assert.deepEqual(out.saved, { provider: 'ollama', model: 'qwen:7b', framework: 'codex' });
     assert.equal(out.cancelled, null);
     assert.equal(out.noneSelected, 0);

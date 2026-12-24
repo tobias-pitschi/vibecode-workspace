@@ -97,9 +97,13 @@ def run_command(argv, minimize_window=False):
         env[SESSION_TTY] = tty
     minimized = bool(tty and minimize_window and minimize_terminal_window(tty, True))
     try:
-        code = subprocess.call(argv, env=env)
-    except KeyboardInterrupt:
-        code = 130
+        child = subprocess.Popen(argv, env=env)
+        while True:
+            try:
+                code = child.wait()
+                break
+            except KeyboardInterrupt:       # the command got Ctrl-C too; subprocess.call would kill it before it can clean up
+                pass
     except OSError as exc:
         print(f'VibeCode: {exc}', file=sys.stderr)
         code = 127

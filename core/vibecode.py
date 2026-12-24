@@ -24,7 +24,7 @@ LAUNCHER = REPO / 'workspaces' / 'VibeCode Workspace.command'
 NAME_MAX = 60
 ENTRY_ID = re.compile(r'[a-z][a-z0-9-]*')
 RESERVED = {'run', 'start', 'list', 'save', 'delete', 'open', 'shortcuts', 'projects',
-            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-remote', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'agents', 'models', 'combos'}
+            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-remote', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'agents', 'models', 'host-software', 'combos'}
 # Everything the window may trigger over SSH. Fixed on purpose: no arbitrary commands.
 SSH_ACTIONS = ('share', 'share-wake', 'share-recheck', 'join', 'allow-check', 'allow',
                'tailnet', 'invite', 'inbox', 'accept', 'grant-check', 'grant', 'revoke', 'forget')
@@ -723,6 +723,38 @@ def ollama_models():
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         return {'available': True, 'error': f'Ollama-Modelle: {exc}', 'models': [], 'missing': []}
     return data
+
+
+def host_software():
+    """The host software for the Local Dev tab: {'available', 'hosts', 'error'}. Reads files only, like ollama_models."""
+    if 'local-hosts' not in {e['id'] for e in module_entries()}:
+        return {'available': False}
+    try:
+        result = call_module('local-hosts', ['list'], timeout=15)
+        data = json.loads(result['out']) if not result['code'] else None
+        if not isinstance(data, dict) or not isinstance(data.get('hosts'), list):
+            raise ValueError(re.sub(r'^×\s*', '', (result['err'] or result['out'] or 'Ungültige Antwort').splitlines()[-1]))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        return {'available': True, 'error': f'Host-Software: {exc}', 'hosts': []}
+    return data
+
+
+def host_action(action, host_id):
+    """Install host software or load a model for it (both in a Terminal), or enter an installed one in Local Dev. Only the ID
+    travels; the module looks up what to run."""
+    if action not in ('install', 'add', 'pull'):
+        raise ValueError(f'Unbekannte Host-Aktion „{action}“.')
+    entries = {e['id']: e for e in module_entries()}
+    if 'local-hosts' not in entries:
+        raise ValueError('Das Local-Dev-Modul fehlt.')
+    result = call_module('local-hosts', ['add' if action == 'add' else 'check', host_id], timeout=15)
+    if result['code']:
+        raise ValueError(re.sub(r'^×\s*', '', result['err'] or result['out'] or f'Status {result["code"]}'))
+    if action == 'add':
+        return result['out']
+    open_in_terminal(entry_argv(entries['local-hosts'], [action, host_id]))
+    return ('Terminal geöffnet. ' + ('Dort läuft die Installation.' if action == 'install' else 'Dort wählst du das Modell aus.')
+            + ' Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.')
 
 
 def model_action(action, name):
@@ -1502,6 +1534,7 @@ def state():
         tailscale = pool.submit(tailscale_info)
         agents = pool.submit(agents_local, paths)
         models = pool.submit(ollama_models)
+        hosts = pool.submit(host_software)
         statuses = list(pool.map(entry_status, menu))
     ssh = ssh_state()
     return {
@@ -1521,6 +1554,7 @@ def state():
         'tailscale': tailscale.result(),
         'agents': agents.result(),
         'models': models.result(),
+        'hostSoftware': hosts.result(),
         'combos': combos_state(),
     }
 
@@ -1620,6 +1654,11 @@ def main(argv):
         if len(rest) != 2:
             raise ValueError('Aufruf: vibecode models pull|remove MODELL')
         print(model_action(rest[0], rest[1]))
+        return 0
+    if command == 'host-software':
+        if len(rest) != 2:
+            raise ValueError('Aufruf: vibecode host-software install|add|pull ID')
+        print(host_action(rest[0], rest[1]))
         return 0
     if command == 'tailscale':
         if not rest:

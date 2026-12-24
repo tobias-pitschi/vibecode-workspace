@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-NAMES = {'mlx': 'MLX', 'ollama': 'Ollama'}
+NAMES = {'mlx': 'MLX', 'ollama': 'Ollama', 'magnitude': 'Magnitude'}
 
 
 def summary():

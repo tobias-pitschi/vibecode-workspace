@@ -341,7 +341,7 @@ effective_model_limit() {
     local field="$1"
     local base="$(hardware_provider_value "model_limits.$field" 2>/dev/null || source_value "model_limits.$field" 2>/dev/null || true)"
     if [[ -z "$base" ]]; then
-        local derived="$(derive_ollama_limit "$field" 2>/dev/null || true)"
+        local derived="$(derive_ollama_limit "$field" 2>/dev/null || derive_served_limit "$field" 2>/dev/null || true)"
         [[ "$derived" == <-> ]] || return 1
         printf '%s\n' "$derived"
         return 0
@@ -430,6 +430,8 @@ resolve_executable() {
     local expanded="$(expand_home "$configured")"
     if [[ "$expanded" == ollama ]]; then
         python3 "$LOCAL_DEV_DIR/models.py" executable
+    elif [[ "$expanded" == magnitude ]]; then
+        python3 "$LOCAL_DEV_DIR/hosts.py" executable magnitude 2>/dev/null
     elif [[ "$expanded" == */* ]]; then
         [[ -x "$expanded" ]] || return 1
         printf '%s\n' "$expanded"
@@ -1399,6 +1401,18 @@ ensure_ollama_model() {
     env "OLLAMA_HOST=${HOST}:${PORT}" "$ollama_command" pull "$MODEL" || fail "Ollama-Modell konnte nicht geladen werden: $MODEL"
 }
 
+# Fehlt das eingestellte Modell, laedt Magnitude es jetzt mit Fortschritt. Ohne Modell in /models scheitert erst die Anfrage der CLI.
+ensure_magnitude_model() {
+    [[ "$(source_value 'start_command[0]' 2>/dev/null || true)" == magnitude ]] || return 0
+    if curl --silent --fail --max-time 5 "${BASE_URL%/}/models" 2>/dev/null |
+        "$JQ_BIN" -e --arg model "$MODEL" 'any(.data[]?; .id == $model)' >/dev/null 2>&1; then
+        ui_ok "Modell $MODEL ist lokal verfuegbar"
+        return 0
+    fi
+    ui_step "Lade Magnitude-Modell $MODEL"
+    python3 "$LOCAL_DEV_DIR/hosts.py" pull magnitude "$MODEL" || fail "Magnitude-Modell konnte nicht geladen werden: $MODEL"
+}
+
 # Vorladen, damit /api/ps den Kontext nennt, mit dem der Server das Modell wirklich haelt (Grundlage der abgeleiteten Limits).
 # Das Modell wird ohnehin gebraucht; bei ausdruecklich konfiguriertem Kontext entfaellt es.
 warm_ollama_model() {
@@ -1437,6 +1451,7 @@ start_source() {
         log "$SOURCE_NAME laeuft bereits: $BASE_URL"
         warn_ollama_settings_ignored
         ensure_ollama_model
+        ensure_magnitude_model
         warm_ollama_model
         return 0
     fi
@@ -1468,6 +1483,7 @@ start_source() {
     start_source_process
     wait_for_source
     ensure_ollama_model
+    ensure_magnitude_model
     fit_ollama_context
     warm_ollama_model
 }
@@ -1747,6 +1763,7 @@ model_ids_for_provider() {
         python3 "$LOCAL_DEV_DIR/models.py" list | "$JQ_BIN" -r '.models[]?.name'
         return
     fi
+    local start="$($JQ_BIN -r --arg id "$profile" '.providers[$id].start_command[0] // empty' "$CONFIG_FILE")"
     local default="$($JQ_BIN -r --arg id "$profile" '.providers[$id].default_model // empty' "$CONFIG_FILE")"
     local -A seen
     [[ -n "$default" ]] && { printf '%s\n' "$default"; seen[$default]=1; }
@@ -1768,7 +1785,11 @@ model_ids_for_provider() {
                 [[ -n "$remote_id" && -z "${seen[$remote_id]-}" ]] || continue
                 seen[$remote_id]=1
                 printf '%s\n' "$remote_id"
-            done < <(curl --silent --fail --max-time 2 "${base%/}/models" 2>/dev/null | "$JQ_BIN" -r '.data[]?.id' 2>/dev/null)
+            done < <(
+                # Magnitude: geladene Modelle auch dann zeigen, wenn der Dienst gerade nicht laeuft.
+                [[ "$start" == magnitude ]] && python3 "$LOCAL_DEV_DIR/hosts.py" models magnitude 2>/dev/null
+                curl --silent --fail --max-time 2 "${base%/}/models" 2>/dev/null | "$JQ_BIN" -r '.data[]?.id' 2>/dev/null
+            )
         fi
     fi
 }
@@ -1876,6 +1897,16 @@ CHOICE_APPLESCRIPT
     [[ "${choices[(Ie)$CHOSEN_PROFILE]}" -gt 0 ]]
 }
 
+# Ohne konfigurierte Limits: Manche Server (z. B. Magnitude) nennen den Kontext je Modell in /models. Ausgabe wie bei Ollama:
+# Kontext/8, 1024..8192.
+derive_served_limit() {
+    local field="$1"
+    [[ "$SOURCE_TYPE" == openai-compatible && ( "$field" == context || "$field" == output ) ]] || return 1
+    curl --silent --fail --max-time 5 "${BASE_URL%/}/models" 2>/dev/null | "$JQ_BIN" -er --arg model "$MODEL" --arg field "$field" '
+        [.data[]? | select(.id == $model) | .context_length | numbers][0] // empty |
+        if $field == "context" then . else ([[. / 8 | floor, 1024] | max, 8192] | min) end' 2>/dev/null
+}
+
 activate_provider_profile() {
     ACTIVE_SOURCE="$1"
     MODEL="$2"
@@ -1916,9 +1947,10 @@ select_start_profiles() {
     if [[ -z "$selected_model" ]]; then
         models=(${(f)"$(model_ids_for_provider "$requested_provider")"})
         if (( ${#models} == 0 )); then
-            if [[ "$("$JQ_BIN" -r --arg id "$requested_provider" '.providers[$id].type' "$CONFIG_FILE")" == ollama ]]; then
-                fail "Kein Ollama-Modell installiert. Wähle in VibeCode unter „Local Dev“ zuerst „Modell laden…“."
-            fi
+            case "$("$JQ_BIN" -r --arg id "$requested_provider" '.providers[$id] | .start_command[0] // .type' "$CONFIG_FILE")" in
+                ollama) fail "Kein Ollama-Modell installiert. Wähle in VibeCode unter „Local Dev“ zuerst „Modell laden…“." ;;
+                magnitude) fail "Kein Magnitude-Modell installiert. Wähle in VibeCode unter „Local Dev“ zuerst „Modell laden…“." ;;
+            esac
             fail "Keine Modelle fuer Provider '$requested_provider' gefunden"
         fi
         local default_model="$($JQ_BIN -r --arg id "$requested_provider" '.providers[$id].default_model // empty' "$CONFIG_FILE")"
@@ -2410,7 +2442,9 @@ setup_configuration() {
     local selected_framework="$CHOSEN_PROFILE"
     local current_model="$MODEL"
     if [[ "$selected_source" != "$ACTIVE_SOURCE" ]]; then
-        current_model="$("$JQ_BIN" -r --arg profile "$selected_source" '.providers[$profile].default_model // .model' "$CONFIG_FILE")"
+        # Nie das Modell des bisherigen Anbieters vorschlagen: ohne default_model das erste geladene, sonst leer.
+        current_model="$("$JQ_BIN" -r --arg profile "$selected_source" '.providers[$profile].default_model // empty' "$CONFIG_FILE")"
+        [[ -n "$current_model" ]] || current_model="$(model_ids_for_provider "$selected_source" | head -n 1)"
     fi
     local selected_type="$("$JQ_BIN" -r --arg profile "$selected_source" '.providers[$profile].type' "$CONFIG_FILE")"
     local selected_protocol="$("$JQ_BIN" -r --arg profile "$selected_source" '.providers[$profile].protocol' "$CONFIG_FILE")"

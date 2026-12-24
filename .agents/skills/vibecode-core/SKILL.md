@@ -196,6 +196,16 @@ characters) and writes `provider`, `model`, `framework`, `providers.<p>.default_
 through argv positionally, so a leading `-` is fine. Nothing is re-detected in Python or JS; the module's `fail` text (`× …`) is
 shown without the `×`. The status line comes from `summary.py` and reads the new values on the next redraw.
 
+**Host software (Local Dev tab).** `local-dev/hosts.py` (hidden entry `local-hosts`, CLI `vibecode host-software install|add|pull ID`)
+reads the catalog `hosts.json`. The window passes only an ID; URL and cask come from the catalog. `list` reads files only. `install` never
+pipes `curl` into `sh`: it loads to a temp file, runs it, checks the program is there, then `add` copies the profile with the same ID from
+`local-ai.example.json` into the personal `local-ai.json` if it is missing (existing users never get new template providers otherwise)
+and leaves the selection alone. Magnitude facts: `models pull` returns at once, so `pull` polls `models list` until `Installed`; all
+`models` commands need the service, so `pull` runs one if none answers; downloaded models are read from `~/.magnitude/models/hub`.
+Three things that looked done and were not: a requested download resumes at the next `serve` unless `models cancel` reached the running
+service (so `serve` gets its own session, and `terminal_session.py` waits after Ctrl-C instead of killing the command); `recommend` grows
+in batches with the small models last, and its `initializing` flag stays false; a model can be absent from `models list` right after `pull`.
+
 **Ollama models and combinations (Local Dev tab).** `local-dev/models.py` (hidden entry `local-models`, stdlib, Python 3.9) lists installed
 models from the manifests on disk (name, size = sum of layer sizes), never calls `ollama` and never touches the network, so `state()` can
 call it on every redraw (`ollama_models()`; `launcher.zsh --options*` starts many `jq` processes and must not run per redraw). Not
@@ -333,7 +343,7 @@ node --test tests/*.test.js
 python3 -m unittest tests.test_remote tests.test_core tests.test_terminal_session
 ```
 
-`tests/test_local_dev.py` has 3 failing tests on a clean checkout; they are unrelated.
+`tests/test_local_dev.py`, `tests/test_local_models.py` and `tests/test_local_hosts.py` cover `local-dev/`.
 Widget tests build the real `NSAlert` views and replace only `present()`, the one place that shows a
 window — keep it that single hook.
 

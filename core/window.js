@@ -15,12 +15,14 @@ const PRESET_PLACEMENTS = [
 ];
 const PRESET_ROWS = { min: 6, max: 12 };
 // Anzeigenamen für die Kombinationen; ein unbekannter Anbieter oder eine unbekannte CLI erscheint unter ihrer ID.
-const PROVIDER_NAMES = { mlx: "MLX", ollama: "Ollama" };
+const PROVIDER_NAMES = { mlx: "MLX", ollama: "Ollama", magnitude: "Magnitude" };
 const FRAMEWORK_NAMES = { opencode: "OpenCode", codex: "Codex", claude: "Claude Code", continue: "Continue" };
 // Wie in terminal-setup.js (localDevParts): drei Wörter ohne Leerzeichen und Anführungszeichen, sie reisen im Prompt des Terminals.
 const COMBO_PART = /^[A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,150}$/;
 const comboValid = (combo) => ["provider", "model", "framework"].every((key) => COMBO_PART.test(String(combo[key])));
-const comboLabel = (combo) => `${combo.model} → ${FRAMEWORK_NAMES[combo.framework] || combo.framework}`;
+// Magnitude nennt Modelle hf:besitzer/repo/datei.gguf; zu lesen ist nur die Datei.
+const modelLabel = (model) => /^hf:.+\.gguf$/.test(model) ? model.split("/").pop().slice(0, -5) : model;
+const comboLabel = (combo) => `${modelLabel(combo.model)} → ${FRAMEWORK_NAMES[combo.framework] || combo.framework}`;
 const comboPrompt = (combo) => `${combo.provider} ${combo.model} ${combo.framework}`;
 const sameCombo = (a, b) => a.provider === b.provider && a.model === b.model && a.framework === b.framework;
 const PRESET_WIDTH = 780;
@@ -79,6 +81,8 @@ function makeBackend(app, python, core) {
         tailscale: (...args) => call("tailscale", ...args),
         // Ollama-Modelle: "pull" öffnet ein Terminal (der Fortschritt gehört dorthin), "remove" läuft sofort. Antwort ist Text.
         model: (action, name) => call("models", action, name),
+        // Host-Software: "install" und "pull" öffnen ein Terminal, "add" trägt nur das Profil ein. Antwort ist Text.
+        host: (action, id) => call("host-software", action, id),
         // Gespeicherte Kombinationen (Anbieter, Modell, CLI): "add" oder "remove"; Antwort ist die neue Liste.
         combo: (action, value) => JSON.parse(call("combos", action, `--provider=${value.provider}`, `--model=${value.model}`,
             `--framework=${value.framework}`)),
@@ -102,13 +106,13 @@ function localDevChoices(options, saved, withNone = true) {
     const choices = withNone ? [{ label: unique("Kein Local Dev"), value: null }] : [];
     options.forEach((option) => choices.push({
         // Die Einstellung zeigt auch Nicht-Installiertes; der Workspace-Dialog bekommt nur Startbares (dann entfällt der Zusatz).
-        label: unique(`${option.providerName} · ${option.model}${option.local ? "" : " (nicht lokal)"} → ${option.frameworkName}` +
+        label: unique(`${option.providerName} · ${modelLabel(option.model)}${option.local ? "" : " (nicht lokal)"} → ${option.frameworkName}` +
             `${option.providerReady === false ? " · Anbieter fehlt" : ""}${option.frameworkReady === false ? " · CLI fehlt" : ""}`),
         value: { provider: option.provider, model: option.model, framework: option.framework },
     }));
     const same = (a, b) => a.provider === b.provider && a.model === b.model && a.framework === b.framework;
     if (saved && !choices.some((choice) => choice.value && same(choice.value, saved))) {
-        choices.push({ label: unique(`${saved.provider} · ${saved.model} → ${saved.framework} (nicht verfügbar)`), value: saved });
+        choices.push({ label: unique(`${saved.provider} · ${modelLabel(saved.model)} → ${saved.framework} (nicht verfügbar)`), value: saved });
     }
     return choices.map((choice) => Object.assign(choice, { selected: choice.value ? Boolean(saved) && same(choice.value, saved) : !saved }));
 }
@@ -606,6 +610,15 @@ function perform(ui, backend, state, choice) {
         if (name) ui.info(backend.model("pull", name));
         return false;
     }
+    case "hostInstall":
+        if (ui.confirmHostInstall(choice.host)) ui.info(backend.host("install", choice.host.id));
+        return false;
+    case "hostAdd":
+        ui.info(backend.host("add", choice.host.id));
+        return false;
+    case "hostPull":
+        ui.info(backend.host("pull", choice.host.id));
+        return false;
     case "openUrl":
         if (typeof choice.url === "string" && /^https?:\/\//.test(choice.url)) ui.openUrl(choice.url);
         return false;
@@ -1221,13 +1234,41 @@ function modelSize(bytes) {
     return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1).replace(".", ",")} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
+// Programme, die lokale Modelle ausführen. Installiert wird nur auf Klick und nach Rückfrage, im Terminal.
+function hostRows(software) {
+    if (!software || !software.available) return [];
+    const rows = [{ type: "section", text: "Host-Software" }];
+    if (software.error) rows.push({ type: "note", text: `⚠︎ ${software.error}`, level: "warn" });
+    software.hosts.forEach((host) => {
+        const button = (text, action) => ({ label: text, action: { action, host } });
+        const buttons = [];
+        let detail = `Nicht installiert · ${host.blocked || host.note}`;
+        if (!host.installed) {
+            buttons.push({ label: "Webseite", action: { action: "openUrl", url: host.homepage } });
+            if (!host.blocked) buttons.push(button("Installieren…", "hostInstall"));
+        } else if (!host.configured) {
+            detail = "Installiert, fehlt noch in Local Dev";
+            buttons.push(button("Eintragen", "hostAdd"));
+        } else {
+            detail = "Installiert";
+            if (host.models) {
+                detail += host.models.length ? ` · ${host.models.length === 1 ? "1 Modell" : `${host.models.length} Modelle`} geladen: ${host.models.map(modelLabel).join(", ")}`
+                    : " · noch kein Modell geladen";
+                buttons.push(button("Modell laden…", "hostPull"));
+            }
+        }
+        rows.push({ type: "item", title: host.name, level: host.installed ? "ok" : "off", detail, buttons });
+    });
+    return rows;
+}
+
 // Installierte und noch nicht geladene Modelle. Laden und Entfernen gehen nur mit gefundenem Ollama. Ein Punkt gäbe hier nichts her:
 // „installiert“ ist kein Zustand, der sich ändert, während man hinsieht.
 function modelRows(models) {
     if (!models || !models.available) return [];
     const rows = [{ type: "section", text: "Ollama-Modelle" }];
     if (models.error) rows.push({ type: "note", text: `⚠︎ ${models.error}`, level: "warn" });
-    else if (!models.cli) rows.push({ type: "note", text: "Ollama wurde nicht gefunden. Laden und Entfernen gehen, sobald es installiert ist (ollama.com).", level: "warn" });
+    else if (!models.cli) rows.push({ type: "note", text: "Ollama wurde nicht gefunden. Laden und Entfernen gehen, sobald es installiert ist (oben unter Host-Software).", level: "warn" });
     else if (!models.models.length) rows.push({ type: "note", text: "Noch kein Ollama-Modell geladen." });
     models.models.forEach((model) => rows.push({
         type: "item", title: model.name, level: "none", middle: true,
@@ -1273,7 +1314,7 @@ function comboRows(state) {
 function localDevRows(state) {
     const local = state.entries.find((entry) => entry.id === "local");
     return local
-        ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...modelRows(state.models), ...comboRows(state)]
+        ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...hostRows(state.hostSoftware), ...modelRows(state.models), ...comboRows(state)]
         : [{ type: "note", text: "Das Local-Dev-Modul ist nicht verfügbar." }];
 }
 
@@ -1392,7 +1433,7 @@ function buildLocalDevSetting(choices, kind) {
     alert.informativeText = $(kind === "combo"
         ? "Eine Kombination aus Anbieter, Modell und CLI. Der Preset-Editor unter Projekte bietet sie danach als Terminal an; " +
           "das Terminal startet den lokalen Modellserver und darauf die CLI im Repository."
-        : "Das ist die Vorauswahl beim Start von Local Dev: Anbieter (MLX oder Ollama), Modell und CLI " +
+        : "Das ist die Vorauswahl beim Start von Local Dev: Anbieter (MLX, Ollama oder Magnitude), Modell und CLI " +
           "(OpenCode, Codex, Claude). Nicht installierte Einträge lassen sich einstellen und starten, sobald sie installiert sind. " +
           "Für einen einzelnen Workspace wählst du Local Dev im Dialog des Workspaces.");
     alert.accessoryView = popup;
@@ -2157,6 +2198,15 @@ function nativeUi(app, python, core) {
             alert.messageText = $(texts[0]);
             alert.informativeText = $(texts[1]);
             alert.addButtonWithTitle($(texts[2]));
+            alert.addButtonWithTitle($("Abbrechen"));
+            return isButton(present(alert, null), $.NSAlertFirstButtonReturn);
+        },
+        confirmHostInstall(host) {
+            const alert = $.NSAlert.alloc.init;
+            alert.messageText = $(`${host.name} installieren?`);
+            alert.informativeText = $(`Quelle: ${host.source}\n\n${host.changes}\n\nEin Terminal öffnet sich und führt die Installation aus. ` +
+                "Danach steht der Anbieter in Local Dev; deine eingestellte Vorauswahl bleibt, wie sie ist.");
+            alert.addButtonWithTitle($("Installieren"));
             alert.addButtonWithTitle($("Abbrechen"));
             return isButton(present(alert, null), $.NSAlertFirstButtonReturn);
         },

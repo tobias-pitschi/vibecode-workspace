@@ -72,6 +72,17 @@
       "port": 11434,
       "server_command": "ollama",
       "health_path": "/api/tags"
+    },
+    "magnitude": {
+      "type": "openai-compatible",
+      "protocol": "openai-responses",
+      "provider_id": "magnitude",
+      "name": "Magnitude (lokal)",
+      "host": "127.0.0.1",
+      "port": 10100,
+      "base_url": "http://127.0.0.1:10100/inference/v1",
+      "health_url": "http://127.0.0.1:10100/health",
+      "start_command": ["magnitude", "serve"]
     }
   },
   "frameworks": {
