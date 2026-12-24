@@ -9,7 +9,7 @@ PACKAGE_DIR="$(mktemp -d)"
 trap '/bin/rm -rf "$PACKAGE_DIR"' EXIT
 
 mkdir -p "$PACKAGE_DIR/extension"
-/bin/cp "$EXTENSION_DIR/package.json" "$EXTENSION_DIR/extension.js" "$EXTENSION_DIR/mobile-preview.js" "$PACKAGE_DIR/extension/"
+/bin/cp "$EXTENSION_DIR"/{package.json,extension.js,mobile-preview.js,mobile-projects.js,mobile-dashboard.js,mobile-dashboard.html} "$PACKAGE_DIR/extension/"
 /bin/cp "$EXTENSION_DIR/[Content_Types].xml" "$EXTENSION_DIR/extension.vsixmanifest" "$PACKAGE_DIR/"
 (
   cd "$PACKAGE_DIR"

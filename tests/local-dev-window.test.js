@@ -11,13 +11,13 @@ const source = fs.readFileSync(path.join(__dirname,
 
 const vibe = { scheme: 'file', fsPath: '/Users/example/.vibe-workspaces/Vibe-Session.code-workspace', path: '/Users/example/.vibe-workspaces/Vibe-Session.code-workspace' };
 
-async function openWindow({ workspaceFile = vibe, remote = false, trusted = true, existing = [] } = {}) {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'vibecode-window-'));
+async function openWindow({ workspaceFile = vibe, remote = false, trusted = true, existing = [], dashboard,
+    base = fs.mkdtempSync(path.join(os.tmpdir(), 'vibecode-window-')) } = {}) {
     const windows = path.join(base, 'windows');
     const repository = path.join(base, 'example-api');
     const script = path.join(base, 'local-dev', 'launcher.zsh');
-    fs.mkdirSync(repository);
-    fs.mkdirSync(path.dirname(script));
+    fs.mkdirSync(repository, { recursive: true });
+    fs.mkdirSync(path.dirname(script), { recursive: true });
     fs.writeFileSync(script, '#!/bin/zsh\n');
     const timers = [];
     const created = [];
@@ -53,6 +53,7 @@ async function openWindow({ workspaceFile = vibe, remote = false, trusted = true
         tasks: { fetchTasks: async () => [] },
     };
     const modules = { vscode, 'node:fs': fs, 'node:os': os, 'node:path': path, 'node:http': {}, 'node:https': {} };
+    if (dashboard) dashboard(vscode, modules);
     const sandbox = {
         module: { exports: {} }, URL, setTimeout, clearTimeout,
         setInterval: (callback, ms) => { timers.push({ callback, ms, cleared: false }); return timers.length - 1; },
@@ -82,6 +83,7 @@ test('ein lokales VibeCode-Fenster meldet Name, Ordner, Workspace-Datei und App 
     const window = await openWindow();
     const entry = JSON.parse(fs.readFileSync(window.entry, 'utf8'));
     assert.equal(entry.pid, 4343);
+    assert.equal(entry.trusted, true);
     assert.deepEqual(entry.folders, [window.repository, '/Users/example/other']);
     assert.equal(entry.workspaceFile, vibe.fsPath);
     assert.equal(entry.app, '/Applications/Example Code.app');
@@ -174,4 +176,77 @@ test('hat der Absender den Auftrag schon zurückgezogen, startet das Fenster nic
     await window.answer();
     assert.equal(window.created.length, 0);
     assert.equal(fs.existsSync(window.result), false);
+});
+
+test('dashboard opt-in is local, scoped, restarts in a trusted window and can be revoked while offline', async t => {
+    const device = { id: 'phone', name: 'example-phone', mobile: true, online: true };
+    const network = { machine: 'example-mac', owner: 1001, devices: [device] };
+    const link = 'http://192.0.2.5:47831/';
+    const actions = [], answers = [];
+    let manage, offline = false;
+    function dashboard(vscode, modules) {
+        manage = undefined;
+        vscode.commands.registerCommand = (id, handler) => {
+            if (id === 'vibecodeWorkspace.mobileDashboard') manage = handler;
+            return { dispose() {} };
+        };
+        vscode.window.showQuickPick = async list => list[0];
+        vscode.window.showWarningMessage = async (_, options) => {
+            assert.equal(options.modal, true);
+            assert.match(options.detail, /Quellcode/);
+            return answers.shift();
+        };
+        vscode.window.showInformationMessage = async () => answers.shift();
+        vscode.window.showErrorMessage = message => assert.fail(message);
+        vscode.env.clipboard = { writeText: value => actions.push(value) };
+        modules['./mobile-preview'] = { network: async () => network };
+        modules['./mobile-projects'] = { workspaceFolders: () => ['example-web'], discover: roots => roots };
+        modules['./mobile-dashboard'] = {
+            pairing: require('../workspaces/vscode-extension/auto-open-tabs/mobile-dashboard').pairing,
+            controller: (pair, scan, show) => {
+                actions.push([pair.scope, scan()]);
+                return {
+                    refresh() { show(offline ? { busy: false } : { link, name: device.name }); },
+                    dispose() { actions.push('stop'); },
+                };
+            },
+        };
+    }
+    const first = await openWindow({ dashboard });
+    const base = first.base;
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const config = path.join(base, 'remote', 'mobile-dashboard.json');
+    await manage();
+    assert.equal(fs.existsSync(config), false);
+    assert.deepEqual(actions, []);
+    answers.push('Nur VibeCode', 'Link kopieren');
+    await manage();
+    assert.deepEqual(actions, [['workspaces', ['example-web']], link]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(config)), { machine: network.machine, owner: network.owner, device: device.id, scope: 'workspaces' });
+    assert.equal(fs.statSync(config).mode & 0o077, 0);
+    first.exports.deactivate();
+    assert.equal(actions.pop(), 'stop');
+    actions.length = 0;
+    const untrusted = await openWindow({ dashboard, base, trusted: false });
+    await manage();
+    untrusted.exports.deactivate();
+    const remote = await openWindow({ dashboard, base, remote: true });
+    assert.equal(manage, undefined);
+    remote.exports.deactivate();
+    assert.deepEqual(actions, []);
+    const restored = await openWindow({ dashboard, base });
+    assert.deepEqual(actions, [['workspaces', ['example-web']]]);
+    offline = true;
+    answers.push('Übersicht deaktivieren');
+    await manage();
+    assert.equal(fs.existsSync(config), false);
+    assert.equal(actions.pop(), 'stop');
+    offline = false;
+    answers.push('Alle Webprojekte');
+    await manage();
+    assert.deepEqual(actions.at(-1), ['all', undefined]);
+    fs.unlinkSync(config);
+    for (let i = 0; i < 10; i++) restored.registry.callback();
+    assert.equal(actions.at(-1), 'stop');
+    restored.exports.deactivate();
 });

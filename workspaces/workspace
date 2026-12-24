@@ -4,6 +4,10 @@ ROOT="${0:A:h}"
 if [[ "${1:-}" == preview ]]; then
   shift
   command -v node >/dev/null || { print -u2 'Die Handy-Vorschau benötigt Node.js.'; exit 1; }
+  if [[ "${1:-}" == home ]]; then
+    shift
+    exec node "$ROOT/vscode-extension/auto-open-tabs/mobile-dashboard.js" "$@"
+  fi
   exec node "$ROOT/vscode-extension/auto-open-tabs/mobile-preview.js" "$@"
 fi
 if [[ "${1:-}" == remote ]]; then

@@ -429,7 +429,7 @@ function windowInfo() {
     const file = vscode.workspace.workspaceFile;
     const appRoot = (vscode.env && vscode.env.appRoot) || "";
     return {
-        pid: process.pid, at: Date.now(), name: vscode.workspace.name || "",
+        pid: process.pid, at: Date.now(), name: vscode.workspace.name || "", trusted: vscode.workspace.isTrusted,
         folders: (vscode.workspace.workspaceFolders || []).map((folder) => folder.uri.fsPath),
         workspaceFile: (file && file.fsPath) || "",
         app: appRoot.includes(".app/") ? `${appRoot.split(".app/")[0]}.app` : "",
@@ -499,10 +499,113 @@ async function answerWindowRequest(folder) {
     }
 }
 
+function pickMobileDevice(devices, title) {
+    if (!devices.length) throw new Error("Das Handy mit demselben Tailscale-Konto wie den Mac verbinden.");
+    return vscode.window.showQuickPick(devices.map((device) => ({
+        label: device.name,
+        description: (device.mobile ? "Mobilgerät" : "Anderes Gerät") + (device.online ? " · Online" : " · Offline"),
+        device,
+    })), { title, placeHolder: "Eigenes Gerät wählen. Fehlt das Handy? Dort Tailscale mit demselben Konto verbinden." });
+}
+
+function registerDashboard(context, folder) {
+    const file = path.join(path.dirname(sessionsFolder()), "mobile-dashboard.json");
+    const command = "vibecodeWorkspace.mobileDashboard";
+    const button = vscode.window.createStatusBarItem(command, vscode.StatusBarAlignment.Right, 87);
+    button.name = "VibeCode Handy-Übersicht";
+    button.command = command;
+    let active, config, state, disposed = false, choosing = false;
+
+    function show(next) {
+        state = next;
+        if (disposed || !vscode.workspace.isTrusted) return;
+        button.text = next?.link ? "$(broadcast) Handy-Übersicht" : "$(list-unordered) Handy-Übersicht";
+        button.tooltip = next?.link ? `Freigegeben für ${next.name} · Link kopieren oder beenden` :
+            next?.busy ? "Port der Handy-Übersicht belegt" :
+            next ? "Warte auf Tailscale und das gewählte Gerät" : "Laufende Webprojekte auf dem Handy öffnen";
+        button.show();
+    }
+
+    // Alle lokalen Fenster beachten dieselbe Freigabe. Der feste Port gehört nur einem Fenster.
+    function sync() {
+        if (disposed || !vscode.workspace.isTrusted) return;
+        let saved;
+        try {
+            const value = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (value.machine && value.device && ["workspaces", "all"].includes(value.scope)) saved = value;
+        } catch { /* Ohne lokale Zustimmung bleibt die Übersicht aus. */ }
+        const key = JSON.stringify(saved);
+        if (config !== key) {
+            active?.dispose();
+            active = undefined;
+            config = key;
+            show(undefined);
+            if (saved) {
+                const { discover, workspaceFolders } = require("./mobile-projects");
+                const scan = () => discover(saved.scope === "workspaces" ? workspaceFolders(folder) : undefined);
+                active = require("./mobile-dashboard").controller(saved, scan, show);
+            }
+        }
+        return active?.refresh();
+    }
+
+    async function manage() {
+        if (disposed || choosing || !vscode.workspace.isTrusted) return;
+        choosing = true;
+        try {
+            await sync();
+            if (!active) {
+                const network = await require("./mobile-preview").network();
+                if (disposed) return;
+                const choice = await pickMobileDevice(network.devices, "Gerät für die feste Handy-Übersicht");
+                if (!choice || disposed) return;
+                const scope = await vscode.window.showWarningMessage(
+                    `Webprojekte für „${choice.label}“ freigeben?`,
+                    { modal: true, detail: "Das Gerät kann erkannte Dev-Server samt Quellcode und APIs öffnen. Wähle offene, vertrauenswürdige VibeCode-Projekte oder alle erkannten Webprojekte auf diesem Mac. Die Auswahl gilt auch für neue Server, nach Tailscale-Reconnects und beim nächsten VibeCode-Start." },
+                    "Nur VibeCode", "Alle Webprojekte");
+                if (disposed || !["Nur VibeCode", "Alle Webprojekte"].includes(scope)) return;
+                const pair = require("./mobile-dashboard").pairing(network, choice.device, scope === "Nur VibeCode" ? "workspaces" : "all");
+                fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+                fs.writeFileSync(file, JSON.stringify(pair), { mode: 0o600, flag: "wx" });
+                await sync();
+            }
+        } catch (error) {
+            vscode.window.showErrorMessage("Handy-Übersicht: " + error.message);
+            return;
+        } finally {
+            choosing = false;
+        }
+        if (disposed || !active) return;
+        const current = config;
+        const link = state?.link;
+        const scope = JSON.parse(config).scope === "workspaces" ? "Nur VibeCode" : "Alle Webprojekte";
+        const message = link ? `Handy-Übersicht für ${state.name} · ${scope} · ${link}` :
+            state?.busy ? "Port 47831 ist belegt. Falls die Übersicht in einem anderen Fenster läuft, kopiere dort den Link." :
+            "Handy-Übersicht eingerichtet. Warte auf Tailscale und das gewählte Gerät.";
+        const action = await vscode.window.showInformationMessage(message, ...(link ? ["Link kopieren"] : []), "Übersicht deaktivieren");
+        if (!action || disposed || current !== config) return;
+        try {
+            if (action === "Link kopieren" && link === state?.link) await vscode.env.clipboard.writeText(link);
+            if (action === "Übersicht deaktivieren" && fs.readFileSync(file, "utf8") === current) {
+                fs.unlinkSync(file);
+                sync();
+            }
+        } catch (error) {
+            vscode.window.showErrorMessage("Handy-Übersicht: " + error.message);
+        }
+    }
+
+    context.subscriptions.push(button, vscode.commands.registerCommand(command, manage));
+    if (vscode.workspace.isTrusted) show();
+    else context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => { show(); sync(); }));
+    return { sync, dispose() { disposed = true; active?.dispose(); } };
+}
+
 function startWindowRegistry(context) {
     stopWindowRegistry();
     if (!isVibeCodeWindow() || vscode.env.remoteName) return;
     const folder = windowsFolder();
+    const dashboard = registerDashboard(context, folder);
     const file = path.join(folder, `${process.pid}.json`);
     const report = () => {
         try {
@@ -511,6 +614,7 @@ function startWindowRegistry(context) {
         } catch {
             // Ohne Meldung fehlt das Fenster nur in der Auswahl.
         }
+        dashboard.sync();
     };
     let ticks = 0;
     report();
@@ -520,6 +624,7 @@ function startWindowRegistry(context) {
     }, WINDOW_TICK_MS);
     stopWindowRegistry = () => {
         clearInterval(timer);
+        dashboard.dispose();
         try {
             fs.unlinkSync(file);
         } catch {
@@ -596,15 +701,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         const preview = require("./mobile-preview");
         const { devices } = await preview.network();
         if (disposed || panel !== selectedPanel) return;
-        if (!devices.length) throw new Error("Das Handy mit demselben Tailscale-Konto wie den Mac verbinden.");
-        const choice = await vscode.window.showQuickPick(devices.map((device) => ({
-            label: device.name,
-            description: (device.mobile ? "Mobilgerät" : "Anderes Gerät") + (device.online ? " · Online" : " · Offline"),
-            device,
-        })), {
-            title: `Handy-Vorschau für Port ${url.port}`,
-            placeHolder: "Eigenes Gerät wählen. Fehlt das Handy? Dort Tailscale mit demselben Konto verbinden.",
-        });
+        const choice = await pickMobileDevice(devices, `Handy-Vorschau für Port ${url.port}`);
         if (!choice || disposed || panel !== selectedPanel) return;
         const confirm = await vscode.window.showWarningMessage(
             `Dev-Server auf Port ${url.port} für „${choice.label}“ freigeben?`,

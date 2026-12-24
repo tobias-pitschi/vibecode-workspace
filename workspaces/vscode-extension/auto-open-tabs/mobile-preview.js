@@ -28,7 +28,8 @@ function ownDevices(status) {
         const name = /^[\p{L}\p{N} _.'’()-]{1,63}$/u.test(label || "") ? label : ip;
         devices.push({ id: peer.ID, ip, name, mobile: /^(ios|ipados|android)$/i.test(peer.OS), online: !!peer.Online });
     }
-    return { host, devices: devices.sort((a, b) => b.mobile - a.mobile || a.name.localeCompare(b.name)) };
+    devices.sort((a, b) => b.mobile - a.mobile || a.name.localeCompare(b.name));
+    return { host, machine: me.ID, owner: me.UserID, devices };
 }
 
 async function network() {
@@ -77,16 +78,23 @@ async function upstream(url) {
     throw new Error(`Kein HTTP-Dev-Server auf Port ${url.port}. Erst „npm run dev“ starten und den angezeigten Port prüfen.`);
 }
 
-function forward(url, target, request, response, head) {
+function localOrigin(request) {
     const socket = request.socket;
     const host = `${socket.localAddress}:${socket.localPort}`;
     const origin = "http://" + host;
-    const headers = { ...request.headers };
+    const headers = request.headers;
     const navigation = request.method === "GET" && headers["sec-fetch-mode"] === "navigate" &&
         headers["sec-fetch-dest"] === "document";
     if (headers.host !== host || !request.url.startsWith("/") || request.url.startsWith("//") ||
-        (headers.origin && headers.origin !== origin) || (headers["sec-fetch-site"] === "cross-site" && !navigation) ||
-        (head && headers.upgrade?.toLowerCase() !== "websocket")) {
+        (headers.origin && headers.origin !== origin) || (headers["sec-fetch-site"] === "cross-site" && !navigation)) return;
+    return origin;
+}
+
+function forward(url, target, request, response, head) {
+    const socket = request.socket;
+    const origin = localOrigin(request);
+    const headers = { ...request.headers };
+    if (!origin || (head && headers.upgrade?.toLowerCase() !== "websocket")) {
         if (head) return socket.destroy();
         response.writeHead(403).end();
         return;
@@ -145,29 +153,42 @@ function forward(url, target, request, response, head) {
     } else request.pipe(backend);
 }
 
-async function listen(url, target, host, device) {
+async function bindPrivate(server, host, port, device) {
     const clients = new Set();
-    const server = http.createServer((req, res) => forward(url, target, req, res));
     server.on("connection", (socket) => {
         if (socket.remoteAddress !== device.ip) return socket.destroy();
         clients.add(socket);
         socket.on("error", () => socket.destroy());
         socket.on("close", () => clients.delete(socket));
     });
-    server.on("upgrade", (req, socket, head) => forward(url, target, req, socket, head));
     await new Promise((resolve, reject) => {
         server.once("error", reject);
-        server.listen(0, host, resolve);
+        server.listen(port, host, resolve);
     });
-    const link = new URL(url);
-    link.host = host + ":" + server.address().port;
     return {
-        link: link.href,
+        link: `http://${host}:${server.address().port}/`,
         dispose() {
+            if (!server.listening) return;
             server.close();
             for (const socket of clients) socket.destroy();
         },
     };
+}
+
+async function listen(url, target, host, device, { port = 0, pid } = {}) {
+    function relay(req, res, head) {
+        if (pid) {
+            // Bei einem Prozessende auch zwischen zwei Aktualisierungen keinen Port-Nachfolger freigeben.
+            try { process.kill(pid, 0); } catch { return req.socket.destroy(); }
+        }
+        forward(url, target, req, res, head);
+    }
+    const server = http.createServer(relay);
+    server.on("upgrade", relay);
+    const preview = await bindPrivate(server, host, port, device);
+    const link = new URL(url);
+    link.host = new URL(preview.link).host;
+    return { ...preview, link: link.href };
 }
 
 async function start(value, device, onStop) {
@@ -200,18 +221,22 @@ async function start(value, device, onStop) {
     return { link: preview.link, dispose: () => stop() };
 }
 
+function chooseDevice(devices, name) {
+    const choices = devices.filter((d) => name ? d.name === name : d.mobile);
+    if (!choices.length) throw new Error(name ? "Kein eigenes Gerät mit diesem Tailscale-Namen gefunden." :
+        "Kein Handy gefunden. Tailscale am Handy mit demselben Konto wie auf dem Mac verbinden.");
+    if (choices.length !== 1) throw new Error("Mehrere Geräte gefunden. Den eindeutigen Tailscale-Gerätenamen nach dem Port angeben.");
+    return choices[0];
+}
+
 async function main(args) {
     const [port, name] = args;
     if (!/^\d+$/.test(port) || !localTarget(port) || args.length > 2) {
         throw new Error("Aufruf: workspace preview PORT [Gerätename] (Port 1024 bis 65535)");
     }
-    const { devices } = await network();
-    const choices = devices.filter((d) => name ? d.name === name : d.mobile);
-    if (!choices.length) throw new Error(name ? "Kein eigenes Gerät mit diesem Tailscale-Namen gefunden." :
-        "Kein Handy gefunden. Tailscale am Handy mit demselben Konto wie auf dem Mac verbinden.");
-    if (choices.length !== 1) throw new Error("Mehrere Geräte gefunden. Den eindeutigen Tailscale-Gerätenamen nach dem Port angeben.");
-    const preview = await start(port, choices[0], (reason) => { if (reason) console.error(reason); });
-    console.log(`Vorschau für ${choices[0].name} · Port ${port} · maximal 8 Stunden · Ctrl+C beendet die Freigabe\n${preview.link}`);
+    const device = chooseDevice((await network()).devices, name);
+    const preview = await start(port, device, (reason) => { if (reason) console.error(reason); });
+    console.log(`Vorschau für ${device.name} · Port ${port} · maximal 8 Stunden · Ctrl+C beendet die Freigabe\n${preview.link}`);
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch((error) => {
@@ -219,4 +244,4 @@ if (require.main === module) main(process.argv.slice(2)).catch((error) => {
     process.exitCode = 1;
 });
 
-module.exports = { ownDevices, network, localTarget, upstream, listen, start };
+module.exports = { ownDevices, network, chooseDevice, localTarget, upstream, listen, start, bindPrivate, localOrigin };

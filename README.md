@@ -188,6 +188,36 @@ Auf dem MacBook läuft beispielsweise `npm run dev`. Am Handy öffnest du diesel
 einen Änderungsauftrag und prüfst das Ergebnis im offenen Tab. Unterstützt das Projekt Hot Reload, erscheinen Änderungen
 automatisch. Andernfalls lädst du die Seite neu. Das Handy hat seine eigene Bildschirmgröße, Navigation und Anmeldung.
 
+#### Ein Lesezeichen für laufende Projekte
+
+1. Tailscale auf dem Mac und dem Handy mit demselben persönlichen Konto verbinden. Im vertrauenswürdigen lokalen
+   VibeCode-Fenster **Handy-Übersicht** anklicken oder mit `⌘⇧P` **VibeCode: Handy-Übersicht verwalten** wählen.
+2. Dein Handy auswählen. **Nur VibeCode** berücksichtigt die Ordner offener, vertrauenswürdiger lokaler VibeCode-Fenster.
+   **Alle Webprojekte** schließt auch Dev-Server ein, die du zum Beispiel in einem anderen Terminal gestartet hast.
+   Die Auswahl gilt für aktuelle und zukünftig erkannte Server. Das gewählte Gerät kann den gesamten jeweiligen Port
+   einschließlich Quellcode und APIs öffnen.
+3. **Link kopieren** und die Übersicht im Handy-Browser als Lesezeichen speichern. Die Adresse verwendet die
+   [Tailscale-IP des Mac](https://tailscale.com/docs/concepts/tailscale-ip-addresses) mit dem festen Port `47831`.
+   Die sichtbare Seite prüft alle fünf Sekunden, welche Projekte laufen. Tippe auf ein Projekt, um seine Vorschau
+   zu öffnen. Zur Projektauswahl kommst du mit der Zurück-Taste des Browsers.
+
+VibeCode merkt sich die Auswahl nur auf diesem Mac. Die Übersicht läuft, solange mindestens ein vertrauenswürdiges lokales
+VibeCode-Fenster offen ist. Beim nächsten Start und nach einer Tailscale-Unterbrechung prüft VibeCode alle zehn Sekunden,
+ob Mac, Konto und Handy zur Auswahl passen. Ein normaler Wechsel zwischen WLAN und Mobilfunk ändert das Lesezeichen nicht.
+Bleibt ein Projekttab nach einer Unterbrechung leer, öffne ihn erneut über die Übersicht. Bei einem Geräte- oder Kontowechsel
+**Handy-Übersicht → Übersicht deaktivieren** wählen und neu einrichten. Damit beendest du auch eine gespeicherte Freigabe.
+
+Die Erkennung nutzt die lokalen Prozesse des eigenen Benutzers und prüft auf HTML über HTTP. Sie erkennt unter anderem
+Vite, Next.js im Dev-Modus, Storybook und viele mit `npm run dev` gestartete Webprojekte. Individuelle Startskripte,
+HTTPS, reine APIs und Server ohne HTML-Antwort auf `HEAD /` können fehlen.
+
+Für eine temporäre Übersicht ohne gespeicherte Auswahl läuft `workspaces/workspace preview home` im Vordergrund.
+Mit `--here` beschränkst du sie auf den aktuellen Ordner und seine Unterordner. Bei mehreren eigenen Mobilgeräten
+den Tailscale-Gerätenamen nach `home` ergänzen. `Ctrl+C` beendet diese Übersicht. Nur eine Übersicht kann den Port
+gleichzeitig verwenden.
+
+#### Einen einzelnen Port für höchstens acht Stunden freigeben
+
 1. Mac und Handy mit demselben persönlichen Tailscale-Konto verbinden. Der Mac muss wach und online bleiben.
 2. Im lokalen VibeCode-Workspace auf dem Mac **Vorschau** (`⌘⌥V`) wählen und den Port aus dem Terminal eingeben,
    etwa `5173`. Auch ein direkter Link wie `http://localhost:5173/board` funktioniert.
