@@ -11,7 +11,8 @@
     hosts.py models ID             downloaded model names, one per line (reads files only)
     hosts.py pull ID NAME          download a model and wait for it; NAME may be the link to its page
     hosts.py remove-model STORE NAME   delete a downloaded model; STORE is magnitude, ollama, lmstudio or huggingface (shared by MLX-LM, vLLM and others)
-    hosts.py close-app NAME on|off   close this app before a start (or stop doing so); a new name is added to the choices
+    hosts.py apps                  JSON: the apps on this Mac, which are open and how much memory they use, which a start closes
+    hosts.py close-app NAME on|off   close this app before a start (or stop doing so)
     hosts.py serve lmstudio PORT   run LM Studio's server in the foreground, for launcher.zsh
     hosts.py load lmstudio NAME CONTEXT   load a model into the running LM Studio under exactly this name, for launcher.zsh
 
@@ -226,8 +227,7 @@ def listing():
                 'installed': installed, 'configured': configured(host), 'blocked': blocked(host),
                 'removes': [text for text, _, _ in removal(host)], 'keeps': host['keeps'], 'models': downloaded_models(host), 'hint': host['hint']}
         result.append(item)
-    offered, closed = app_lists(models.read_json(models.config_path()) or {})
-    return {'available': True, 'hosts': result, 'models': model_details(), 'apps': [{'name': name, 'close': name in closed} for name in offered]}
+    return {'available': True, 'hosts': result, 'models': model_details()}
 
 
 def add(host):
@@ -262,12 +262,49 @@ def save_config(path, data):
 
 # --- Apps that launcher.zsh closes before a start to free memory, and opens again after the stop. -------------------------------
 
-def app_lists(data):
-    """(names offered, names that are closed). `enabled: false` closes none of them, whatever the list says."""
+def closed_apps(data):
+    """Names of the apps to close. `enabled: false` closes none of them, whatever the list says."""
     memory = data.get('memory_management')
-    memory = memory if isinstance(memory, dict) else {}
-    offered, closed = ([name for name in memory.get(key) or [] if isinstance(name, str) and name] for key in ('app_choices', 'close_apps_on_start'))
-    return sorted({*offered, *closed}, key=str.casefold), closed if memory.get('enabled', True) else []
+    memory = memory if isinstance(memory, dict) and memory.get('enabled', True) else {}
+    return [name for name in memory.get('close_apps_on_start') or [] if isinstance(name, str) and name]
+
+
+def output(*command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=10, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''                                                       # then an app only lacks this detail
+
+
+class Usage(ctypes.Structure):                                          # rusage_info_v0 in <sys/resource.h>
+    _fields_ = [('uuid', ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in (
+        'user', 'system', 'idle_wakeups', 'interrupt_wakeups', 'pageins', 'wired', 'resident', 'footprint', 'start', 'exit')]
+
+
+def footprint(pid):
+    """Bytes as in Activity Monitor: what is compressed or swapped out counts too, `ps` leaves it out. `top` knows it but takes a second."""
+    usage = Usage()
+    return usage.footprint if ctypes.CDLL('/usr/lib/libproc.dylib').proc_pid_rusage(pid, 0, ctypes.byref(usage)) == 0 else 0
+
+
+def running_apps():
+    """{name: bytes} of the open apps with a Dock icon."""
+    visible = set(re.findall(r'^ *pid = (\d+) .*type="Foreground"', output('lsappinfo', 'list'), re.MULTILINE))
+    memory, opened = {}, set()
+    for pid, name in re.findall(r'^ *(\d+) +/(?:.*?/)??([^/\n]+)\.app/', output('ps', '-axo', 'pid=,comm='), re.MULTILINE):      # the outermost app: helpers count for it
+        memory[name] = memory.get(name, 0) + footprint(int(pid))
+        if pid in visible:
+            opened.add(name)
+    return {name: memory[name] for name in opened}
+
+
+def apps():
+    """Every app on this Mac that a start may close, open or not."""
+    closed, running = closed_apps(models.read_json(models.config_path()) or {}), running_apps()
+    folders = (Path(models.SYSTEM_ROOT + '/Applications'), Path(models.SYSTEM_ROOT + '/System/Applications'), Path.home() / 'Applications')
+    installed = {path.stem for folder in folders for pattern in ('*.app', '*/*.app') for path in folder.glob(pattern) if '.app' not in path.parent.name}
+    return [{'name': name, 'close': name in closed, 'running': name in running, 'memory': running.get(name, 0)}
+            for name in sorted((installed | set(closed)) - set(KEEP_OPEN), key=str.casefold)]
 
 
 def close_app(name, value):
@@ -279,10 +316,8 @@ def close_app(name, value):
         raise ValueError(f'„{name}“ bleibt offen: Local Dev läuft selbst darin oder braucht es.')
     path = models.config_path().resolve()
     data = readable_config(path)
-    offered, closed = app_lists(data)
-    closed = [app for app in closed if app != name] + ([name] if value == 'on' else [])
-    data['memory_management'] = dict(data.get('memory_management') or {}, enabled=bool(closed), close_apps_on_start=closed,
-                                     app_choices=sorted({*offered, name}, key=str.casefold))
+    closed = [app for app in closed_apps(data) if app != name] + ([name] if value == 'on' else [])
+    data['memory_management'] = dict(data.get('memory_management') or {}, enabled=bool(closed), close_apps_on_start=closed)
     save_config(path, data)
     return f'„{name}“ wird beim Start ' + ('geschlossen.' if value == 'on' else 'nicht mehr geschlossen.')
 
@@ -740,6 +775,8 @@ def main(argv):
             print(json.dumps(listing(), ensure_ascii=False))
         elif command == 'remove-model' and len(argv) == 3:
             print(remove_model(host_id, name))
+        elif argv == ['apps']:
+            print(json.dumps(apps(), ensure_ascii=False))
         elif command == 'close-app' and len(argv) == 3:
             print(close_app(host_id, name))
         elif len(argv) == 2 and command in ('check', 'install', 'check-remove', 'remove', 'add', 'executable', 'models') \
@@ -777,7 +814,7 @@ def main(argv):
                 pull(host, name)
         else:
             print('Aufruf: hosts.py list | check ID [NAME] | install ID | check-remove ID | remove ID | add ID | executable ID | models ID | '
-                  'pull ID NAME | remove-model STORE NAME | close-app NAME on|off | serve lmstudio PORT | load lmstudio NAME CONTEXT', file=sys.stderr)
+                  'pull ID NAME | remove-model STORE NAME | apps | close-app NAME on|off | serve lmstudio PORT | load lmstudio NAME CONTEXT', file=sys.stderr)
             return 2
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f'\n× {exc}' if command in ('install', 'remove', 'pull') else f'× {exc}', file=sys.stderr)

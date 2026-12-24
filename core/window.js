@@ -617,14 +617,12 @@ function perform(ui, backend, state, choice) {
     case "modelRemove":
         if (ui.confirmModelRemove(choice.model.name, choice.model.store)) ui.info(backend.host("remove-model", choice.model.store, choice.model.name));
         return false;
-    case "closeApp":
-        backend.closeApp(choice.name, choice.close);
+    case "closeApps":
+        choice.changes.forEach(([name, close]) => backend.closeApp(name, close));
         return false;
-    case "closeAppAdd": {
-        const name = ui.pickApp();
-        if (name) backend.closeApp(name, true);
+    case "closeAppsPick":
+        (ui.pickApps(state.closeApps) || []).forEach(([name, close]) => backend.closeApp(name, close));
         return false;
-    }
     case "openUrl":
         if (typeof choice.url === "string" && /^https?:\/\//.test(choice.url)) ui.openUrl(choice.url);
         return false;
@@ -1206,23 +1204,28 @@ function comboRows(state) {
     return rows;
 }
 
-// Apps, die der Start für mehr Arbeitsspeicher schließt. Eine Einstellung, kein Zustand: Kästchen statt Punkt.
-function closeAppRows(software) {
-    if (!software || !software.apps) return [];
+// Apps, die der Start für mehr Arbeitsspeicher schließt: angehakte und gerade offene, die größten zuerst. Alle übrigen zeigt „Alle Apps…“.
+function closeAppRows(apps) {
+    if (!apps) return [];
+    const shown = apps.filter((app) => app.close || app.running).sort((a, b) => b.memory - a.memory);
     return [
         { type: "section", text: "Beim Start schließen" },
         { type: "note", text: "Gibt dem Modell mehr Arbeitsspeicher. Beim Stoppen öffnet Local Dev diese Apps wieder." },
-        ...software.apps.map((app) => ({ type: "item", title: app.name, detail: "", level: "none",
-            buttons: [{ label: "Schließen", checkbox: true, checked: app.close, action: { action: "closeApp", name: app.name, close: !app.close } }] })),
-        { type: "footer", buttons: [{ label: "App hinzufügen…", action: { action: "closeAppAdd" } }] },
+        ...shown.map((app) => ({ type: "item", title: app.name, level: "none", detail: appDetail(app),
+            buttons: [{ label: "Schließen", checkbox: true, checked: app.close, action: { action: "closeApps", changes: [[app.name, !app.close]] } }] })),
+        { type: "footer", buttons: [{ label: "Alle Apps…", action: { action: "closeAppsPick" } }] },
     ];
+}
+
+function appDetail(app) {
+    return app.running ? ["Offen", modelSize(app.memory)].filter(Boolean).join(" · ") : "Nicht offen";
 }
 
 function localDevRows(state) {
     const local = state.entries.find((entry) => entry.id === "local");
     return local
         ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...hostRows(state.hostSoftware), ...modelRows(state.hostSoftware),
-            ...comboRows(state), ...closeAppRows(state.hostSoftware)]
+            ...comboRows(state), ...closeAppRows(state.closeApps)]
         : [{ type: "note", text: "Das Local-Dev-Modul ist nicht verfügbar." }];
 }
 
@@ -1259,6 +1262,36 @@ function label(text, frame, bold) {
     return field;
 }
 
+// Kästchen untereinander in einem scrollbaren Bereich.
+function checkList(items, frame) {
+    const list = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, items.length * ROW));
+    const boxes = items.map((item, index) => {
+        const box = $.NSButton.alloc.initWithFrame($.NSMakeRect(8, (items.length - index - 1) * ROW, WIDTH - 16, ROW));
+        box.setButtonType($.NSSwitchButton);
+        box.title = $(item.title);
+        box.state = item.checked ? $.NSControlStateValueOn : $.NSControlStateValueOff;
+        list.addSubview(box);
+        return box;
+    });
+    const scroll = $.NSScrollView.alloc.initWithFrame(frame);
+    scroll.hasVerticalScroller = true;
+    scroll.documentView = list;
+    scroll.contentView.scrollToPoint($.NSMakePoint(0, Math.max(0, items.length * ROW - frame.size.height)));
+    return { scroll, boxes };
+}
+
+function buildAppPicker(apps) {
+    const { scroll, boxes } = checkList(apps.map((app) => ({ title: app.running ? `${app.name} (${appDetail(app)})` : app.name, checked: app.close })),
+        $.NSMakeRect(0, 0, WIDTH, 320));
+    const alert = $.NSAlert.alloc.init;
+    alert.messageText = $("Welche Apps soll Local Dev beim Start schließen?");
+    alert.informativeText = $("Beim Stoppen öffnet Local Dev sie wieder. Finder, Terminal und VS Code fehlen hier, weil Local Dev sie selbst braucht.");
+    alert.accessoryView = scroll;
+    alert.addButtonWithTitle($("Speichern"));
+    alert.addButtonWithTitle($("Abbrechen"));
+    return { alert, boxes };
+}
+
 function buildEdit(state, draft, existing, message, local) {
     const names = state.projects.concat(draft.projects.filter((name) => !state.projects.includes(name)));
     const listHeight = Math.min(Math.max(names.length, 1) * ROW, 220);
@@ -1276,20 +1309,9 @@ function buildEdit(state, draft, existing, message, local) {
     y -= 32;
     view.addSubview(label("Projekte", $.NSMakeRect(0, y + 14, WIDTH, 18), true));
     y -= listHeight - 8;
-    const list = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, names.length * ROW));
-    const boxes = names.map((name, index) => {
-        const known = state.projects.includes(name);
-        const box = $.NSButton.alloc.initWithFrame($.NSMakeRect(8, names.length * ROW - (index + 1) * ROW, WIDTH - 16, ROW));
-        box.setButtonType($.NSSwitchButton);
-        box.title = $(known ? name : `${name} (nicht gefunden)`);
-        box.state = draft.projects.includes(name) ? $.NSControlStateValueOn : $.NSControlStateValueOff;
-        list.addSubview(box);
-        return box;
-    });
-    const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(0, y, WIDTH, listHeight));
-    scroll.hasVerticalScroller = true;
-    scroll.documentView = list;
-    scroll.contentView.scrollToPoint($.NSMakePoint(0, Math.max(0, names.length * ROW - listHeight)));
+    const { scroll, boxes } = checkList(names.map((name) => ({
+        title: state.projects.includes(name) ? name : `${name} (nicht gefunden)`, checked: draft.projects.includes(name),
+    })), $.NSMakeRect(0, y, WIDTH, listHeight));
     view.addSubview(scroll);
 
     y -= 38;
@@ -2000,15 +2022,11 @@ function nativeUi(app, python, core) {
                 throw error;
             }
         },
-        pickApp() {
-            try {
-                const chosen = String(app.chooseFile({ withPrompt: "App wählen, die Local Dev beim Start schließen soll",
-                    ofType: ["com.apple.application-bundle"], defaultLocation: Path("/Applications") }));
-                return chosen.replace(/\/+$/, "").split("/").pop().replace(/\.app$/, "");
-            } catch (error) {
-                if (error.errorNumber === -128) return null;
-                throw error;
-            }
+        pickApps(apps) {
+            const built = buildAppPicker(apps);
+            if (!isButton(present(built.alert, built), $.NSAlertFirstButtonReturn)) return null;
+            return apps.map((app, index) => [app.name, built.boxes[index].state === $.NSControlStateValueOn])
+                .filter(([, close], index) => close !== apps[index].close);
         },
         askRemoteFolder(note, suggestedHost, known) {
             let message = note;

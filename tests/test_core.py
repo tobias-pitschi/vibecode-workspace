@@ -50,6 +50,9 @@ class CoreTests(unittest.TestCase):
         hosts = patch.object(core, 'host_software', return_value={'available': False})
         hosts.start()
         self.addCleanup(hosts.stop)
+        apps = patch.object(core, 'close_apps', return_value=None)
+        apps.start()
+        self.addCleanup(apps.stop)
 
     def save(self, name='Demo', projects=('A', 'B'), shortcut=False, rename_from=None):
         return core.save_workspace(name, list(projects), shortcut, rename_from)

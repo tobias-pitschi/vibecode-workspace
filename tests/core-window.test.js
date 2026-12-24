@@ -110,7 +110,7 @@ const ui = {
     confirmMovePreset: (label, target) => { calls.push(['confirmMovePreset', label, target]); return next('confirmMovePreset'); },
     confirmTailscale: (kind) => { calls.push(['confirmTailscale', kind]); return next('confirmTailscale'); },
     confirmModelRemove: (name, store) => { calls.push(['confirmModelRemove', name, ...(store ? [store] : [])]); return next('confirmModelRemove'); },
-    pickApp: () => { calls.push(['pickApp']); return next('pickApp'); },
+    pickApps: (apps) => { calls.push(['pickApps', apps.length]); return next('pickApps'); },
     askModel: (host) => { calls.push(['askModel', host.id]); return next('askModel'); },
     confirmHostInstall: (host) => { calls.push(['confirmHostInstall', host.id]); return next('confirmHostInstall'); },
     confirmHostRemove: (host) => { calls.push(['confirmHostRemove', host.id]); return next('confirmHostRemove'); },
@@ -984,21 +984,31 @@ function run() {
 
 const COMBO = (model, framework = 'opencode', provider = 'ollama') => ({ provider, model, framework });
 
-test('Beim Start schließen: ein Kästchen je App, der Klick kehrt es um, Hinzufügen fragt nach der App', () => {
-    const apps = [{ name: 'Docker', close: true }, { name: 'Musik & Co', close: false }];
-    const rows = localDevWith({ hostSoftware: { available: true, hosts: [], models: [], apps } });
+test('Beim Start schließen: angehakte und offene Apps als Kästchen, die größten zuerst; alle übrigen im Dialog', () => {
+    const app = (name, close, running, memory = 0) => ({ name, close, running, memory });
+    const closeApps = [app('Docker', true, false), app('Karten', false, false), app('Musik & Co', false, true, 1.6e9), app('Notizen', true, true, 2e8)];
+    const rows = localDevWith({ closeApps });
     const own = rows.slice(rows.findIndex((row) => row.text === 'Beim Start schließen'));
-    assert.deepEqual(own.filter((row) => row.type === 'item').map((row) => [row.title, row.buttons[0].checkbox, row.buttons[0].checked, row.buttons[0].action.close]),
-        [['Docker', true, true, false], ['Musik & Co', true, false, true]]);
-    const calls = flowRun({ state: STATE(), pickApp: [null, 'Notion'],
-        dashboard: [own.find((row) => row.title === 'Docker').buttons[0].action, { action: 'closeAppAdd' }, { action: 'closeAppAdd' }, back] });
-    assert.deepEqual(calls.filter((c) => c[0] === 'closeApp'), [['closeApp', 'Docker', false], ['closeApp', 'Notion', true]]);
+    assert.deepEqual(own.filter((row) => row.type === 'item').map((row) => [row.title, row.detail, row.buttons[0].checked]),
+        [['Musik & Co', 'Offen · 1,6 GB', false], ['Notizen', 'Offen · 200 MB', true], ['Docker', 'Nicht offen', true]]);
+    assert.ok(!localDevWith({ closeApps: null }).some((row) => row.text === 'Beim Start schließen'));
+    const calls = flowRun({ state: STATE({ closeApps }), pickApps: [null, [['Karten', true], ['Docker', false]]],
+        dashboard: [own.find((row) => row.title === 'Notizen').buttons[0].action, { action: 'closeAppsPick' }, { action: 'closeAppsPick' }, back] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'closeApp'), [['closeApp', 'Notizen', false], ['closeApp', 'Karten', true], ['closeApp', 'Docker', false]]);
     const out = JSON.parse(widgets(`
-        let reply;
-        const app = { chooseFile: () => { if (!reply) { const e = new Error('x'); e.errorNumber = -128; throw e; } return reply; }, doShellScript: (command) => command };
-        const ui = nativeUi(app), names = ['/Applications/Musik & Co.app/', '/Applications/Docker.app', ''].map((path) => { reply = path; return ui.pickApp(); });
-        return JSON.stringify({ names, command: makeBackend(app, 'py', 'core').closeApp("Musik's", false) });`));
-    assert.deepEqual(out, { names: ['Musik & Co', 'Docker', null], command: "'py' 'core' 'local-close-app' 'Musik'\\''s' 'off'" });
+        const ui = nativeUi({}), apps = ${JSON.stringify(closeApps)};
+        response = FIRST; const picked = ui.pickApps(apps);
+        response = FIRST + 1; const cancelled = ui.pickApps(apps);
+        return JSON.stringify({ picked, cancelled, shown, command: makeBackend({ doShellScript: (text) => text }, 'py', 'core').closeApp("Musik's", false) });`, `
+        let response, shown;
+        function scriptedPresent(alert, built) {
+            shown = built.boxes.map((box) => [ObjC.unwrap(box.title), Number(box.state)]);
+            built.boxes[0].state = 0; built.boxes[1].state = 1;
+            return response;
+        }`));
+    assert.deepEqual(out.shown, [['Docker', 1], ['Karten', 0], ['Musik & Co (Offen · 1,6 GB)', 0], ['Notizen (Offen · 200 MB)', 1]]);
+    assert.deepEqual([out.picked, out.cancelled], [[['Docker', false], ['Karten', true]], null]);
+    assert.equal(out.command, "'py' 'core' 'local-close-app' 'Musik'\\''s' 'off'");
 });
 
 test('Local Dev zeigt gespeicherte Kombinationen; ein noch nicht geladenes Modell wird vorher gesagt', () => {

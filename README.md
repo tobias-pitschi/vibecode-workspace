@@ -729,7 +729,8 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
   LM Studio und Hugging Face stehen auch dann da, wenn das Programm nicht mehr installiert ist. **Entfernen…** fragt zuerst und löscht das
   Modell von der Platte. Ist Ollama oder Magnitude dabei geschlossen, startet VibeCode den Dienst kurz und beendet ihn wieder.
 - **Beim Start schließen:** Kästchen legen fest, welche Apps Local Dev vor dem Start schließt, damit das Modell mehr Arbeitsspeicher hat; beim
-  Stoppen öffnet es sie wieder. **App hinzufügen…** nimmt jede App außer Finder, Terminal und VS Code. Beendet Local Dev Docker, enden auch
+  Stoppen öffnet es sie wieder. Die Liste zeigt offene Apps mit ihrem Speicherbedarf und alle angehakten, **Alle Apps…** jede App auf
+  diesem Mac außer Finder, Terminal und VS Code. Beendet Local Dev Docker, enden auch
   dessen Container.
 - **Kombinationen:** **Kombination anlegen…** speichert ein Paar aus Modell und CLI (aus derselben Liste wie **Einstellen…**, also nur
   zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Modell zeigt die Zeile

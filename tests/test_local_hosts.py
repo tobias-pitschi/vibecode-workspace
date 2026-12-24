@@ -447,19 +447,43 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         self.assertEqual(self.log.read_text(), f'models rm {MODEL} --json\n')
         self.assertIn('Unbekannter Modellordner', self.run_hosts('remove-model', 'anders', 'a:1b').stderr)
 
-    def test_apps_to_close_are_listed_switched_and_added_without_touching_the_rest(self):
-        apps = lambda: {app['name']: app['close'] for app in json.loads(self.run_hosts('list').stdout)['apps']}
+    def test_apps_are_found_on_this_mac_with_their_memory(self):
+        for path in ('Applications/Anki.app', 'Applications/Suite/Zeichnen.app', 'Applications/Anki.app/Inner.app', 'System/Applications/Mail.app',
+                     'System/Applications/Utilities/Terminal.app'):
+            (self.system / path).mkdir(parents=True)
+        (self.home / 'Applications/Eigene App.app').mkdir(parents=True)
+        own = os.getpid()                                                      # stands for a helper of Anki; the others do not exist
+        self.program(self.bin / 'lsappinfo', """#!/bin/sh
+echo ' 1) "Anki" ASN:0x0-0x1: '; echo '    pid = 999910 token=[x] type="Foreground" flavor=3'
+echo '    pid = 999912 token=[x] type="BackgroundOnly" flavor=3'; echo '    pid = 999914 token=[x] type="Foreground" flavor=3'
+""")
+        self.program(self.bin / 'ps', f"""#!/bin/sh
+echo '999910 /Applications/Anki.app/Contents/MacOS/Anki'
+echo ' {own} /Applications/Anki.app/Contents/Frameworks/Helper Tool.app/Contents/MacOS/Helper Tool'
+echo '999912 /System/Applications/Mail.app/Contents/MacOS/Mail'
+echo '999913 /usr/sbin/cron'
+echo '999914 /Users/example/Applications/Eigene App.app/Contents/MacOS/Eigene App'
+""")
         self.write_config({})
-        self.assertEqual(apps(), {})
+        self.config.write_text(json.dumps(dict(self.providers(), memory_management={'close_apps_on_start': ['Mail', 'Weg']})), encoding='utf-8')
+        result = self.run_hosts('apps')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        apps = json.loads(result.stdout)
+        self.assertGreater(apps[0]['memory'], 2 ** 20)
+        self.assertEqual([(*tuple(app.values())[:3], app['memory'] if app['name'] != 'Anki' else 1) for app in apps], [
+            ('Anki', False, True, 1), ('Eigene App', False, True, 0), ('Mail', True, False, 0), ('Weg', True, False, 0), ('Zeichnen', False, False, 0)])
+
+    def test_apps_to_close_are_switched_without_touching_the_rest(self):
+        self.write_config({})
         data = dict(self.providers(), memory_management={'enabled': False, 'close_apps_on_start': ['Mail'], 'app_choices': ['Notion'], 'restore_apps_on_stop': True})
         self.config.write_text(json.dumps(data), encoding='utf-8')
-        self.assertEqual(apps(), {'Mail': False, 'Notion': False})                             # switched off as a whole
-        self.assertEqual(self.run_hosts('close-app', 'Docker', 'on').returncode, 0)
-        self.assertEqual(apps(), {'Docker': True, 'Mail': False, 'Notion': False})
-        self.assertEqual(self.run_hosts('close-app', 'Docker', 'off').returncode, 0)
-        self.assertEqual(apps(), {'Docker': False, 'Mail': False, 'Notion': False})
+        closed = lambda: [self.providers()['memory_management'][key] for key in ('enabled', 'close_apps_on_start')]
+        for name, value, expected in (('Docker', 'on', [True, ['Docker']]), ('Anki', 'on', [True, ['Docker', 'Anki']]),      # Mail was off: `enabled` was false
+                                      ('Docker', 'off', [True, ['Anki']]), ('Anki', 'off', [False, []])):
+            self.assertEqual(self.run_hosts('close-app', name, value).returncode, 0)
+            self.assertEqual(closed(), expected)
         after = self.providers()
-        self.assertEqual(after['memory_management'], {'enabled': False, 'close_apps_on_start': [], 'app_choices': ['Docker', 'Mail', 'Notion'], 'restore_apps_on_stop': True})
+        self.assertEqual(after['memory_management'], {'enabled': False, 'close_apps_on_start': [], 'app_choices': ['Notion'], 'restore_apps_on_stop': True})
         self.assertEqual({k: v for k, v in after.items() if k != 'memory_management'}, {k: v for k, v in data.items() if k != 'memory_management'})
         for name, value, message in (('Terminal', 'on', 'bleibt offen'), ('a/b', 'on', 'Ungültiger'), ('a\nb', 'on', 'Ungültiger'), ('', 'on', 'Ungültiger'), ('Mail', 'x', 'on|off')):
             result = self.run_hosts('close-app', name, value)

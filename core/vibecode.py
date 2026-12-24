@@ -749,6 +749,17 @@ def host_action(action, host_id, model=None):
     return f'Terminal geöffnet. {HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.'
 
 
+def close_apps():
+    """The apps on this Mac for the Local Dev tab: [{'name', 'close', 'running', 'memory'}], or None if they cannot be read."""
+    if 'local-hosts' not in {e['id'] for e in module_entries()}:
+        return None
+    try:
+        data = json.loads(call_module('local-hosts', ['apps'], timeout=30)['out'])
+        return data if isinstance(data, list) else None
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def close_app(name, value):
     """Whether Local Dev closes this app before a start. The module checks the name and owns the file."""
     result = call_module('local-hosts', ['close-app', name, value], timeout=15)
@@ -1446,6 +1457,7 @@ def state():
     with ThreadPoolExecutor(max_workers=4) as pool:      # Modulstatus parallel: das Fenster soll zügig öffnen
         tailscale = pool.submit(tailscale_info)
         hosts = pool.submit(host_software)
+        apps = pool.submit(close_apps)
         statuses = list(pool.map(entry_status, menu))
     ssh = ssh_state()
     return {
@@ -1464,6 +1476,7 @@ def state():
                      'codexAutoResume': codex_auto_resume_state()},
         'tailscale': tailscale.result(),
         'hostSoftware': hosts.result(),
+        'closeApps': apps.result(),
         'combos': combos_state(),
     }
 
