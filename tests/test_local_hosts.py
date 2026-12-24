@@ -447,6 +447,25 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         self.assertEqual(self.log.read_text(), f'models rm {MODEL} --json\n')
         self.assertIn('Unbekannter Modellordner', self.run_hosts('remove-model', 'anders', 'a:1b').stderr)
 
+    def test_apps_to_close_are_listed_switched_and_added_without_touching_the_rest(self):
+        apps = lambda: {app['name']: app['close'] for app in json.loads(self.run_hosts('list').stdout)['apps']}
+        self.write_config({})
+        self.assertEqual(apps(), {})
+        data = dict(self.providers(), memory_management={'enabled': False, 'close_apps_on_start': ['Mail'], 'app_choices': ['Notion'], 'restore_apps_on_stop': True})
+        self.config.write_text(json.dumps(data), encoding='utf-8')
+        self.assertEqual(apps(), {'Mail': False, 'Notion': False})                             # switched off as a whole
+        self.assertEqual(self.run_hosts('close-app', 'Docker', 'on').returncode, 0)
+        self.assertEqual(apps(), {'Docker': True, 'Mail': False, 'Notion': False})
+        self.assertEqual(self.run_hosts('close-app', 'Docker', 'off').returncode, 0)
+        self.assertEqual(apps(), {'Docker': False, 'Mail': False, 'Notion': False})
+        after = self.providers()
+        self.assertEqual(after['memory_management'], {'enabled': False, 'close_apps_on_start': [], 'app_choices': ['Docker', 'Mail', 'Notion'], 'restore_apps_on_stop': True})
+        self.assertEqual({k: v for k, v in after.items() if k != 'memory_management'}, {k: v for k, v in data.items() if k != 'memory_management'})
+        for name, value, message in (('Terminal', 'on', 'bleibt offen'), ('a/b', 'on', 'Ungültiger'), ('a\nb', 'on', 'Ungültiger'), ('', 'on', 'Ungültiger'), ('Mail', 'x', 'on|off')):
+            result = self.run_hosts('close-app', name, value)
+            self.assertEqual((result.returncode, message in result.stderr), (1, True), result.stderr)
+        self.assertEqual(self.providers(), after)
+
     def test_files_that_only_speed_up_a_model_are_not_offered_as_models(self):
         hub = self.home / '.magnitude/models/hub'
         for path in ('models--example--tiny-MTP-GGUF/snapshots/a/Q4/tiny-Q4.gguf', 'models--example--tiny-MTP-GGUF/snapshots/a/mmproj-tiny.gguf',

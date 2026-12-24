@@ -157,7 +157,7 @@ Alle Details können in `local-dev/local-ai.json` angepasst werden. Oben stehen 
 }
 ```
 
-Die automatische Speicherfreigabe ist ebenfalls konfigurierbar:
+Welche Apps der Start schließt, legst du im Fenster fest: **Local Dev → Beim Start schließen**. Gespeichert wird es hier:
 
 ```json
 {

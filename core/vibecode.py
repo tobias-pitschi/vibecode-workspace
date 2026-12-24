@@ -24,7 +24,7 @@ LAUNCHER = REPO / 'workspaces' / 'VibeCode Workspace.command'
 NAME_MAX = 60
 ENTRY_ID = re.compile(r'[a-z][a-z0-9-]*')
 RESERVED = {'run', 'start', 'list', 'save', 'delete', 'open', 'shortcuts', 'projects',
-            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-remote', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'host-software', 'combos'}
+            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-remote', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'local-close-app', 'tailscale', 'host-software', 'combos'}
 # Everything the window may trigger over SSH. Fixed on purpose: no arbitrary commands.
 SSH_ACTIONS = ('share', 'share-wake', 'share-recheck', 'join', 'allow-check', 'allow',
                'tailnet', 'invite', 'inbox', 'accept', 'grant-check', 'grant', 'revoke', 'forget')
@@ -747,6 +747,14 @@ def host_action(action, host_id, model=None):
         return result['out'].splitlines()[-1]                           # Magnitude may report its start before it
     open_in_terminal(entry_argv(entries['local-hosts'], [action, *target]))
     return f'Terminal geöffnet. {HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.'
+
+
+def close_app(name, value):
+    """Whether Local Dev closes this app before a start. The module checks the name and owns the file."""
+    result = call_module('local-hosts', ['close-app', name, value], timeout=15)
+    if result['code']:
+        raise ValueError(re.sub(r'^×\s*', '', result['err'] or result['out'] or f'Status {result["code"]}'))
+    return result['out']
 
 
 def settings_state():
@@ -1494,7 +1502,8 @@ def usage(entries):
              '  vibecode save … [--local-dev-provider P --local-dev-model M --local-dev-framework F | --no-local-dev]',
              '  vibecode local-options        startbare Local-Dev-Kombinationen (JSON)',
              '  vibecode local-settings       alle Kombinationen und die gespeicherte Vorauswahl (JSON)',
-             '  vibecode local-default --provider P --model M --framework F   Local-Dev-Vorauswahl speichern']
+             '  vibecode local-default --provider P --model M --framework F   Local-Dev-Vorauswahl speichern',
+             '  vibecode local-close-app APP on|off   App beim Start von Local Dev schließen (und beim Stoppen wieder öffnen)']
     lines += [f'  vibecode {e["id"]:<24}{e["title"]}' for e in entries]
     return '\n'.join(lines)
 
@@ -1548,6 +1557,11 @@ def main(argv):
         else:
             items = combo_action(options.action, {key: getattr(options, key) for key in LOCAL_DEV_KEYS})
             print(json.dumps(items, ensure_ascii=False))
+        return 0
+    if command == 'local-close-app':
+        if len(rest) != 2:
+            raise ValueError('Aufruf: vibecode local-close-app APP on|off')
+        print(close_app(*rest))
         return 0
     if command == 'host-software':
         if len(rest) not in (2, 3):

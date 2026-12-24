@@ -110,6 +110,7 @@ const ui = {
     confirmMovePreset: (label, target) => { calls.push(['confirmMovePreset', label, target]); return next('confirmMovePreset'); },
     confirmTailscale: (kind) => { calls.push(['confirmTailscale', kind]); return next('confirmTailscale'); },
     confirmModelRemove: (name, store) => { calls.push(['confirmModelRemove', name, ...(store ? [store] : [])]); return next('confirmModelRemove'); },
+    pickApp: () => { calls.push(['pickApp']); return next('pickApp'); },
     askModel: (host) => { calls.push(['askModel', host.id]); return next('askModel'); },
     confirmHostInstall: (host) => { calls.push(['confirmHostInstall', host.id]); return next('confirmHostInstall'); },
     confirmHostRemove: (host) => { calls.push(['confirmHostRemove', host.id]); return next('confirmHostRemove'); },
@@ -152,6 +153,7 @@ const backend = {
     sshOpen: (kind, name) => calls.push(['sshOpen', kind, name || null]),
     tailscale: (...args) => { calls.push(['tailscale', ...args]); const answer = next('tailscaleResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     combo: (action, value) => { calls.push(['combo', action, value]); const answer = next('comboResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
+    closeApp: (name, close) => { calls.push(['closeApp', name, close]); },
     host: (action, id, model) => { calls.push(['host', action, id, ...(model ? [model] : [])]); const answer = next('hostResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     ssh: (action, line) => { calls.push(['ssh', action, line === undefined ? null : line]); return next('sshResults'); },
 };
@@ -981,6 +983,23 @@ function run() {
 // ------------------------------------------------------------------ Kombinationen aus Modell und CLI
 
 const COMBO = (model, framework = 'opencode', provider = 'ollama') => ({ provider, model, framework });
+
+test('Beim Start schließen: ein Kästchen je App, der Klick kehrt es um, Hinzufügen fragt nach der App', () => {
+    const apps = [{ name: 'Docker', close: true }, { name: 'Musik & Co', close: false }];
+    const rows = localDevWith({ hostSoftware: { available: true, hosts: [], models: [], apps } });
+    const own = rows.slice(rows.findIndex((row) => row.text === 'Beim Start schließen'));
+    assert.deepEqual(own.filter((row) => row.type === 'item').map((row) => [row.title, row.buttons[0].checkbox, row.buttons[0].checked, row.buttons[0].action.close]),
+        [['Docker', true, true, false], ['Musik & Co', true, false, true]]);
+    const calls = flowRun({ state: STATE(), pickApp: [null, 'Notion'],
+        dashboard: [own.find((row) => row.title === 'Docker').buttons[0].action, { action: 'closeAppAdd' }, { action: 'closeAppAdd' }, back] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'closeApp'), [['closeApp', 'Docker', false], ['closeApp', 'Notion', true]]);
+    const out = JSON.parse(widgets(`
+        let reply;
+        const app = { chooseFile: () => { if (!reply) { const e = new Error('x'); e.errorNumber = -128; throw e; } return reply; }, doShellScript: (command) => command };
+        const ui = nativeUi(app), names = ['/Applications/Musik & Co.app/', '/Applications/Docker.app', ''].map((path) => { reply = path; return ui.pickApp(); });
+        return JSON.stringify({ names, command: makeBackend(app, 'py', 'core').closeApp("Musik's", false) });`));
+    assert.deepEqual(out, { names: ['Musik & Co', 'Docker', null], command: "'py' 'core' 'local-close-app' 'Musik'\\''s' 'off'" });
+});
 
 test('Local Dev zeigt gespeicherte Kombinationen; ein noch nicht geladenes Modell wird vorher gesagt', () => {
     const hosts = [HOST({ id: 'ollama', name: 'Ollama', models: ['qwen2.5-coder:7b'] })];

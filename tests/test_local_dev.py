@@ -1103,7 +1103,10 @@ echo '<tool_call><function=name></think>' > '{snapshot}/chat_template.jinja'
 
     def test_setup_never_offers_the_model_of_the_previous_provider(self):
         with tempfile.TemporaryDirectory() as temp:
-            config = self.write_config(Path(temp))
+            def unreachable_magnitude(data):      # a Magnitude running on this Mac would name its own model
+                data["providers"]["magnitude"].update(base_url="http://127.0.0.1:9/v1", health_url="http://127.0.0.1:9/health")
+
+            config = self.write_config(Path(temp), unreachable_magnitude)
             before = config.read_text()
 
             result = self.run_launcher(config, "--setup", input_text="2\n\n\n", extra_environment={"HOME": temp})      # Magnitude, ohne Modell

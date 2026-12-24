@@ -11,6 +11,7 @@
     hosts.py models ID             downloaded model names, one per line (reads files only)
     hosts.py pull ID NAME          download a model and wait for it; NAME may be the link to its page
     hosts.py remove-model STORE NAME   delete a downloaded model; STORE is magnitude, ollama, lmstudio or huggingface (shared by MLX-LM, vLLM and others)
+    hosts.py close-app NAME on|off   close this app before a start (or stop doing so); a new name is added to the choices
     hosts.py serve lmstudio PORT   run LM Studio's server in the foreground, for launcher.zsh
     hosts.py load lmstudio NAME CONTEXT   load a model into the running LM Studio under exactly this name, for launcher.zsh
 
@@ -46,6 +47,9 @@ POLL = float(os.environ.get('LOCAL_DEV_HOSTS_POLL_SECONDS') or 2)
 GONE_TIMEOUT = 15 * POLL            # a server that is starting or busy with a big model may miss some checks
 # Passed as one argument, never through a shell: no leading "-", no spaces or control characters.
 MODEL = re.compile(r'[A-Za-z0-9][!-~]{0,300}')
+# As in Finder. Handed to osascript as one argument.
+APP_NAME = re.compile(r'[^\x00-\x1f\x7f/]{1,100}')
+KEEP_OPEN = ('Finder', 'Terminal', 'Visual Studio Code')
 HUB_MODEL = re.compile(r'[A-Za-z0-9][\w.-]*/[\w.-]+', re.ASCII)
 # Files next to a model that are not a model: image input, drafters, and every part of a split model except the first.
 NOT_A_MODEL = re.compile(r'mmproj|draft|dflash|lilicorr|(?:^|/)mtp-|-(?!0*1-of-)\d+-of-\d+\.gguf$', re.IGNORECASE)
@@ -222,7 +226,8 @@ def listing():
                 'installed': installed, 'configured': configured(host), 'blocked': blocked(host),
                 'removes': [text for text, _, _ in removal(host)], 'keeps': host['keeps'], 'models': downloaded_models(host), 'hint': host['hint']}
         result.append(item)
-    return {'available': True, 'hosts': result, 'models': model_details()}
+    offered, closed = app_lists(models.read_json(models.config_path()) or {})
+    return {'available': True, 'hosts': result, 'models': model_details(), 'apps': [{'name': name, 'close': name in closed} for name in offered]}
 
 
 def add(host):
@@ -230,10 +235,20 @@ def add(host):
     path = models.config_path().resolve()
     if configured(host):
         return f'{host["name"]} steht bereits in Local Dev.'
+    data = readable_config(path)
+    data['providers'][host['id']] = models.read_json(HERE / 'local-ai.example.json')['providers'][host['id']]
+    save_config(path, data)
+    return f'{host["name"]} steht jetzt in Local Dev.'
+
+
+def readable_config(path):
     data = models.read_json(path)
     if data is None or not isinstance(data.get('providers'), dict):
         raise ValueError('Die Local-Dev-Konfiguration ist nicht lesbar. Öffne Local Dev und richte es neu ein.')
-    data['providers'][host['id']] = models.read_json(HERE / 'local-ai.example.json')['providers'][host['id']]
+    return data
+
+
+def save_config(path, data):
     handle, temporary = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
     try:
         with os.fdopen(handle, 'w', encoding='utf-8') as file:
@@ -243,7 +258,33 @@ def add(host):
     except BaseException:
         os.unlink(temporary)
         raise
-    return f'{host["name"]} steht jetzt in Local Dev.'
+
+
+# --- Apps that launcher.zsh closes before a start to free memory, and opens again after the stop. -------------------------------
+
+def app_lists(data):
+    """(names offered, names that are closed). `enabled: false` closes none of them, whatever the list says."""
+    memory = data.get('memory_management')
+    memory = memory if isinstance(memory, dict) else {}
+    offered, closed = ([name for name in memory.get(key) or [] if isinstance(name, str) and name] for key in ('app_choices', 'close_apps_on_start'))
+    return sorted({*offered, *closed}, key=str.casefold), closed if memory.get('enabled', True) else []
+
+
+def close_app(name, value):
+    if value not in ('on', 'off'):
+        raise ValueError('Aufruf: hosts.py close-app NAME on|off')
+    if not APP_NAME.fullmatch(name):
+        raise ValueError('Ungültiger App-Name.')
+    if value == 'on' and name in KEEP_OPEN:
+        raise ValueError(f'„{name}“ bleibt offen: Local Dev läuft selbst darin oder braucht es.')
+    path = models.config_path().resolve()
+    data = readable_config(path)
+    offered, closed = app_lists(data)
+    closed = [app for app in closed if app != name] + ([name] if value == 'on' else [])
+    data['memory_management'] = dict(data.get('memory_management') or {}, enabled=bool(closed), close_apps_on_start=closed,
+                                     app_choices=sorted({*offered, name}, key=str.casefold))
+    save_config(path, data)
+    return f'„{name}“ wird beim Start ' + ('geschlossen.' if value == 'on' else 'nicht mehr geschlossen.')
 
 
 def run_script(url, arguments):
@@ -699,6 +740,8 @@ def main(argv):
             print(json.dumps(listing(), ensure_ascii=False))
         elif command == 'remove-model' and len(argv) == 3:
             print(remove_model(host_id, name))
+        elif command == 'close-app' and len(argv) == 3:
+            print(close_app(host_id, name))
         elif len(argv) == 2 and command in ('check', 'install', 'check-remove', 'remove', 'add', 'executable', 'models') \
                 or len(argv) == 3 and command in ('check', 'pull') \
                 or argv[:2] == ['serve', 'lmstudio'] and len(argv) == 3 or argv[:2] == ['load', 'lmstudio'] and len(argv) == 4:
@@ -734,7 +777,7 @@ def main(argv):
                 pull(host, name)
         else:
             print('Aufruf: hosts.py list | check ID [NAME] | install ID | check-remove ID | remove ID | add ID | executable ID | models ID | '
-                  'pull ID NAME | remove-model STORE NAME | serve lmstudio PORT | load lmstudio NAME CONTEXT', file=sys.stderr)
+                  'pull ID NAME | remove-model STORE NAME | close-app NAME on|off | serve lmstudio PORT | load lmstudio NAME CONTEXT', file=sys.stderr)
             return 2
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f'\n× {exc}' if command in ('install', 'remove', 'pull') else f'× {exc}', file=sys.stderr)

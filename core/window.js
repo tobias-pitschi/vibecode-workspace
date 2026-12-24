@@ -80,6 +80,7 @@ function makeBackend(app, python, core) {
         // LLM-Runtimes: "install", "remove" und "pull" öffnen ein Terminal, "add" trägt nur das Profil ein, "remove-model" löscht ein
         // Modell sofort (id ist dann sein Ordner). Antwort ist Text.
         host: (action, id, model) => call("host-software", action, id, ...(model ? [model] : [])),
+        closeApp: (name, close) => call("local-close-app", name, close ? "on" : "off"),
         // Gespeicherte Kombinationen (Anbieter, Modell, CLI): "add" oder "remove"; Antwort ist die neue Liste.
         combo: (action, value) => JSON.parse(call("combos", action, `--provider=${value.provider}`, `--model=${value.model}`,
             `--framework=${value.framework}`)),
@@ -616,6 +617,14 @@ function perform(ui, backend, state, choice) {
     case "modelRemove":
         if (ui.confirmModelRemove(choice.model.name, choice.model.store)) ui.info(backend.host("remove-model", choice.model.store, choice.model.name));
         return false;
+    case "closeApp":
+        backend.closeApp(choice.name, choice.close);
+        return false;
+    case "closeAppAdd": {
+        const name = ui.pickApp();
+        if (name) backend.closeApp(name, true);
+        return false;
+    }
     case "openUrl":
         if (typeof choice.url === "string" && /^https?:\/\//.test(choice.url)) ui.openUrl(choice.url);
         return false;
@@ -1197,11 +1206,23 @@ function comboRows(state) {
     return rows;
 }
 
+// Apps, die der Start für mehr Arbeitsspeicher schließt. Eine Einstellung, kein Zustand: Kästchen statt Punkt.
+function closeAppRows(software) {
+    if (!software || !software.apps) return [];
+    return [
+        { type: "section", text: "Beim Start schließen" },
+        { type: "note", text: "Gibt dem Modell mehr Arbeitsspeicher. Beim Stoppen öffnet Local Dev diese Apps wieder." },
+        ...software.apps.map((app) => ({ type: "item", title: app.name, detail: "", level: "none",
+            buttons: [{ label: "Schließen", checkbox: true, checked: app.close, action: { action: "closeApp", name: app.name, close: !app.close } }] })),
+        { type: "footer", buttons: [{ label: "App hinzufügen…", action: { action: "closeAppAdd" } }] },
+    ];
+}
+
 function localDevRows(state) {
     const local = state.entries.find((entry) => entry.id === "local");
     return local
         ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...hostRows(state.hostSoftware), ...modelRows(state.hostSoftware),
-            ...comboRows(state)]
+            ...comboRows(state), ...closeAppRows(state.hostSoftware)]
         : [{ type: "note", text: "Das Local-Dev-Modul ist nicht verfügbar." }];
 }
 
@@ -1974,6 +1995,16 @@ function nativeUi(app, python, core) {
                     withPrompt: "Ordner wählen, in dem Repositories gesucht werden sollen", multipleSelectionsAllowed: true,
                 });
                 return (Array.isArray(chosen) ? chosen : [chosen]).map((item) => String(item));
+            } catch (error) {
+                if (error.errorNumber === -128) return null;
+                throw error;
+            }
+        },
+        pickApp() {
+            try {
+                const chosen = String(app.chooseFile({ withPrompt: "App wählen, die Local Dev beim Start schließen soll",
+                    ofType: ["com.apple.application-bundle"], defaultLocation: Path("/Applications") }));
+                return chosen.replace(/\/+$/, "").split("/").pop().replace(/\.app$/, "");
             } catch (error) {
                 if (error.errorNumber === -128) return null;
                 throw error;
