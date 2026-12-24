@@ -1805,8 +1805,7 @@ model_ids_for_provider() {
     local profile="$1"
     local type="$($JQ_BIN -r --arg id "$profile" '.providers[$id].type' "$CONFIG_FILE")"
     if [[ "$type" == ollama ]]; then
-        # Dieselben installierten Modelle wie im Fenster, ohne Download-Vorschläge.
-        python3 "$LOCAL_DEV_DIR/models.py" list | "$JQ_BIN" -r '.models[]?.name'
+        python3 "$LOCAL_DEV_DIR/hosts.py" models ollama
         return
     fi
     local start="$($JQ_BIN -r --arg id "$profile" '.providers[$id].start_command[0] // empty' "$CONFIG_FILE")"

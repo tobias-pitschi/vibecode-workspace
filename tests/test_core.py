@@ -44,10 +44,7 @@ class CoreTests(unittest.TestCase):
         autostart = patch.object(core, 'tailscale_autostart')
         self.autostart = autostart.start()
         self.addCleanup(autostart.stop)
-        # Auch die Ollama-Modelle liest kein Test aus dem echten Home: ein eigener Test prüft die echte Funktion mit Wegwerf-Ordnern.
-        models = patch.object(core, 'ollama_models', return_value={'available': False})
-        models.start()
-        self.addCleanup(models.stop)
+        # Auch die LLM-Runtimes und ihre Modelle liest kein Test aus dem echten Home.
         hosts = patch.object(core, 'host_software', return_value={'available': False})
         hosts.start()
         self.addCleanup(hosts.stop)
@@ -280,7 +277,7 @@ class CoreTests(unittest.TestCase):
 
     def test_repository_modules_register_themselves(self):
         entries = {e['id']: e for e in core.module_entries()}
-        self.assertEqual(set(entries), {'launch', 'setup', 'preset-store', 'search-folders', 'hosts', 'remote', 'local', 'local-models', 'local-hosts'})
+        self.assertEqual(set(entries), {'launch', 'setup', 'preset-store', 'search-folders', 'hosts', 'remote', 'local', 'local-hosts'})
         self.assertFalse(entries['hosts'].get('menu'))        # Hilfseintrag, kein Menüpunkt
         argv = core.entry_argv(entries['remote'], ['ssh', 'share'])
         self.assertEqual(argv[0], 'python3')
@@ -2153,14 +2150,14 @@ class LlmRuntimeTests(unittest.TestCase):
             self.assertEqual(core.host_software(), {'available': False})
 
     def test_install_remove_and_pull_open_a_terminal_with_the_id_only_and_only_after_the_check(self):
-        for action, check in (('install', 'check'), ('remove', 'check-remove'), ('pull', 'check')):
+        for action, check in (('install', 'check'), ('remove', 'check-remove')):
             with patch.object(core, 'call_module', return_value={'code': 0, 'out': 'ok', 'err': ''}) as call, \
                     patch.object(core, 'open_in_terminal') as terminal:
                 self.assertIn('Terminal geöffnet', core.host_action(action, 'magnitude'))
             call.assert_called_once_with('local-hosts', [check, 'magnitude'], timeout=15)
             self.assertEqual(terminal.call_args.args[0], ['python3', str(ROOT / 'local-dev' / 'hosts.py'), action, 'magnitude'])
         with patch.object(core, 'call_module', return_value={'code': 0, 'out': 'ok', 'err': ''}) as call, patch.object(core, 'open_in_terminal') as terminal:
-            self.assertIn('„example/tiny“ geladen', core.host_action('pull', 'vllm', 'example/tiny'))
+            self.assertIn('Dort wird das Modell geladen.', core.host_action('pull', 'vllm', 'example/tiny'))
             call.assert_called_once_with('local-hosts', ['check', 'vllm', 'example/tiny'], timeout=15)
             self.assertEqual(terminal.call_args.args[0][2:], ['pull', 'vllm', 'example/tiny'])
         with patch.object(core, 'open_in_terminal') as terminal:
@@ -2170,8 +2167,9 @@ class LlmRuntimeTests(unittest.TestCase):
             with patch.object(core, 'call_module', return_value={'code': 1, 'out': '', 'err': '× Ungültiger Modellname.'}):
                 with self.assertRaisesRegex(ValueError, '^Ungültiger Modellname'):
                     core.host_action('pull', 'vllm', '-x')
-            with self.assertRaisesRegex(ValueError, 'Unbekannte Host-Aktion'):
-                core.host_action('remove', 'magnitude', 'x')
+            for call in (('remove', 'magnitude', 'x'), ('pull', 'magnitude'), ('remove-model', 'magnitude', '')):
+                with self.assertRaisesRegex(ValueError, 'Einen Modellnamen brauchen'):
+                    core.host_action(*call)
             for action in ('install', 'remove'):
                 with self.assertRaisesRegex(ValueError, 'Unbekannte LLM-Runtime'):
                     core.host_action(action, 'https://example.invalid/x.sh')
@@ -2181,78 +2179,23 @@ class LlmRuntimeTests(unittest.TestCase):
                 self.assertEqual(core.host_action('add', 'magnitude'), 'Magnitude steht jetzt in Local Dev.')
         terminal.assert_not_called()
 
-
-class OllamaModelTests(unittest.TestCase):
-    """The Ollama part of the Local Dev tab against throwaway folders and a fake `ollama`; never the real one."""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix='vibecode-ollama-'))
-        self.addCleanup(lambda: subprocess.run(['/bin/rm', '-rf', str(self.tmp)]))
-        self.log = self.tmp / 'calls.log'
-        fake = self.tmp / 'ollama'
-        fake.write_text('#!/bin/sh\necho "$*" >> "$FAKE_LOG"\n[ -n "$FAKE_FAIL" ] && { echo "$FAKE_FAIL" >&2; exit 1; }\nexit 0\n')
+    def test_an_ollama_model_is_listed_and_removed_through_the_real_module(self):
+        tmp = Path(tempfile.mkdtemp(prefix='vibecode-ollama-'))
+        self.addCleanup(lambda: subprocess.run(['/bin/rm', '-rf', str(tmp)]))
+        log, fake, config = tmp / 'calls.log', tmp / 'ollama', tmp / 'local-ai.json'
+        fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n')
         fake.chmod(0o755)
-        config = self.tmp / 'local-ai.json'
-        config.write_text(json.dumps({'providers': {'ollama': {'type': 'ollama', 'name': 'Ollama (lokal)', 'default_model': 'a:1b',
-                                                                'server_command': str(fake)}}}), encoding='utf-8')
-        manifest = self.tmp / 'models' / 'manifests' / 'registry.ollama.ai' / 'library' / 'b' / '2b'
+        config.write_text(json.dumps({'providers': {'ollama': {'type': 'ollama', 'server_command': str(fake)}}}), encoding='utf-8')
+        manifest = tmp / 'models/manifests/registry.ollama.ai/library/b/2b'
         manifest.parent.mkdir(parents=True)
         manifest.write_text(json.dumps({'config': {'size': 1}, 'layers': [{'size': 9}]}), encoding='utf-8')
-        env = patch.dict(os.environ, {'LOCAL_DEV_CONFIG_FILE': str(config), 'OLLAMA_MODELS': str(self.tmp / 'models'),
-                                      'FAKE_LOG': str(self.log), 'FAKE_FAIL': ''})
-        env.start()
-        self.addCleanup(env.stop)
-
-    def test_models_for_the_window_come_from_the_module(self):
-        found = core.ollama_models()
-        self.assertTrue(found['available'] and found['cli'])
-        self.assertEqual([(m['name'], m['size']) for m in found['models']], [('b:2b', 10)])
-        self.assertEqual(found['missing'][0], {'name': 'a:1b', 'why': 'eingestellt'})
-        self.assertFalse(self.log.exists())                                        # reading never starts ollama
-
-    def test_a_broken_module_answer_is_shown_as_a_message_not_as_a_crash(self):
-        with patch.object(core, 'call_module', return_value={'code': 1, 'out': '', 'err': '× Etwas ist kaputt'}):
-            self.assertEqual(core.ollama_models(), {'available': True, 'error': 'Ollama-Modelle: Etwas ist kaputt', 'models': [], 'missing': []})
-        with patch.object(core, 'call_module', return_value={'code': 0, 'out': '[1]', 'err': ''}):
-            self.assertIn('Ollama-Modelle:', core.ollama_models()['error'])
-        with patch.object(core, 'call_module', return_value={'code': 0, 'out': '{"available": true}', 'err': ''}):
-            self.assertIn('Ollama-Modelle:', core.ollama_models()['error'])
-        with patch.object(core, 'module_entries', return_value=[]):
-            self.assertEqual(core.ollama_models(), {'available': False})
-
-    def test_pull_opens_a_terminal_with_the_module_and_the_name_only_after_it_was_checked(self):
-        with patch.object(core, 'open_in_terminal') as terminal:
-            message = core.model_action('pull', 'qwen2.5-coder:7b')
-        argv = terminal.call_args.args[0]
-        self.assertEqual(argv[-2:], ['pull', 'qwen2.5-coder:7b'])
-        self.assertTrue(argv[-3].endswith('local-dev/models.py'))
-        self.assertIn('Terminal geöffnet', message)
-        for bad in ('-oProxyCommand=x', 'a b', '../x', 'x;rm'):
-            with patch.object(core, 'open_in_terminal') as terminal, self.assertRaisesRegex(ValueError, 'Ungültiger Modellname', msg=bad):
-                core.model_action('pull', bad)
-            terminal.assert_not_called()
-        self.assertFalse(self.log.exists())
-
-    def test_remove_runs_ollama_rm_and_reports_failures_readably(self):
-        self.assertEqual(core.model_action('remove', 'b:2b'), '„b:2b“ wurde entfernt.')
-        self.assertEqual(self.log.read_text().strip(), 'rm b:2b')
-        with self.assertRaisesRegex(ValueError, 'nicht installiert'):
-            core.model_action('remove', 'unbekannt:1b')
-        with patch.dict(os.environ, {'FAKE_FAIL': 'could not connect to ollama app'}), self.assertRaisesRegex(ValueError, 'could not connect'):
-            core.model_action('remove', 'b:2b')
-
-    def test_unknown_actions_and_empty_names_are_refused(self):
-        for action, name in (('push', 'b:2b'), ('remove', ''), ('remove', None), ('pull', '  ')):
-            with self.assertRaises(ValueError, msg=(action, name)):
-                core.model_action(action, name)
-
-    def test_command_line_models_pull_and_remove(self):
-        with patch.object(core, 'open_in_terminal'), redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(core.main(['models', 'pull', 'b:2b']), 0)
-        self.assertIn('Terminal geöffnet', out.getvalue())
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(core.main(['models', 'remove', 'b:2b']), 0)
-        self.assertIn('wurde entfernt', out.getvalue())
+        with patch.dict(os.environ, {'HOME': str(tmp), 'HF_HOME': '', 'LOCAL_DEV_SYSTEM_ROOT': str(tmp), 'LOCAL_DEV_STATE_DIR': str(tmp / 'state'),
+                                     'LOCAL_DEV_CONFIG_FILE': str(config), 'OLLAMA_MODELS': str(tmp / 'models')}):
+            self.assertEqual([(m['store'], m['runtime'], m['name'], m['size']) for m in core.host_software()['models']], [('ollama', 'Ollama', 'b:2b', 10)])
+            self.assertFalse(log.exists())                                         # reading never starts ollama
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(core.main(['host-software', 'remove-model', 'ollama', 'b:2b']), 0)
+        self.assertEqual((out.getvalue(), log.read_text()), ('„b:2b“ wurde entfernt.\n', 'rm b:2b\n'))
 
     def test_open_in_terminal_discards_osascript_tab_output(self):
         with patch.object(core.subprocess, 'run') as run_mock:

@@ -20,16 +20,12 @@ EXAMPLE = json.loads((ROOT / 'local-dev' / 'local-ai.example.json').read_text(en
 MODEL = 'hf:example/tiny-GGUF/tiny-Q4.gguf'
 
 # Answers `magnitude models … --json`. Each `list` moves the download one step on: not listed yet -> downloading -> optimizing -> installed.
-# `recommend` grows the way the real one does: nothing, the big model, then the small one.
 FAKE_MAGNITUDE = '''#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$2" in
-  recommend)
-    big='{"model":{"modelId":"hf:example/big-GGUF/big.gguf","storageBytes":33000000000,"presentation":{"displayName":"Big"}}}'
-    tiny='{"model":{"modelId":"MODEL","storageBytes":700000000,"presentation":{"displayName":"Tiny"}}}'
-    case "$(grep -c '^models recommend' "$FAKE_LOG")" in 1) echo '{"models":[]}' ;; 2) echo "{\\"models\\":[$big]}" ;; *) echo "{\\"models\\":[$big,$tiny]}" ;; esac ;;
   pull) case "$3" in
-      unknown/*) echo '{"error":{"message":"Repository not found."}}'; exit 1 ;;
+      unknown/*) echo '{"error":{"message":"Repository not found."}}' >&2; exit 1 ;;
+      *quants*) echo '{"error":{"message":"Name a version.","code":"invalid_model_reference"}}' >&2; exit 1 ;;
       many/*) echo '{"_tag":"HuggingFace"}' ;;
       *) echo '{"_tag":"HuggingFace","added":{"modelId":"MODEL"}}' ;;
     esac ;;
@@ -143,10 +139,10 @@ class HostsTests(unittest.TestCase):
     def installer(self, text):
         return str(self.program(self.tmp / 'installer.sh', text))
 
-    def run_hosts(self, *args, stdin='', **extra):
-        env = dict(os.environ, HOME=str(self.home), HF_HOME='', PATH=f'{self.bin}:/usr/bin:/bin', LOCAL_DEV_CONFIG_FILE=str(self.config),
+    def run_hosts(self, *args, **extra):
+        env = dict(os.environ, HOME=str(self.home), HF_HOME='', OLLAMA_MODELS='', PATH=f'{self.bin}:/usr/bin:/bin', LOCAL_DEV_CONFIG_FILE=str(self.config),
                    LOCAL_DEV_SYSTEM_ROOT=str(self.system), LOCAL_DEV_STATE_DIR=str(self.tmp / 'state'), FAKE_LOG=str(self.log), LOCAL_DEV_HOSTS_POLL_SECONDS='0.2', **dict({'FAKE_INSTALLER': '', 'FAKE_STATE': ''}, **extra))
-        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=40, env=env, input=stdin)
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=40, env=env, stdin=subprocess.DEVNULL)
 
     def listed(self, host_id='magnitude'):
         result = self.run_hosts('list')
@@ -168,8 +164,8 @@ class HostsTests(unittest.TestCase):
     def test_every_host_has_a_profile_in_the_example_and_unknown_ids_are_rejected(self):
         for host in json.loads((ROOT / 'local-dev' / 'hosts.json').read_text(encoding='utf-8'))['hosts']:
             self.assertIn(host['id'], EXAMPLE['providers'])
-        for command in ('check', 'install', 'check-remove', 'remove', 'add', 'pull', 'executable'):
-            result = self.run_hosts(command, '../x')
+        for command in ('check', 'install', 'check-remove', 'remove', 'add', 'executable', 'pull'):
+            result = self.run_hosts(command, '../x', *(['a/b'] if command == 'pull' else []))
             self.assertEqual(result.returncode, 1)
             self.assertIn('Unbekannte LLM-Runtime', result.stderr)
 
@@ -347,6 +343,19 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         for host_id in ('mlx-lm', 'vllm'):
             self.assertEqual(self.listed(host_id)['models'], ['example/mlx-4bit', 'example/sharded'])
 
+    def test_a_shared_model_names_who_runs_it_and_an_installed_runtime_leads_to_its_models(self):
+        for name in ('own', 'other'):
+            self.program(self.home / f'.cache/huggingface/hub/models--example--{name}/snapshots/abc/config.json', '{}')
+            self.program(self.home / f'.cache/huggingface/hub/models--example--{name}/snapshots/abc/model.safetensors', 'x')
+        self.write_config({'mlx': {'type': 'mlx', 'name': 'Meins', 'default_model': 'example/own'}, 'vllm': {'default_model': 'example/other'}, 'kaputt': 1})
+        runtimes = lambda: {name: model['runtime'] for name, model in self.stored().items()}
+        self.assertEqual(runtimes(), {'example/own': 'Meins', 'example/other': 'Hugging Face'})
+        self.assertEqual(self.listed('vllm')['homepage'], 'https://github.com/vllm-project/vllm-metal')
+        self.program(self.bin / 'mlx_lm.server', '#!/bin/sh\n')
+        self.program(self.home / '.venv-vllm-metal/bin/vllm', '#!/bin/sh\n')
+        self.assertEqual(runtimes(), {'example/own': 'Meins', 'example/other': 'MLX-LM, vLLM'})
+        self.assertEqual(self.listed('vllm')['homepage'], 'https://huggingface.co/mlx-community/models')
+
     def stored(self):
         result = self.run_hosts('list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -410,7 +419,7 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
             else:
                 self.program(folder / 'blobs/0000', 'x' * 500) if name == 'plain' else (folder / 'blobs/0000').symlink_to(blob)
                 (folder / 'snapshots/abc/model.safetensors').symlink_to(folder / 'blobs/0000')
-        self.assertEqual({name: (model['size'], model['partial'], model['storeName']) for name, model in self.stored().items()},
+        self.assertEqual({name: (model['size'], model['partial'], model['runtime']) for name, model in self.stored().items()},
                          {'example/shared': (1002, False, 'Hugging Face'), 'example/plain': (502, False, 'Hugging Face'), 'example/half': (12, True, 'Hugging Face')})
         for name in ('example/plain', 'example/half'):                                          # complete in their own folder: no runtime needed
             self.removed('huggingface', name)
@@ -436,9 +445,33 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         self.assertEqual(list(self.stored()), [MODEL])
         self.removed('magnitude', MODEL)
         self.assertEqual(self.log.read_text(), f'models rm {MODEL} --json\n')
-        self.assertIn('Unbekannter Modellordner', self.run_hosts('remove-model', 'ollama', 'a:1b').stderr)
+        self.assertIn('Unbekannter Modellordner', self.run_hosts('remove-model', 'anders', 'a:1b').stderr)
 
-    def test_links_to_hugging_face_count_as_model_names(self):
+    def test_a_link_to_a_page_about_a_model_counts_as_its_name(self):
+        hub = 'https://huggingface.co/example/tiny-GGUF'
+        cases = [
+            ('ollama', 'https://ollama.com/library/tiny:7b', 'tiny:7b'), ('ollama', 'https://ollama.com/library/tiny/tags', 'tiny'),
+            ('ollama', 'https://ollama.com/someone/tiny?x=1', 'someone/tiny'), ('ollama', 'ollama run tiny:7b', 'tiny:7b'),
+            ('ollama', 'https://ollama.com/library', None), ('ollama', hub, None),
+            ('lmstudio', 'https://lmstudio.ai/models/maker/tiny', 'maker/tiny'), ('lmstudio', 'https://lmstudio.ai/models/tiny/', 'tiny'),
+            ('lmstudio', hub, hub), ('lmstudio', 'https://lmstudio.ai/models', None), ('lmstudio', 'https://ollama.com/library/tiny', None),
+            ('magnitude', hub + '/blob/main/tiny-Q4.gguf?x=1', hub + '/blob/main/tiny-Q4.gguf?x=1'), ('magnitude', 'example/tiny-GGUF:Q4', 'example/tiny-GGUF:Q4'),
+            ('magnitude', MODEL, MODEL), ('magnitude', 'https://magnitude.dev/models/tiny', None),
+            ('vllm', hub + '/tree/main?x=1#top', 'example/tiny-GGUF'), ('vllm', 'https://huggingface.co/example', None), ('vllm', '', None)]
+        script = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import hosts
+def read(host, name):
+    try:
+        return hosts.model_name(hosts.host_by_id(host), name)
+    except ValueError as error:
+        assert 'zum Beispiel' in str(error)
+print(json.dumps([read(host, name) for host, name in json.loads(sys.argv[2])]))"""
+        result = subprocess.run([sys.executable, '-c', script, str(SCRIPT.parent), json.dumps([case[:2] for case in cases])], capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout or 'null'), [case[2] for case in cases], result.stderr)
+
+    def test_lm_studio_and_the_hugging_face_runtimes_load_from_a_link(self):
         python = self.home / '.venv-vllm-metal/bin/python'
         self.program(python.parent / 'vllm', '#!/bin/sh\n')
         self.program(python, '#!/bin/sh\necho "$4" >> "$FAKE_LOG"\n')
@@ -459,12 +492,12 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         self.program(binary.parent / 'python', '#!/bin/sh\necho "$1 $2 $4" >> "$FAKE_LOG"\ncase "$4" in example/fails) exit 1 ;; esac\n')
         for name in ('tiny', '../x/y', '-x/y', 'a/b c', 'a/b/c'):
             self.assertIn('Ungültiger Modellname', self.run_hosts('pull', 'vllm', name).stderr)
-        self.assertIn('nichts geladen', self.run_hosts('pull', 'vllm', stdin='\n').stdout)
+        self.assertEqual(self.run_hosts('pull', 'vllm').returncode, 2)
         self.assertFalse(self.log.exists())
         self.assertIn('wurde nicht geladen', self.run_hosts('pull', 'vllm', 'example/fails').stderr)
-        result = self.run_hosts('pull', 'vllm', stdin='1\n')                                    # the first suggestion
+        result = self.run_hosts('pull', 'vllm', 'example/tiny')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.log.read_text().splitlines(), ['-I -c example/fails', '-I -c mlx-community/Qwen3.5-9B-MLX-4bit'])
+        self.assertEqual(self.log.read_text().splitlines(), ['-I -c example/fails', '-I -c example/tiny'])
 
     def test_lm_studio_loads_under_the_exact_name_and_frees_only_what_agents_loaded(self):
         self.program(self.system / 'Applications/LM Studio.app/Contents/Resources/app/.webpack/lms', FAKE_LMS)
@@ -538,19 +571,12 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         self.assertEqual(self.run_hosts('models', 'magnitude').stdout.split(), expected)
         self.assertFalse(self.log.exists())
 
-    def test_pull_waits_until_the_model_is_ready_and_offers_what_fits_this_mac(self):
+    def test_pull_waits_until_the_model_is_ready(self):
         self.serve()
         result = self.run_hosts('pull', 'magnitude', 'example/tiny-GGUF:Q4')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('50 %', result.stdout)
         self.assertIn(f'✓ {MODEL} ist bereit', result.stdout)
-        self.log.unlink()
-        result = self.run_hosts('pull', 'magnitude', stdin='2\n')
-        self.assertIn('2) Tiny  0.7 GB', result.stdout)
-        self.assertIn(f'models pull {MODEL} --json', self.log.read_text())
-        self.log.unlink()
-        self.assertIn('nichts geladen', self.run_hosts('pull', 'magnitude', stdin='\n').stdout)
-        self.assertNotIn('pull', self.log.read_text())
 
     def test_ctrl_c_in_the_terminal_cancels_the_download_before_the_service_ends(self):
         """Through the real Terminal wrapper: the whole process group gets the signal, as when someone presses Ctrl-C or closes the window."""
@@ -609,7 +635,8 @@ else:
     def test_pull_reports_why_nothing_was_loaded(self):
         self.serve()
         full = '{"_tag":"InstallFailed","failure":{"_tag":"InsufficientDiskSpace"}}'
-        for name, message in (('unknown/repo', 'Repository not found.'), ('many/versions', 'nicht eindeutig'), ('-x', 'Ungültiger Modellname'),
+        for name, message in (('unknown/repo', 'Repository not found.'), ('many/versions', 'nicht eindeutig'),
+                              ('https://huggingface.co/example/quants', 'Magnitude: Name a version. Eindeutig ist der Link zu einer .gguf-Datei'), ('-x', 'Ungültiger Modellname'),
                               ('example/tiny-GGUF', 'Platz auf der Festplatte')):
             with self.subTest(name):
                 self.log.unlink(missing_ok=True)

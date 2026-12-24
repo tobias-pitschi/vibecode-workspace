@@ -58,11 +58,13 @@ bleibt. Ist ein Programm schon da, fehlt aber in deiner Konfiguration, trägt **
 
 | Runtime | Installation | Modelle | CLIs |
 |---------|--------------|---------|------|
-| Magnitude | offizieller Installer `https://magnitude.dev/install.sh` (ohne Administratorrechte, ab macOS 15, ergänzt den PATH in den Shell-Dateien) | **Modell laden…** mit GGUF-Modell als `besitzer/repo:VARIANTE`; bleibt das Feld leer, zeigt das Terminal, was auf diesen Mac passt | OpenCode, Codex |
-| Ollama | `brew install --cask ollama-app` (ohne Homebrew bleibt der Knopf „Webseite“) | siehe nächster Abschnitt | OpenCode, Codex, Continue |
-| LM Studio | `brew install --cask lm-studio` | **Modell laden…** mit Namen von [lmstudio.ai/models](https://lmstudio.ai/models) oder Hugging Face; bleibt das Feld leer, öffnet sich die Suche von `lms get`. Modelle aus der App erscheinen ebenfalls | OpenCode, Codex |
-| MLX-LM | `brew install --formula mlx-lm` | **Modell laden…** mit kurzer Vorschlagsliste, sonst jedes MLX-Modell als `besitzer/repo` von Hugging Face | OpenCode, Continue |
+| Magnitude | offizieller Installer `https://magnitude.dev/install.sh` (ohne Administratorrechte, ab macOS 15, ergänzt den PATH in den Shell-Dateien) | GGUF-Modell als `besitzer/repo:VARIANTE` oder Link von Hugging Face; [magnitude.dev/models](https://magnitude.dev/models) verlinkt es bei jedem Modell | OpenCode, Codex |
+| Ollama | `brew install --cask ollama-app` (ohne Homebrew bleibt der Knopf „Webseite“) | Name oder Link von [ollama.com/library](https://ollama.com/library) | OpenCode, Codex, Continue |
+| LM Studio | `brew install --cask lm-studio` | Name oder Link von [lmstudio.ai/models](https://lmstudio.ai/models) oder Hugging Face. Modelle aus der App erscheinen ebenfalls | OpenCode, Codex |
+| MLX-LM | `brew install --formula mlx-lm` | MLX-Modell als `besitzer/repo` oder Link, zum Beispiel von [mlx-community](https://huggingface.co/mlx-community/models) | OpenCode, Continue |
 | vLLM | offizieller Installer von [vllm-metal](https://github.com/vllm-project/vllm-metal) nach `~/.venv-vllm-metal` | wie MLX-LM, beide teilen sich `~/.cache/huggingface` | OpenCode, Codex |
+
+**Webseite** führt bei einer installierten Runtime zu ihren Modellen. Den Namen oder den Link von dort nimmt **Modell laden…**.
 
 Magnitude läuft mit OpenCode und Codex über seine Responses-API. Fehlt das eingestellte Modell, lädt der Start es zuerst. Direkt nach
 dem Laden passt Magnitude ein Modell einmalig an den Mac an; das kann einige Minuten dauern. `magnitude connections connect` ist nicht nötig: Es würde die globalen Konfigurationen von
@@ -76,14 +78,16 @@ LM Studio, MLX-LM und vLLM brauchen einen Mac mit Apple-Chip. Der Start lädt ei
   Format nicht, warnt er; dann trägst du `--tool-call-parser` unter `vllm` → `server_args` ein. Den Kontext bestimmt vLLM nach dem Speicher.
 - **MLX-LM** wechselt Modelle ohne Neustart und nutzt Port 8010, vLLM 8020. Das eigene `mlx`-Profil auf Port 8000 bleibt davon unberührt.
 
-**Modelle entfernen:** Der Abschnitt **Modelle von Magnitude, LM Studio und Hugging Face** listet alle geladenen Modelle mit Größe, auch
-abgebrochene Downloads („nur teilweise geladen“). **Entfernen…** fragt zuerst und löscht sofort, ohne Papierkorb. Ein Modell, das gerade
-läuft, bleibt.
+**Modelle entfernen:** Der Abschnitt **Modelle** listet die geladenen Modelle aller Runtimes mit Größe, auch abgebrochene Downloads („nur
+teilweise geladen“). **Entfernen…** fragt zuerst und löscht sofort, ohne Papierkorb. Ein Modell, das gerade läuft, bleibt.
 
 - **Hugging Face** (`~/.cache/huggingface`) nutzen MLX-LM, vLLM, das eigene `mlx`-Profil und andere Programme gemeinsam; ein entferntes
   Modell fehlt allen. Neuere Versionen legen die großen Dateien in einen gemeinsamen Speicher `hub/blobs`. Lösche dort nichts von Hand:
   Ist nur der Ordner `models--…` weg, bleiben die Gigabytes liegen. Zum Entfernen braucht VibeCode dann ein aktuelles MLX-LM oder vLLM.
-- **Magnitude** entfernt seine Modelle selbst; ist es nicht installiert, erscheinen sie nicht in der Liste.
+  Die Zeile nennt die installierten Runtimes, die den Ordner nutzen. Ist ein Modell in einem eigenen Profil eingestellt, nennt sie dieses,
+  denn nicht jedes Modell läuft in jeder Runtime.
+- **Magnitude und Ollama** entfernen ihre Modelle selbst; ist das Programm nicht installiert, erscheinen sie nicht in der Liste. Bei Ollama
+  (`ollama rm`) muss der Dienst laufen.
 - **LM Studio:** Ein Modell aus dem Katalog kann mehrere Einträge haben, die sich Dateien teilen. Die Dateien gehen mit dem letzten Eintrag.
 
 **Entfernen…** bei einer Runtime nennt vorher, was gelöscht wird und was bleibt, und öffnet dann ein Terminal. Homebrew-Pakete entfernt Homebrew; Apps und
@@ -91,33 +95,26 @@ Ordner, die nicht von Homebrew stammen, kommen in den Papierkorb. Ein noch laufe
 Profil in `local-ai.json` und deine Kombinationen bleiben. Läuft gerade eine Local-Dev-Sitzung damit, beendest du sie zuerst. Was du auf
 eigenem Weg installiert hast (zum Beispiel aus dem Quellcode), entfernt VibeCode nicht, sondern nennt den Pfad.
 
-Der Katalog ist `hosts.json`, die Logik `hosts.py` (`list`, `check`, `install`, `check-remove`, `remove`, `add`, `models`, `pull`, für den
-Launcher auch `executable`, `serve` und `load`). Eine weitere Runtime braucht einen
+Der Katalog ist `hosts.json`, die Logik `hosts.py` (`list`, `check`, `install`, `check-remove`, `remove`, `add`, `models`, `pull`,
+`remove-model`, für den Launcher auch `executable`, `serve` und `load`). Eine weitere Runtime braucht einen
 Eintrag dort und ein Profil mit derselben ID in `local-ai.example.json`.
 
 ## Modelle und Kombinationen im Fenster
 
 Bei Ollama bietet VibeCode für den Start und für neue Kombinationen nur installierte Modelle an. Ist genau eines installiert,
-wählt der Launcher es automatisch. Ein fehlendes Standardmodell steht unter **Local Dev → Noch nicht geladen**.
+wählt der Launcher es automatisch.
 Weitere Modelle kannst du über **Modell laden…** hinzufügen. Bereits gespeicherte Workspaces und Kombinationen behalten
 ihre Modell-ID und können das Modell beim Start weiterhin nachladen.
 
-Fenster und Launcher lesen die Manifeste unter `${OLLAMA_MODELS:-~/.ollama/models}/manifests` über `models.py`.
+Fenster und Launcher lesen die Manifeste unter `${OLLAMA_MODELS:-~/.ollama/models}/manifests` (`models.py`).
 Die Liste funktioniert offline und ohne laufenden Ollama-Dienst.
 
 Für `server_command` mit dem Wert `ollama` bevorzugt VibeCode die Version aus `/Applications/Ollama.app` mit ihren
 MLX-Bibliotheken. Fehlt sie, sucht VibeCode wie bisher im Suchpfad. Ein expliziter Programmpfad hat Vorrang.
 Ein bereits laufender Ollama-Dienst bleibt für die Anfragen zuständig.
 
-| Befehl | Funktion |
-|---|---|
-| `python3 local-dev/models.py list` | JSON: geladene Modelle (Name, Größe in Byte, Datum) und noch nicht geladene (eingestellt, Vorschlag) |
-| `python3 local-dev/models.py check NAME` | prüft den Namen und ob Ollama da ist, ohne Nebenwirkung |
-| `python3 local-dev/models.py remove NAME` | `ollama rm NAME` (nur für ein geladenes Modell) |
-| `python3 local-dev/models.py pull NAME` | ersetzt sich durch `ollama pull NAME` (das Fenster startet es in einem Terminal) |
-
-Namen sind `modell:tag` (mit Registry und Namensraum, wenn nicht die Standardbibliothek), ohne Leerzeichen, ohne führendes `-`. Der Endpunkt
-kommt aus dem Ollama-Anbieter in `local-ai.json` (`OLLAMA_HOST`). Die Vorschläge stehen in `ollama-suggestions.json`.
+Namen sind `modell:tag` (mit Registry und Namensraum, wenn nicht die Standardbibliothek). Der Endpunkt kommt aus dem Ollama-Anbieter in
+`local-ai.json` (`OLLAMA_HOST`).
 
 Gespeicherte **Kombinationen** (Anbieter, Modell, CLI) liegen nicht hier, sondern in `~/.config/vibecode-workspace/local-combos.json`.
 Ein Preset-Terminal vom Typ „Local Dev“ startet `launcher.zsh start` mit `LOCAL_DEV_PROVIDER`, `LOCAL_DEV_MODEL`, `LOCAL_DEV_FRAMEWORK` und

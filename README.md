@@ -718,15 +718,11 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
   OpenCode mit Ollama den automatischen Chattitel und die globalen Skills aus `~/.agents` und `~/.claude`.
 - **LLM-Runtime:** Der Reiter **Local Dev** zeigt Magnitude, Ollama, LM Studio, MLX-LM und vLLM. **Installieren…** und **Entfernen…** nennen
   vorher, was sich ändert, fragen und öffnen ein Terminal. Nach dem Installieren steht der Anbieter in Local Dev; beim Entfernen bleiben
-  geladene Modelle. **Modell laden…** nimmt einen Vorschlag, einen Namen oder einen Link von Hugging Face und lädt im Terminal.
-- **Modelle von Magnitude, LM Studio und Hugging Face:** Die Liste zeigt alle geladenen Modelle dieser Runtimes mit Größe, auch halb
-  geladene und (außer bei Magnitude) solche, deren Programm nicht mehr installiert ist. **Entfernen…** fragt zuerst und löscht das Modell von der Platte.
-- **Ollama-Modelle:** Der Reiter **Local Dev** listet die geladenen Modelle mit Größe (aus den Manifesten unter `~/.ollama/models`,
-  ohne Ollama aufzurufen) und darunter, was **noch nicht geladen** ist: das in Local Dev eingestellte Modell und eine kurze
-  Vorschlagsliste (`local-dev/ollama-suggestions.json`). Eine Bibliotheks-Abfrage gibt es nicht; jedes andere Modell lädst du mit
-  **Modell laden…** über seinen Namen. **Laden…** fragt zuerst und öffnet ein Terminal mit `ollama pull` (Modelle sind oft mehrere GB
-  groß, der Fortschritt gehört dorthin). **Entfernen…** fragt zuerst und führt `ollama rm` aus. Beides braucht gefundenes Ollama, und
-  der Ollama-Dienst muss laufen. Nach dem Laden **Aktualisieren** klicken.
+  geladene Modelle. **Webseite** führt bei einer installierten Runtime zu ihren Modellen, sonst zum Programm. **Modell laden…** nimmt den
+  Namen oder den Link eines Modells und lädt es im Terminal (oft mehrere GB); danach **Aktualisieren** klicken.
+- **Modelle:** Eine Liste zeigt die geladenen Modelle aller Runtimes mit Größe und dazu, womit sie laufen, auch halb geladene. Modelle von
+  LM Studio und Hugging Face stehen auch dann da, wenn das Programm nicht mehr installiert ist. **Entfernen…** fragt zuerst und löscht das
+  Modell von der Platte; bei Ollama muss dafür der Dienst laufen.
 - **Kombinationen:** **Kombination anlegen…** speichert ein Paar aus Modell und CLI (aus derselben Liste wie **Einstellen…**, also nur
   zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Modell zeigt die Zeile
   vorher in Orange; es würde beim ersten Start geladen. Der Preset-Editor unter **Projekte** bietet die Kombinationen als Terminal an.

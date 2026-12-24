@@ -197,7 +197,7 @@ through argv positionally, so a leading `-` is fine. Nothing is re-detected in P
 shown without the `×`. The status line comes from `summary.py` and reads the new values on the next redraw.
 
 **LLM runtimes (Local Dev tab, section LLM-Runtime).** `local-dev/hosts.py` (hidden entry `local-hosts`, CLI
-`vibecode host-software install|remove|add ID | pull ID [NAME] | remove-model STORE NAME`)
+`vibecode host-software install|remove|add ID | pull ID NAME | remove-model STORE NAME`)
 reads the catalog `hosts.json`. The window passes only an ID; URL and cask come from the catalog. `list` reads files only. `install` never
 pipes `curl` into `sh`: it loads to a temp file, runs it, checks the program is there, then `add` copies the profile with the same ID from
 `local-ai.example.json` into the personal `local-ai.json` if it is missing (existing users never get new template providers otherwise)
@@ -206,18 +206,20 @@ several at once), stops programs running from inside it (`proc_pidpath`, because
 way it was installed (Homebrew, else the Trash) and only reports success if `executable()` finds nothing. Models, profile and selection stay.
 Never run it by hand for a test without `LOCAL_DEV_SYSTEM_ROOT`: an isolated HOME does not hide `/Applications` or Homebrew. Magnitude facts: `models pull` returns at once, so `pull` polls `models list` until `Installed`; all
 `models` commands need the service, so `pull` runs one if none answers; downloaded models are read from `~/.magnitude/models/hub`.
-Three things that looked done and were not: a requested download resumes at the next `serve` unless `models cancel` reached the running
-service (so `serve` gets its own session, and `terminal_session.py` waits after Ctrl-C instead of killing the command); `recommend` grows
-in batches with the small models last, and its `initializing` flag stays false; a model can be absent from `models list` right after `pull`.
+Two things that looked done and were not: a requested download resumes at the next `serve` unless `models cancel` reached the running
+service (so `serve` gets its own session, and `terminal_session.py` waits after Ctrl-C instead of killing the command); a model can be absent from `models list` right after `pull`.
 
-Models of these runtimes: `STORES` maps a store to a function that returns `{name: [paths]}`; listing and `remove-model` both use it, so
-only a listed name can be removed. The window shows `list` → `models`; removal runs without a Terminal and refuses the model of the running
+Models: `STORES` maps a store (`magnitude`, `ollama`, `lmstudio`, `huggingface`) to a function that returns `{name: [paths]}`; listing and
+`remove-model` both use it, so only a listed name can be removed. There are no suggestions and no library API: `homepage` in `list` is the
+catalog's `library` page once the runtime is installed, and `model_name()` turns a pasted link into the name (`check` runs it, so a bad name
+fails in the window, not in a Terminal). A model in the shared Hugging Face folder does not run in every runtime that uses the folder, so
+`used_by()` names a profile of the user's own first. The window shows `list` → `models`; removal runs without a Terminal and refuses the model of the running
 session or one loaded in LM Studio. Hugging Face: `huggingface_hub` keeps big files in a shared `hub/blobs` store with `.refs` lists, and
 `models--*/blobs/*` are only links into it. Removing the folder, or `delete_revisions` of a version that does not know the store, reports
 success and leaks the gigabytes, so `HUB_REMOVE` runs with a runtime's Python and exits 3 if the library is too old. `scan_cache_dir` silently
 skips a model whose `refs` name a version that never arrived; `HUB_REMOVE` clears those refs and fails if it still finds nothing. LM Studio has no
 command to remove a model, and `lms get NAME` finds only its own catalog; Hugging Face needs the link. Tests that remove anything must set
-`HF_HOME` as well as `HOME`.
+`HF_HOME` and `OLLAMA_MODELS` as well as `HOME`; `ollama rm` reaches the real service on port 11434 even then, so use a fake `ollama`.
 
 LM Studio facts: `lms server start` returns at once, so `hosts.py serve lmstudio PORT` stays in the foreground as the process the launcher stops.
 Every `lms` command except `daemon status` opens LM Studio if it is closed; ask that first in any cleanup. `lms load` takes only the
@@ -225,12 +227,10 @@ Every `lms` command except `daemon status` opens LM Studio if it is closed; ask 
 vLLM: with a parser of the wrong model family the reply comes back empty without an error, so `vllm_parser_args` reads the chat template.
 MLX-LM and vLLM run a Python outside their own folder, so `stop_processes` looks at the script path for Python programs.
 
-**Ollama models and combinations (Local Dev tab).** `local-dev/models.py` (hidden entry `local-models`, stdlib, Python 3.9) lists installed
+**Ollama models and combinations (Local Dev tab).** `local-dev/models.py` (stdlib, Python 3.9, imported by `hosts.py`) lists installed
 models from the manifests on disk (name, size = sum of layer sizes), never calls `ollama` and never touches the network, so `state()` can
-call it on every redraw (`ollama_models()`; `launcher.zsh --options*` starts many `jq` processes and must not run per redraw). Not
-downloaded = the configured `default_model` plus `ollama-suggestions.json`; there is no library API, anything else is typed. `pull`
-opens a Terminal (`open_in_terminal`, after `check` validated the name, so a bad name fails in the window, not in a Terminal), `remove`
-runs `ollama rm` after the window confirmed. Names: `models.py` `MODEL_NAME`, no leading `-`, no `..`, argv only. Combinations are
+call `hosts.py list` on every redraw (`launcher.zsh --options*` starts many `jq` processes and must not run per redraw). Ollama deletes with
+`ollama rm`, because models share layers. Names: `MODEL_NAME`, no leading `-`, no `..`, argv only. Combinations are
 `{provider, model, framework}` in `~/.config/vibecode-workspace/local-combos.json` (`combos_load/combo_action`, same reject-never-replace
 rule as `workspaces.json`, parts limited to `COMBO_PART` because they travel space-separated in a preset prompt). The preset editor offers
 them as extra items of the "Terminal" popup and stores the **triple itself** in the terminal (`type: "Local Dev"`, `prompt: "P M F"`),

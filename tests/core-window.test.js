@@ -109,12 +109,10 @@ const ui = {
     confirmResetPreset: (label, effect) => { calls.push(['confirmResetPreset', label, effect]); return next('confirmResetPreset'); },
     confirmMovePreset: (label, target) => { calls.push(['confirmMovePreset', label, target]); return next('confirmMovePreset'); },
     confirmTailscale: (kind) => { calls.push(['confirmTailscale', kind]); return next('confirmTailscale'); },
-    confirmModelPull: (name) => { calls.push(['confirmModelPull', name]); return next('confirmModelPull'); },
     confirmModelRemove: (name, store) => { calls.push(['confirmModelRemove', name, ...(store ? [store] : [])]); return next('confirmModelRemove'); },
-    askHostModel: (host) => { calls.push(['askHostModel', host.id]); return next('askHostModel'); },
+    askModel: (host) => { calls.push(['askModel', host.id]); return next('askModel'); },
     confirmHostInstall: (host) => { calls.push(['confirmHostInstall', host.id]); return next('confirmHostInstall'); },
     confirmHostRemove: (host) => { calls.push(['confirmHostRemove', host.id]); return next('confirmHostRemove'); },
-    askModelName: () => { calls.push(['askModelName']); return next('askModelName'); },
     askTailscaleDevice: (devices, user) => { calls.push(['askTailscaleDevice', devices.map((d) => d.name), user]); return next('askTailscaleDevice'); },
     openUrl: (url) => calls.push(['openUrl', url]),
 };
@@ -154,8 +152,7 @@ const backend = {
     sshOpen: (kind, name) => calls.push(['sshOpen', kind, name || null]),
     tailscale: (...args) => { calls.push(['tailscale', ...args]); const answer = next('tailscaleResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     combo: (action, value) => { calls.push(['combo', action, value]); const answer = next('comboResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
-    model: (action, name) => { calls.push(['model', action, name]); const answer = next('modelResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
-    host: (action, id, model) => { calls.push(['host', action, id, ...(model ? [model] : [])]); return next('hostResults'); },
+    host: (action, id, model) => { calls.push(['host', action, id, ...(model ? [model] : [])]); const answer = next('hostResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     ssh: (action, line) => { calls.push(['ssh', action, line === undefined ? null : line]); return next('sshResults'); },
 };
 function run() { flow(ui, backend); return JSON.stringify(calls); }
@@ -848,20 +845,20 @@ test('Tailscale: Abmelden fragt zuerst, ändert ohne Ja nichts und Geräte zeigt
 const HOST = (extra = {}) => Object.assign({ id: 'magnitude', name: 'Magnitude', note: 'Für OpenCode und Codex', homepage: 'https://magnitude.dev',
     source: 'https://magnitude.dev/install.sh', changes: 'Etwa 150 MB nach ~/.magnitude.', installed: true, configured: true, blocked: '',
     removes: ['~/.magnitude/cli', '~/.magnitude/bin'], keeps: 'Geladene Modelle in ~/.magnitude.',
-    models: ['hf:example/tiny-GGUF/tiny-Q4.gguf'], suggestions: [], hint: 'Zum Beispiel besitzer/repo.' }, extra);
+    models: ['hf:example/tiny-GGUF/tiny-Q4.gguf'], hint: 'Zum Beispiel besitzer/repo.' }, extra);
 const hostItems = (hosts) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
     { hostSoftware: { available: true, hosts: ${JSON.stringify(hosts)} } }), "localDev"));`)).filter((row) => row.type === 'item' && hosts.some((h) => h.name === row.title));
 
 test('LLM-Runtime: jeder Zustand zeigt genau das, was man als Nächstes tun kann', () => {
     const rows = hostItems([HOST(), HOST({ name: 'Leer', models: [] }), HOST({ name: 'Neu', installed: false }), HOST({ name: 'Fremd', configured: false }),
-        HOST({ name: 'Ohne Brew', installed: false, blocked: 'Homebrew fehlt' }), HOST({ name: 'Ollama', models: undefined })]);
+        HOST({ name: 'Ohne Brew', installed: false, blocked: 'Homebrew fehlt' }), HOST({ name: 'Viele', models: ['a', 'b'] })]);
     assert.deepEqual(rows.map((row) => [row.title, row.detail, row.level, row.buttons.map((b) => b.label)]), [
         ['Magnitude', 'Installiert · 1 Modell geladen', 'ok', ['Webseite', 'Entfernen…', 'Modell laden…']],
         ['Leer', 'Installiert · noch kein Modell geladen', 'ok', ['Webseite', 'Entfernen…', 'Modell laden…']],
         ['Neu', 'Nicht installiert · Für OpenCode und Codex', 'off', ['Webseite', 'Installieren…']],
         ['Fremd', 'Installiert, fehlt noch in Local Dev', 'ok', ['Webseite', 'Entfernen…', 'Eintragen']],
         ['Ohne Brew', 'Nicht installiert · Homebrew fehlt', 'off', ['Webseite']],
-        ['Ollama', 'Installiert', 'ok', ['Webseite', 'Entfernen…']],
+        ['Viele', 'Installiert · 2 Modelle geladen', 'ok', ['Webseite', 'Entfernen…', 'Modell laden…']],
     ]);
     assert.ok(rows.every((row) => row.buttons[0].action.url === 'https://magnitude.dev'));
 });
@@ -906,186 +903,99 @@ test('LLM-Runtime: Entfernen nennt, was geht und was bleibt; ohne Ja passiert ni
     assert.match(shown[2], /• ~\/\.magnitude\/cli\n• ~\/\.magnitude\/bin\n\nEs bleibt: Geladene Modelle/);
 });
 
-const STORED = [{ store: 'huggingface', storeName: 'Hugging Face', name: 'example/mlx-4bit', size: 8900000000, modified: '2026-11-01', partial: false },
-    { store: 'huggingface', storeName: 'Hugging Face', name: 'example/half', size: 640000000, modified: '2026-11-02', partial: true },
-    { store: 'lmstudio', storeName: 'LM Studio', name: 'example/tiny-GGUF/tiny.gguf', size: 0, modified: '', partial: false }];
+const STORED = [{ store: 'huggingface', runtime: 'MLX-LM, vLLM', name: 'example/mlx-4bit', size: 8900000000, modified: '2026-11-01', partial: false },
+    { store: 'huggingface', runtime: 'Hugging Face', name: 'example/half', size: 640000000, modified: '2026-11-02', partial: true },
+    { store: 'lmstudio', runtime: 'LM Studio', name: 'example/tiny-GGUF/tiny.gguf', size: 0, modified: '', partial: false },
+    { store: 'ollama', runtime: 'Ollama', name: 'qwen2.5-coder:7b', size: 4683087332, modified: '2026-11-01', partial: false }];
+const localDevWith = (extra) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE, ${JSON.stringify(extra)}), "localDev"));`));
 
-test('Modelle der Runtimes stehen mit Ort und Größe in einer Liste, auch halb geladene; ohne Modelle fehlt der Abschnitt', () => {
-    const tab = (models) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
-        { hostSoftware: { available: true, hosts: [], models: ${JSON.stringify(models)} } }), "localDev"));`));
-    const rows = tab(STORED), section = rows.findIndex((row) => row.type === 'section' && /^Modelle von Magnitude, LM Studio/.test(row.text));
-    assert.deepEqual(rows.slice(section + 1, section + 4).map((row) => [row.title, row.detail, row.buttons.map((b) => b.label)]), [
-        ['example/mlx-4bit', 'Hugging Face · 8,9 GB · geladen 2026-11-01', ['Entfernen…']],
-        ['example/half', 'Hugging Face · 640 MB · nur teilweise geladen', ['Entfernen…']],
-        ['example/tiny-GGUF/tiny.gguf', 'LM Studio', ['Entfernen…']]]);
-    assert.deepEqual(rows[section + 1].buttons[0].action, { action: 'hostModelRemove', model: STORED[0] });
-    assert.ok(!tab([]).some((row) => /^Modelle von/.test(row.text || '')));
+test('Modelle aller Runtimes stehen in einer Liste, mit Runtime und Größe, auch halb geladene', () => {
+    const tab = (extra) => localDevWith({ hostSoftware: Object.assign({ available: true, hosts: [] }, extra) });
+    const after = (rows) => rows.slice(rows.findIndex((row) => row.type === 'section' && row.text === 'Modelle') + 1);
+    const rows = after(tab({ models: STORED }));
+    assert.deepEqual(rows.slice(0, 4).map((row) => [row.title, row.detail, row.level, row.buttons.map((b) => b.label)]), [
+        ['example/mlx-4bit', 'MLX-LM, vLLM · 8,9 GB · geladen 2026-11-01', 'none', ['Entfernen…']],
+        ['example/half', 'Hugging Face · 640 MB · nur teilweise geladen', 'none', ['Entfernen…']],
+        ['example/tiny-GGUF/tiny.gguf', 'LM Studio', 'none', ['Entfernen…']],
+        ['qwen2.5-coder:7b', 'Ollama · 4,7 GB · geladen 2026-11-01', 'none', ['Entfernen…']]]);
+    assert.deepEqual(rows[0].buttons[0].action, { action: 'modelRemove', model: STORED[0] });
+    assert.deepEqual(rows[4].buttons, [{ label: 'Aktualisieren', action: { action: 'refresh' } }]);
+    // Neu lesen geht immer: ohne Modelle und bei einem Lesefehler.
+    const none = after(tab({ models: [] })), broken = tab({ error: 'LLM-Runtime: kaputt' });
+    assert.deepEqual([none[0].text, none[1].buttons[0].label], ['Noch kein Modell geladen.', 'Aktualisieren']);
+    assert.ok(broken.some((row) => row.type === 'note' && row.text === '⚠︎ LLM-Runtime: kaputt' && row.level === 'warn'));
+    assert.equal(after(broken)[0].buttons[0].label, 'Aktualisieren');
+    for (const hostSoftware of [{ available: false }, undefined])
+        assert.deepEqual(localDevWith({ hostSoftware }).filter((row) => row.type === 'section').map((row) => row.text), ['Anbieter, Modell und CLI']);
 });
 
-test('Modelle der Runtimes: Entfernen fragt zuerst; Laden fragt nach dem Modell, ein leeres Feld sucht im Terminal aus, Abbrechen tut nichts', () => {
-    const remove = { action: 'hostModelRemove', model: STORED[0] }, pull = { action: 'hostPull', host: HOST() };
-    const calls = flowRun({ state: STATE(), confirmModelRemove: [false, true], askHostModel: [null, '', 'example/tiny'],
-        hostResults: ['„example/mlx-4bit“ wurde entfernt.', 'Terminal geöffnet.', 'Terminal geöffnet.'], dashboard: [remove, remove, pull, pull, pull, back] });
-    assert.deepEqual(calls.filter((c) => c[0] === 'confirmModelRemove')[0], ['confirmModelRemove', 'example/mlx-4bit', 'huggingface']);
-    assert.deepEqual(calls.filter((c) => c[0] === 'host'),
-        [['host', 'remove-model', 'huggingface', 'example/mlx-4bit'], ['host', 'pull', 'magnitude'], ['host', 'pull', 'magnitude', 'example/tiny']]);
-    assert.equal(calls.find((c) => c[0] === 'info')[1], '„example/mlx-4bit“ wurde entfernt.');
+test('Modelle: Laden fragt nach dem Modell, Entfernen fragt zuerst; Abbrechen tut nichts, ein Fehler steht im Fenster', () => {
+    const remove = { action: 'modelRemove', model: STORED[3] }, pull = { action: 'modelPull', host: HOST() };
+    const calls = flowRun({ state: STATE(), confirmModelRemove: [false, true, true], askModel: [null, 'example/tiny'],
+        hostResults: ['„qwen2.5-coder:7b“ wurde entfernt.', { throw: 'execution error: VibeCode: Ollama konnte „qwen2.5-coder:7b“ nicht entfernen: connection refused (1)' }, 'Terminal geöffnet.'],
+        dashboard: [remove, remove, remove, pull, pull, { action: 'refresh' }, back] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'confirmModelRemove')[0], ['confirmModelRemove', 'qwen2.5-coder:7b', 'ollama']);
+    assert.deepEqual(calls.filter((c) => c[0] === 'host'), [['host', 'remove-model', 'ollama', 'qwen2.5-coder:7b'],
+        ['host', 'remove-model', 'ollama', 'qwen2.5-coder:7b'], ['host', 'pull', 'magnitude', 'example/tiny']]);
+    assert.deepEqual(calls.filter((c) => c[0] === 'info').map((c) => c[1]), ['„qwen2.5-coder:7b“ wurde entfernt.', 'Terminal geöffnet.']);
+    assert.equal(calls.find((c) => c[0] === 'error')[1], 'Ollama konnte „qwen2.5-coder:7b“ nicht entfernen: connection refused (1)');
+    assert.equal(kinds(calls).filter((k) => k === 'dashboard').length, 7);                                      // danach liest die Übersicht neu
 });
 
-test('Modelle der Runtimes: die Dialoge nennen Vorschläge mit Größe und wer das Modell sonst noch verliert', () => {
-    const host = HOST({ id: 'vllm', name: 'vLLM', suggestions: [{ name: 'example/nine-4bit', gb: 6, memory: 16 }] });
+test('Modelle: der Dialog nennt, was die Runtime versteht, und fragt bei leerem Feld noch einmal; Entfernen sagt, wer das Modell noch verliert', () => {
     const out = JSON.parse(widgets(`
         const ui = nativeUi({});
-        steps.push([FIRST, ' example/typed '], [FIRST + 1, 'egal'], [FIRST, '']);
-        const answers = [ui.askHostModel(${JSON.stringify(host)}), ui.askHostModel(${JSON.stringify(host)}), ui.askHostModel(${JSON.stringify(HOST())})];
+        steps.push([FIRST, '  '], [FIRST, ' https://example.invalid/typed '], [FIRST + 1, 'egal']);
+        const answers = [ui.askModel(${JSON.stringify(HOST())}), ui.askModel(${JSON.stringify(HOST())})];
         ui.confirmModelRemove('example/mlx-4bit', 'huggingface');
-        ui.confirmModelRemove('tiny:latest');
-        return JSON.stringify({ answers, notes, offers });`, `
-        const steps = [], notes = [], offers = [];
+        ui.confirmModelRemove('tiny:latest', 'ollama');
+        return JSON.stringify({ answers, notes });`, `
+        const steps = [], notes = [];
         function scriptedPresent(alert, built) {
             notes.push(ObjC.unwrap(alert.informativeText));
             if (!built || !built.field) return FIRST + 1;
-            offers.push(Number(built.field.numberOfItems));
             const [response, text] = steps.shift();
             built.field.stringValue = $(text);
             return response;
         }`));
-    assert.deepEqual([out.answers, out.offers], [['example/typed', null, ''], [1, 1, 0]]);
-    assert.match(out.notes[0], /^Zum Beispiel besitzer\/repo\.\n\n• example\/nine-4bit: 6,0 GB, ab 16 GB Arbeitsspeicher\n\nEin Terminal/);
-    assert.match(out.notes[2], /^Zum Beispiel besitzer\/repo\.\n\nEin Terminal/);
+    assert.deepEqual(out.answers, ['https://example.invalid/typed', null]);
+    assert.match(out.notes[0], /^Zum Beispiel besitzer\/repo\.\n\nEin Terminal/);
+    assert.match(out.notes[1], /^Bitte einen Namen oder Link eingeben\.\n\nZum Beispiel/);
     assert.match(out.notes[3], /MLX-LM, vLLM und alle anderen Programme/);
     assert.doesNotMatch(out.notes[4], /MLX-LM/);
 });
 
-test('Modelle der Runtimes: das Backend reicht Ordner und Namen einzeln und geschützt weiter', () => {
+test('Modelle: das Backend reicht Ordner und Namen einzeln und geschützt weiter', () => {
     const out = JSON.parse(jxa(`${library}
 function run() {
     const commands = [];
     const backend = makeBackend({ doShellScript: (command) => { commands.push(command); return ''; } }, '/usr/bin/python3', '/c/vibecode.py');
-    backend.host('pull', 'vllm', '');
+    backend.host('add', 'vllm');
     backend.host('remove-model', 'huggingface', "x'; rm -rf ~; '");
     return JSON.stringify(commands);
 }`));
-    assert.deepEqual(out, ["'/usr/bin/python3' '/c/vibecode.py' 'host-software' 'pull' 'vllm'",
+    assert.deepEqual(out, ["'/usr/bin/python3' '/c/vibecode.py' 'host-software' 'add' 'vllm'",
         "'/usr/bin/python3' '/c/vibecode.py' 'host-software' 'remove-model' 'huggingface' 'x'\\''; rm -rf ~; '\\'''"]);
-});
-
-// ------------------------------------------------------------------ Ollama-Modelle
-
-const MODELS = (extra = {}) => Object.assign({ available: true, provider: 'ollama', providerName: 'Ollama (lokal)', cli: true,
-    models: [{ name: 'qwen2.5-coder:7b', size: 4683087332, modified: '2026-11-01T10:00:00Z' },
-        { name: 'tiny:latest', size: 640000000, modified: '' }],
-    missing: [{ name: 'deepseek-coder:6.7b', why: 'eingestellt' }, { name: 'gemma3:4b', why: 'Vorschlag', note: 'Allgemein, klein' }] }, extra);
-const localDevTab = (models) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
-    { models: ${JSON.stringify(models)} }), "localDev"));`));
-
-test('Local Dev zeigt installierte und noch nicht geladene Ollama-Modelle mit Größe, ohne Punkte', () => {
-    const rows = localDevTab(MODELS());
-    assert.deepEqual(rows.filter((row) => row.type === 'section').map((row) => row.text),
-        ['Anbieter, Modell und CLI', 'Ollama-Modelle', 'Noch nicht geladen']);
-    const items = rows.filter((row) => row.type === 'item' && row.buttons[0] && /Entfernen|Laden/.test(row.buttons[0].label));
-    assert.deepEqual(items.map((row) => [row.title, row.detail, row.level, row.buttons[0].label]), [
-        ['qwen2.5-coder:7b', '4,7 GB · geladen 2026-11-01', 'none', 'Entfernen…'],
-        ['tiny:latest', '640 MB', 'none', 'Entfernen…'],
-        ['deepseek-coder:6.7b', 'In Local Dev eingestellt, aber nicht geladen', 'none', 'Laden…'],
-        ['gemma3:4b', 'Vorschlag · Allgemein, klein', 'none', 'Laden…'],
-    ]);
-    assert.deepEqual(items[0].buttons[0].action, { action: 'modelRemove', name: 'qwen2.5-coder:7b' });
-    assert.deepEqual(items[3].buttons[0].action, { action: 'modelPull', name: 'gemma3:4b' });
-    const footer = rows.find((row) => row.type === 'footer');
-    assert.deepEqual(footer.buttons.map((b) => b.label), ['Ollama-Bibliothek', 'Modell laden…', 'Aktualisieren']);
-    assert.deepEqual(footer.buttons[0].action, { action: 'openUrl', url: 'https://ollama.com/library' });
-});
-
-test('Local Dev: ohne Ollama, ohne Modelle oder bei einem Lesefehler steht ein Satz da und es gibt nichts Unmögliches zu klicken', () => {
-    const labels = (rows) => rows.flatMap((row) => (row.buttons || []).map((b) => b.label));
-    const none = localDevTab(MODELS({ models: [], missing: [] }));
-    assert.ok(none.some((row) => row.type === 'note' && row.text === 'Noch kein Ollama-Modell geladen.'));
-    assert.ok(!none.some((row) => row.text === 'Noch nicht geladen'));
-    const gone = localDevTab(MODELS({ cli: false }));
-    assert.ok(gone.some((row) => row.type === 'note' && /Ollama wurde nicht gefunden/.test(row.text) && row.level === 'warn'));
-    assert.deepEqual(labels(gone).filter((label) => /laden|Laden|Entfernen/.test(label)), []);                  // ohne Ollama weder Laden noch Entfernen
-    assert.ok(labels(gone).includes('Aktualisieren'));                                                         // aber neu lesen geht immer
-    const broken = localDevTab({ available: true, error: 'Ollama-Modelle: kaputt', models: [], missing: [] });
-    assert.ok(broken.some((row) => row.type === 'note' && row.text === '⚠︎ Ollama-Modelle: kaputt' && row.level === 'warn'));
-    assert.deepEqual(localDevTab({ available: false }).filter((row) => row.type === 'section').map((row) => row.text), ['Anbieter, Modell und CLI']);
-    assert.deepEqual(localDevTab(undefined).filter((row) => row.type === 'section').map((row) => row.text), ['Anbieter, Modell und CLI']);
-});
-
-test('Ollama-Modelle: Laden und Entfernen fragen zuerst und tun ohne Ja nichts', () => {
-    const calls = flowRun({ state: STATE({ models: MODELS() }),
-        dashboard: [{ action: 'modelPull', name: 'gemma3:4b' }, { action: 'modelPull', name: 'gemma3:4b' },
-            { action: 'modelRemove', name: 'tiny:latest' }, { action: 'modelRemove', name: 'tiny:latest' }, { action: 'refresh' }, back],
-        confirmModelPull: [false, true], confirmModelRemove: [false, true],
-        modelResults: ['Terminal geöffnet. Dort wird „gemma3:4b“ geladen.', '„tiny:latest“ wurde entfernt.'] });
-    assert.deepEqual(calls.filter((c) => c[0] === 'model'), [['model', 'pull', 'gemma3:4b'], ['model', 'remove', 'tiny:latest']]);   // nur nach dem Ja
-    assert.deepEqual(calls.filter((c) => c[0] === 'info').map((c) => c[1]),
-        ['Terminal geöffnet. Dort wird „gemma3:4b“ geladen.', '„tiny:latest“ wurde entfernt.']);
-    assert.equal(kinds(calls).filter((k) => k === 'dashboard').length, 6);                                      // danach liest die Übersicht neu
-});
-
-test('Ollama-Modelle: „Modell laden…“ fragt nach einem Namen; „Ollama-Bibliothek“ öffnet ollama.com; Abbruch tut nichts', () => {
-    const calls = flowRun({ state: STATE({ models: MODELS() }),
-        dashboard: [{ action: 'openUrl', url: 'https://ollama.com/library' }, { action: 'modelPullAsk' }, { action: 'modelPullAsk' }, { action: 'modelRemove', name: 'tiny:latest' }, back],
-        askModelName: [null, 'llama3.1:8b'], confirmModelRemove: [true],
-        modelResults: ['Terminal geöffnet.', { throw: 'execution error: VibeCode: Ollama konnte „tiny:latest“ nicht entfernen: connection refused (1)' }] });
-    assert.deepEqual(calls.filter((c) => c[0] === 'openUrl'), [['openUrl', 'https://ollama.com/library']]);
-    assert.deepEqual(calls.filter((c) => c[0] === 'model'), [['model', 'pull', 'llama3.1:8b'], ['model', 'remove', 'tiny:latest']]);
-    assert.equal(calls.find((c) => c[0] === 'error')[1], 'Ollama konnte „tiny:latest“ nicht entfernen: connection refused (1)');
-});
-
-test('Modellname-Dialog: ein leerer Name fragt noch einmal, Abbrechen liefert null, ollama-Befehl wird bereinigt', () => {
-    const out = JSON.parse(widgets(`
-        steps.push({ response: FIRST, text: '  ' }, { response: FIRST, text: ' ollama run qwen3.8:27b ' });
-        const named = nativeUi({}).askModelName();
-        steps.push({ response: FIRST + 1, text: 'egal' });
-        const cancelled = nativeUi({}).askModelName();
-        return JSON.stringify({ named, cancelled, notes });`, `
-        const steps = [];
-        const notes = [];
-        function scriptedPresent(alert, built) {
-            notes.push(ObjC.unwrap(alert.informativeText));
-            const step = steps.shift();
-            if (step.text !== undefined) built.field.stringValue = $(step.text);
-            return step.response;
-        }`));
-    assert.equal(out.named, 'qwen3.8:27b');
-    assert.equal(out.cancelled, null);
-    assert.match(out.notes[0], /Name wie bei „ollama pull“/);
-    assert.equal(out.notes[1], 'Bitte einen Modellnamen eingeben, zum Beispiel qwen2.5-coder:7b.');
-});
-
-test('Ollama-Modelle: das Backend ruft genau „models pull|remove NAME“ auf', () => {
-    const out = JSON.parse(jxa(`${library}
-function run() {
-    const commands = [];
-    const backend = makeBackend({ doShellScript: (command) => { commands.push(command); return ''; } }, '/usr/bin/python3', '/c/vibecode.py');
-    backend.model('pull', 'qwen2.5-coder:7b');
-    backend.model('remove', "x'; rm -rf ~; '");
-    return JSON.stringify(commands);
-}`));
-    assert.deepEqual(out, ["'/usr/bin/python3' '/c/vibecode.py' 'models' 'pull' 'qwen2.5-coder:7b'",
-        "'/usr/bin/python3' '/c/vibecode.py' 'models' 'remove' 'x'\\''; rm -rf ~; '\\'''"]);
 });
 
 // ------------------------------------------------------------------ Kombinationen aus Modell und CLI
 
 const COMBO = (model, framework = 'opencode', provider = 'ollama') => ({ provider, model, framework });
-const localDevWith = (extra) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE, ${JSON.stringify(extra)}), "localDev"));`));
 
-test('Local Dev zeigt gespeicherte Kombinationen; ein noch nicht geladenes Ollama-Modell wird vorher gesagt', () => {
-    const rows = localDevWith({ models: MODELS(), combos: { items: [COMBO('qwen2.5-coder:7b'), COMBO('gemma3:4b', 'codex'), COMBO('x/y', 'claude', 'mlx')], error: null } });
+test('Local Dev zeigt gespeicherte Kombinationen; ein noch nicht geladenes Modell wird vorher gesagt', () => {
+    const hosts = [HOST({ id: 'ollama', name: 'Ollama', models: ['qwen2.5-coder:7b'] })];
+    const rows = localDevWith({ hostSoftware: { available: true, hosts, models: [] }, combos: { items: [COMBO('qwen2.5-coder:7b'), COMBO('gemma3:4b', 'codex'), COMBO('x/y', 'claude', 'mlx')], error: null } });
     assert.ok(rows.some((row) => row.type === 'section' && row.text === 'Kombinationen aus Modell und CLI'));
     const items = rows.filter((row) => row.buttons && row.buttons[0] && row.buttons[0].action.action === 'comboRemove');
     assert.deepEqual(items.map((row) => [row.title, row.detail, row.level]), [
         ['qwen2.5-coder:7b → OpenCode', 'Ollama', 'none'],
         ['gemma3:4b → Codex', 'Ollama · Modell noch nicht geladen (wird beim ersten Start geladen)', 'warn'],    // nicht installiert
-        ['x/y → Claude Code', 'MLX', 'none'],                                                                       // nur Ollama-Modelle kennt das Fenster
+        ['x/y → Claude Code', 'MLX', 'none'],                                                                       // ein eigener Anbieter: das Fenster kennt seine Modelle nicht
     ]);
     assert.deepEqual(items[0].buttons[0].action, { action: 'comboRemove', combo: COMBO('qwen2.5-coder:7b') });
     const footers = rows.filter((row) => row.type === 'footer').flatMap((row) => row.buttons.map((b) => b.label));
     assert.ok(footers.includes('Kombination anlegen…'));
-    // Ohne Modellliste (kein Ollama-Modul) gibt es keine Warnung, und eine leere Liste sagt, wozu sie dient.
+    // Ohne Modellliste (Ollama nicht installiert) gibt es keine Warnung, und eine leere Liste sagt, wozu sie dient.
     assert.ok(localDevWith({ combos: { items: [COMBO('gemma3:4b')], error: null } }).every((row) => row.level !== 'warn'));
     const empty = localDevWith({ combos: { items: [], error: null } });
     assert.ok(empty.some((row) => row.type === 'note' && /Noch keine Kombination.*Preset-Editor/.test(row.text)));

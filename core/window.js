@@ -77,8 +77,6 @@ function makeBackend(app, python, core) {
             ...Object.keys(options || {}).filter((key) => options[key]).map((key) => `--${key}=${options[key]}`))),
         // Tailscale: feste Aktionen, bei "dashboard" zusätzlich Umfang und Gerät, bei "login" als Antwort JSON {url}.
         tailscale: (...args) => call("tailscale", ...args),
-        // Ollama-Modelle: "pull" öffnet ein Terminal (der Fortschritt gehört dorthin), "remove" läuft sofort. Antwort ist Text.
-        model: (action, name) => call("models", action, name),
         // LLM-Runtimes: "install", "remove" und "pull" öffnen ein Terminal, "add" trägt nur das Profil ein, "remove-model" löscht ein
         // Modell sofort (id ist dann sein Ordner). Antwort ist Text.
         host: (action, id, model) => call("host-software", action, id, ...(model ? [model] : [])),
@@ -598,14 +596,6 @@ function perform(ui, backend, state, choice) {
     case "comboRemove":
         backend.combo("remove", choice.combo);
         return false;
-    case "modelPull":
-        if (ui.confirmModelPull(choice.name)) ui.info(backend.model("pull", choice.name));
-        return false;
-    case "modelPullAsk": {
-        const name = ui.askModelName();
-        if (name) ui.info(backend.model("pull", name));
-        return false;
-    }
     case "hostInstall":
         if (ui.confirmHostInstall(choice.host)) ui.info(backend.host("install", choice.host.id));
         return false;
@@ -615,19 +605,16 @@ function perform(ui, backend, state, choice) {
     case "hostAdd":
         ui.info(backend.host("add", choice.host.id));
         return false;
-    case "hostPull": {
-        const name = ui.askHostModel(choice.host);
-        if (name !== null) ui.info(backend.host("pull", choice.host.id, name));
+    case "modelPull": {
+        const name = ui.askModel(choice.host);
+        if (name) ui.info(backend.host("pull", choice.host.id, name));
         return false;
     }
-    case "hostModelRemove":
+    case "modelRemove":
         if (ui.confirmModelRemove(choice.model.name, choice.model.store)) ui.info(backend.host("remove-model", choice.model.store, choice.model.name));
         return false;
     case "openUrl":
         if (typeof choice.url === "string" && /^https?:\/\//.test(choice.url)) ui.openUrl(choice.url);
-        return false;
-    case "modelRemove":
-        if (ui.confirmModelRemove(choice.name)) ui.info(backend.model("remove", choice.name));
         return false;
     case "tailscaleSetup":
         if (ui.confirmTailscale("setup")) ui.info(backend.tailscale("setup"));
@@ -1162,53 +1149,28 @@ function hostRows(software) {
             detail = "Installiert, fehlt noch in Local Dev";
             buttons.push(button("Eintragen", "hostAdd"));
         } else {
-            detail = "Installiert";
-            if (host.models) {
-                detail += ` · ${["noch kein Modell", "1 Modell"][host.models.length] || `${host.models.length} Modelle`} geladen`;
-                buttons.push(button("Modell laden…", "hostPull"));
-            }
+            detail = `Installiert · ${["noch kein Modell", "1 Modell"][host.models.length] || `${host.models.length} Modelle`} geladen`;
+            buttons.push(button("Modell laden…", "modelPull"));
         }
         rows.push({ type: "item", title: host.name, level: host.installed ? "ok" : "off", detail, buttons });
     });
     return rows;
 }
 
-// Geladene Modelle aller Runtimes außer Ollama, auch wenn die Runtime dazu nicht mehr installiert ist: sie belegen weiter Platz.
-function hostModelRows(software) {
-    if (!software || !software.models || !software.models.length) return [];
-    return [{ type: "section", text: "Modelle von Magnitude, LM Studio und Hugging Face" }, ...software.models.map((model) => ({
-        type: "item", title: model.name, level: "none", middle: true,
-        detail: [model.storeName, modelSize(model.size), model.partial ? "nur teilweise geladen" : model.modified ? `geladen ${model.modified}` : ""].filter(Boolean).join(" · "),
-        buttons: [{ label: "Entfernen…", action: { action: "hostModelRemove", model } }],
-    }))];
-}
-
-// Installierte und noch nicht geladene Modelle. Laden und Entfernen gehen nur mit gefundenem Ollama. Ein Punkt gäbe hier nichts her:
-// „installiert“ ist kein Zustand, der sich ändert, während man hinsieht.
-function modelRows(models) {
-    if (!models || !models.available) return [];
-    const rows = [{ type: "section", text: "Ollama-Modelle" }];
-    if (models.error) rows.push({ type: "note", text: `⚠︎ ${models.error}`, level: "warn" });
-    else if (!models.cli) rows.push({ type: "note", text: "Ollama wurde nicht gefunden. Laden und Entfernen gehen, sobald es installiert ist (oben unter LLM-Runtime).", level: "warn" });
-    else if (!models.models.length) rows.push({ type: "note", text: "Noch kein Ollama-Modell geladen." });
-    models.models.forEach((model) => rows.push({
-        type: "item", title: model.name, level: "none", middle: true,
-        detail: [modelSize(model.size), model.modified ? `geladen ${String(model.modified).slice(0, 10)}` : ""].filter(Boolean).join(" · "),
-        buttons: models.cli ? [{ label: "Entfernen…", action: { action: "modelRemove", name: model.name } }] : [],
-    }));
-    rows.push({ type: "footer", buttons: (models.cli
-        ? [{ label: "Ollama-Bibliothek", action: { action: "openUrl", url: "https://ollama.com/library" } },
-            { label: "Modell laden…", action: { action: "modelPullAsk" } }]
-        : []).concat([{ label: "Aktualisieren", action: { action: "refresh" } }]) });
-    if (models.missing.length) {
-        rows.push({ type: "section", text: "Noch nicht geladen" });
-        models.missing.forEach((model) => rows.push({
+// Geladene Modelle aller Runtimes. Die von LM Studio und Hugging Face stehen auch da, wenn das Programm weg ist: sie belegen weiter Platz.
+function modelRows(software) {
+    if (!software || !software.available) return [];
+    const models = software.models || [];
+    return [
+        { type: "section", text: "Modelle" },
+        ...(models.length || software.error ? [] : [{ type: "note", text: "Noch kein Modell geladen." }]),
+        ...models.map((model) => ({
             type: "item", title: model.name, level: "none", middle: true,
-            detail: model.why === "eingestellt" ? "In Local Dev eingestellt, aber nicht geladen" : ["Vorschlag", model.note].filter(Boolean).join(" · "),
-            buttons: models.cli ? [{ label: "Laden…", action: { action: "modelPull", name: model.name } }] : [],
-        }));
-    }
-    return rows;
+            detail: [model.runtime, modelSize(model.size), model.partial ? "nur teilweise geladen" : model.modified ? `geladen ${model.modified}` : ""].filter(Boolean).join(" · "),
+            buttons: [{ label: "Entfernen…", action: { action: "modelRemove", model } }],
+        })),
+        { type: "footer", buttons: [{ label: "Aktualisieren", action: { action: "refresh" } }] },
+    ];
 }
 
 // Gespeicherte Paare aus Modell und CLI. Der Preset-Editor (Projekte) bietet sie als Terminal an. Ein Modell, das noch nicht
@@ -1219,8 +1181,7 @@ function comboRows(state) {
     const rows = [{ type: "section", text: "Kombinationen aus Modell und CLI" }];
     if (combos.error) rows.push({ type: "note", text: `⚠︎ ${combos.error}`, level: "warn" });
     else if (!combos.items.length) rows.push({ type: "note", text: "Noch keine Kombination. Gespeicherte erscheinen unter Projekte im Preset-Editor als Terminal." });
-    const installed = Object.fromEntries(((state.hostSoftware || {}).hosts || []).filter((host) => host.installed && host.models).map((host) => [host.id, host.models]));
-    if (state.models && state.models.available && !state.models.error) installed.ollama = state.models.models.map((model) => model.name);
+    const installed = Object.fromEntries(((state.hostSoftware || {}).hosts || []).filter((host) => host.installed).map((host) => [host.id, host.models]));
     combos.items.forEach((combo) => {
         const missing = installed[combo.provider] !== undefined && !installed[combo.provider].includes(combo.model);
         rows.push({
@@ -1236,8 +1197,8 @@ function comboRows(state) {
 function localDevRows(state) {
     const local = state.entries.find((entry) => entry.id === "local");
     return local
-        ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...hostRows(state.hostSoftware), ...hostModelRows(state.hostSoftware),
-            ...modelRows(state.models), ...comboRows(state)]
+        ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...hostRows(state.hostSoftware), ...modelRows(state.hostSoftware),
+            ...comboRows(state)]
         : [{ type: "note", text: "Das Local-Dev-Modul ist nicht verfügbar." }];
 }
 
@@ -2127,20 +2088,11 @@ function nativeUi(app, python, core) {
             alert.informativeText = $(`Entfernt wird, auch wenn es gerade läuft:\n${host.removes.map((part) => `• ${part}`).join("\n")}\n\n` +
                 `Es bleibt: ${host.keeps}\n\nEin Terminal öffnet sich und führt es aus. Kombinationen und Terminals, die ${host.name} nutzen, ` +
                 "bleiben gespeichert und gehen wieder, sobald es erneut installiert ist." +
-                (host.models && host.models.length ? " Modelle, die du nicht mehr brauchst, entferne vorher in der Modellliste." : ""));
+                (host.models.length ? " Modelle, die du nicht mehr brauchst, entferne vorher in der Modellliste." : ""));
             alert.alertStyle = $.NSAlertStyleWarning;
             alert.addButtonWithTitle($("Abbrechen"));
             alert.addButtonWithTitle($("Entfernen"));
             return isButton(present(alert, null), $.NSAlertSecondButtonReturn);
-        },
-        confirmModelPull(name) {
-            const alert = $.NSAlert.alloc.init;
-            alert.messageText = $(`Modell „${name}“ laden?`);
-            alert.informativeText = $("Ein Terminal öffnet sich und lädt das Modell mit „ollama pull“. Das kann mehrere GB groß sein und " +
-                "dauert, bis es fertig ist. Danach hier unter Local Dev auf „Aktualisieren“ klicken.");
-            alert.addButtonWithTitle($("Laden"));
-            alert.addButtonWithTitle($("Abbrechen"));
-            return isButton(present(alert, null), $.NSAlertFirstButtonReturn);
         },
         confirmModelRemove(name, store) {
             const alert = $.NSAlert.alloc.init;
@@ -2153,38 +2105,20 @@ function nativeUi(app, python, core) {
             alert.addButtonWithTitle($("Entfernen"));
             return isButton(present(alert, null), $.NSAlertSecondButtonReturn);
         },
-        // Ein Modell für eine LLM-Runtime: Vorschlag wählen oder Namen eintippen. Ergebnis: der Name, "" (im Terminal aussuchen) oder null.
-        askHostModel(host) {
-            const field = $.NSComboBox.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, 26));
-            host.suggestions.forEach((model) => field.addItemWithObjectValue($(model.name)));
-            const alert = $.NSAlert.alloc.init;
-            alert.messageText = $(`Modell für ${host.name} laden`);
-            alert.informativeText = $([host.hint,
-                host.suggestions.map((model) => `• ${model.name}: ${modelSize(model.gb * 1e9)}, ab ${model.memory} GB Arbeitsspeicher`).join("\n"),
-                "Ein Terminal öffnet sich und lädt das Modell. Bleibt das Feld leer, wählst du dort aus Vorschlägen."].filter(Boolean).join("\n\n"));
-            alert.accessoryView = field;
-            alert.window.initialFirstResponder = field;
-            alert.addButtonWithTitle($("Laden"));
-            alert.addButtonWithTitle($("Abbrechen"));
-            return isButton(present(alert, { field }), $.NSAlertFirstButtonReturn) ? ObjC.unwrap(field.stringValue).trim() : null;
-        },
-        // Ein Modellname zum Laden (jeder Name aus der Ollama-Bibliothek). Ergebnis: der Name oder null.
-        askModelName() {
-            let note = "";
-            for (;;) {
+        // Ein Modell für eine LLM-Runtime, als Name oder Link. Ergebnis: der Text oder null; geprüft wird er im Modul.
+        askModel(host) {
+            for (let note = ""; ; note = "Bitte einen Namen oder Link eingeben.") {
                 const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, 24));
-                field.placeholderString = $("zum Beispiel qwen2.5-coder:7b");
                 const alert = $.NSAlert.alloc.init;
-                alert.messageText = $("Ollama-Modell laden");
-                alert.informativeText = $(note || "Name wie bei „ollama pull“ (oder direkt den Befehl von ollama.com einfügen). Ein Terminal öffnet sich und lädt das Modell.");
+                alert.messageText = $(`Modell für ${host.name} laden`);
+                alert.informativeText = $([note, host.hint, "Ein Terminal öffnet sich und lädt das Modell, oft mehrere GB."].filter(Boolean).join("\n\n"));
                 alert.accessoryView = field;
                 alert.window.initialFirstResponder = field;
                 alert.addButtonWithTitle($("Laden"));
                 alert.addButtonWithTitle($("Abbrechen"));
                 if (!isButton(present(alert, { field }), $.NSAlertFirstButtonReturn)) return null;
-                const name = ObjC.unwrap(field.stringValue).trim().replace(/^ollama\s+(?:pull|run)\s+/i, "").trim();
+                const name = ObjC.unwrap(field.stringValue).trim();
                 if (name) return name;
-                note = "Bitte einen Modellnamen eingeben, zum Beispiel qwen2.5-coder:7b.";
             }
         },
         confirmRemoveConnection(label, host, mac) {

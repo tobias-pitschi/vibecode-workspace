@@ -24,7 +24,7 @@ LAUNCHER = REPO / 'workspaces' / 'VibeCode Workspace.command'
 NAME_MAX = 60
 ENTRY_ID = re.compile(r'[a-z][a-z0-9-]*')
 RESERVED = {'run', 'start', 'list', 'save', 'delete', 'open', 'shortcuts', 'projects',
-            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-remote', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'models', 'host-software', 'combos'}
+            'window', 'help', '_state', '_ssh', 'ssh-open', 'folders', 'presets', 'settings', 'open-folder', 'open-remote', 'open-workspace', 'workspace-quick', 'workspace-share', 'local-options', 'local-settings', 'local-default', 'tailscale', 'host-software', 'combos'}
 # Everything the window may trigger over SSH. Fixed on purpose: no arbitrary commands.
 SSH_ACTIONS = ('share', 'share-wake', 'share-recheck', 'join', 'allow-check', 'allow',
                'tailnet', 'invite', 'inbox', 'accept', 'grant-check', 'grant', 'revoke', 'forget')
@@ -707,26 +707,11 @@ def combo_action(action, value):
     return items
 
 
-# --- Ollama-Modelle: installierte und noch nicht geladene, Laden (im Terminal) und Entfernen -------------------------------
-
-def ollama_models():
-    """The Ollama models for the Local Dev tab: {'available', 'provider', 'cli', 'models', 'missing', 'error'}. The local-dev module
-    reads its own files (no `ollama` call, no network), so this is cheap enough for every redraw."""
-    if 'local-models' not in {e['id'] for e in module_entries()}:
-        return {'available': False}
-    try:
-        result = call_module('local-models', ['list'], timeout=15)
-        data = json.loads(result['out']) if not result['code'] else None
-        if (not isinstance(data, dict) or type(data.get('available')) is not bool
-                or (data['available'] and not all(isinstance(data.get(key), list) for key in ('models', 'missing')))):
-            raise ValueError(re.sub(r'^×\s*', '', (result['err'] or result['out'] or 'Ungültige Antwort').splitlines()[-1]))
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        return {'available': True, 'error': f'Ollama-Modelle: {exc}', 'models': [], 'missing': []}
-    return data
-
+# --- LLM-Runtimes und ihre Modelle: Auflistung, Installieren und Laden (im Terminal), Entfernen ----------------------------
 
 def host_software():
-    """The LLM runtimes and their models for the Local Dev tab: {'available', 'hosts', 'models', 'error'}. Reads files only, like ollama_models."""
+    """The LLM runtimes and their models for the Local Dev tab: {'available', 'hosts', 'models', 'error'}. The module reads its
+    own files (no program call, no network), so this is cheap enough for every redraw."""
     if 'local-hosts' not in {e['id'] for e in module_entries()}:
         return {'available': False}
     try:
@@ -739,15 +724,17 @@ def host_software():
     return data
 
 
-HOST_ACTIONS = {'install': 'Dort läuft die Installation.', 'remove': 'Dort wird entfernt.', 'pull': 'Dort wählst du das Modell aus.'}
+HOST_ACTIONS = {'install': 'Dort läuft die Installation.', 'remove': 'Dort wird entfernt.', 'pull': 'Dort wird das Modell geladen.'}
 REMOVE_MODEL_TIMEOUT = 330              # above everything hosts.py waits for: killed halfway, it would leave Magnitude's service running
 
 
 def host_action(action, host_id, model=None):
-    """Install or remove an LLM runtime or load `model` for it (all in a Terminal; without a model it asks there), enter an installed one in
-    Local Dev, or delete a downloaded model (host_id is then the store it is in). Only IDs and names travel; the module looks up what to run."""
-    if action not in (*HOST_ACTIONS, 'add', 'remove-model') or model and action not in ('pull', 'remove-model'):
+    """Install or remove an LLM runtime or load `model` for it (all in a Terminal), enter an installed one in Local Dev, or delete a
+    downloaded model (host_id is then the store it is in). Only IDs and names travel; the module looks up what to run."""
+    if action not in (*HOST_ACTIONS, 'add', 'remove-model'):
         raise ValueError(f'Unbekannte Host-Aktion „{action}“.')
+    if bool(model) != (action in ('pull', 'remove-model')):
+        raise ValueError('Einen Modellnamen brauchen genau „pull“ und „remove-model“.')
     entries = {e['id']: e for e in module_entries()}
     if 'local-hosts' not in entries:
         raise ValueError('Das Local-Dev-Modul fehlt.')
@@ -759,29 +746,7 @@ def host_action(action, host_id, model=None):
     if action not in HOST_ACTIONS:
         return result['out'].splitlines()[-1]                           # Magnitude may report its start before it
     open_in_terminal(entry_argv(entries['local-hosts'], [action, *target]))
-    return (f'Terminal geöffnet. {f"Dort wird „{model}“ geladen." if model else HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.')
-
-
-def model_action(action, name):
-    """Download (opens a Terminal: the progress is the point) or remove one Ollama model. The module checks the name."""
-    if action not in ('pull', 'remove'):
-        raise ValueError(f'Unbekannte Modell-Aktion „{action}“.')
-    entries = {e['id']: e for e in module_entries()}
-    if 'local-models' not in entries:
-        raise ValueError('Das Local-Dev-Modul fehlt.')
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError('Bitte einen Modellnamen angeben.')
-    if action == 'pull':
-        check = call_module('local-models', ['check', name], timeout=15)         # a wrong name must fail here, not in a Terminal
-        if check['code']:
-            raise ValueError(re.sub(r'^×\s*', '', check['err'] or check['out'] or 'Ungültiger Modellname.'))
-        open_in_terminal(entry_argv(entries['local-models'], ['pull', name]))
-        return (f'Terminal geöffnet. Dort wird „{name}“ geladen. Ist es fertig, hier unter Local Dev auf „Aktualisieren“ '
-                'klicken, dann steht das Modell in der Liste.')
-    result = call_module('local-models', ['remove', name], timeout=90)
-    if result['code']:
-        raise ValueError(re.sub(r'^×\s*', '', result['err'] or result['out'] or f'Status {result["code"]}'))
-    return result['out']
+    return f'Terminal geöffnet. {HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.'
 
 
 def setting_action(name, enabled):
@@ -1466,7 +1431,6 @@ def state():
     menu = [e for e in module_entries() if e.get('menu')]
     with ThreadPoolExecutor(max_workers=4) as pool:      # Modulstatus parallel: das Fenster soll zügig öffnen
         tailscale = pool.submit(tailscale_info)
-        models = pool.submit(ollama_models)
         hosts = pool.submit(host_software)
         statuses = list(pool.map(entry_status, menu))
     ssh = ssh_state()
@@ -1485,7 +1449,6 @@ def state():
         'settings': {'wake': wake_state(), 'autoContinue': auto_continue_state(),
                      'codexAutoResume': codex_auto_resume_state()},
         'tailscale': tailscale.result(),
-        'models': models.result(),
         'hostSoftware': hosts.result(),
         'combos': combos_state(),
     }
@@ -1576,14 +1539,9 @@ def main(argv):
             items = combo_action(options.action, {key: getattr(options, key) for key in LOCAL_DEV_KEYS})
             print(json.dumps(items, ensure_ascii=False))
         return 0
-    if command == 'models':
-        if len(rest) != 2:
-            raise ValueError('Aufruf: vibecode models pull|remove MODELL')
-        print(model_action(rest[0], rest[1]))
-        return 0
     if command == 'host-software':
         if len(rest) not in (2, 3):
-            raise ValueError('Aufruf: vibecode host-software install|remove|add ID | pull ID [MODELL] | remove-model ORDNER MODELL')
+            raise ValueError('Aufruf: vibecode host-software install|remove|add ID | pull ID MODELL | remove-model ORDNER MODELL')
         print(host_action(*rest))
         return 0
     if command == 'tailscale':

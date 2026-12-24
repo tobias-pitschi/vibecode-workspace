@@ -1,4 +1,4 @@
-"""Ollama models (local-dev/models.py): only throwaway folders and a fake `ollama`, never the real one."""
+"""Ollama models (local-dev/models.py), used the way the window does: through hosts.py. Only throwaway folders and a fake `ollama`, never the real one."""
 import importlib.util
 import json
 import os
@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'local-dev' / 'models.py'
-spec = importlib.util.spec_from_file_location('local_models', SCRIPT)
+SCRIPT = ROOT / 'local-dev' / 'hosts.py'
+spec = importlib.util.spec_from_file_location('local_models', SCRIPT.with_name('models.py'))
 models = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(models)
 
@@ -40,14 +40,20 @@ class ModelsTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'config': {'size': 5}, 'layers': [{'size': size} for size in layers]}), encoding='utf-8')
 
-    def run_models(self, *args, fail=''):
-        env = dict(os.environ, LOCAL_DEV_CONFIG_FILE=str(self.config), OLLAMA_MODELS=str(self.models), FAKE_LOG=str(self.log), FAKE_FAIL=fail)
-        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
+    def run_hosts(self, *args, script=SCRIPT, **extra):
+        env = dict(os.environ, HOME=str(self.tmp), HF_HOME='', PATH='/usr/bin:/bin', LOCAL_DEV_SYSTEM_ROOT=str(self.tmp / 'system'),
+                   LOCAL_DEV_STATE_DIR=str(self.tmp / 'state'), LOCAL_DEV_CONFIG_FILE=str(self.config), OLLAMA_MODELS=str(self.models),
+                   FAKE_LOG=str(self.log), FAKE_FAIL='')
+        env.update(extra)
+        return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
 
-    def listing(self):
-        result = self.run_models('list')
+    def listing(self, **extra):
+        result = self.run_hosts('list', **extra)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def ollama(self):
+        return next(host for host in self.listing()['hosts'] if host['id'] == 'ollama')
 
     def test_ollama_prefers_the_app_for_mlx_and_respects_explicit_commands(self):
         bundled = self.tmp / 'Ollama.app' / 'Contents' / 'Resources' / 'ollama'
@@ -67,20 +73,10 @@ class ModelsTests(unittest.TestCase):
         found = {model['name']: model['size'] for model in self.listing()['models']}
         self.assertEqual(found, {'qwen2.5-coder:7b': 125, 'llama3.1:8b': 1005, 'someone/tool:latest': 125,
                                  'registry.example.invalid/team/private:1b': 125})
-        self.assertTrue(all(model['modified'].endswith('Z') for model in self.listing()['models']))
-        self.assertEqual([m['name'] for m in self.listing()['models']], sorted(found, key=str.casefold))
-
-    def test_not_downloaded_are_the_configured_and_suggested_models_without_the_installed_ones(self):
-        self.manifest('qwen2.5-coder:7b')
-        data = self.listing()
-        names = [item['name'] for item in data['missing']]
-        self.assertEqual(names[0], 'deepseek-coder:6.7b')                           # the configured one first
-        self.assertEqual(data['missing'][0]['why'], 'eingestellt')
-        self.assertNotIn('qwen2.5-coder:7b', names)                                 # installed: not offered again
-        self.assertEqual(len(names), len(set(names)))
-        self.assertTrue(all(item['why'] == 'Vorschlag' for item in data['missing'][1:]))
-        self.manifest('deepseek-coder:6.7b')
-        self.assertNotIn('deepseek-coder:6.7b', [item['name'] for item in self.listing()['missing']])
+        self.assertTrue(all((model['store'], model['runtime'], model['partial']) == ('ollama', 'Ollama', False) and len(model['modified']) == 10
+                            for model in self.listing()['models']))
+        self.assertEqual(self.ollama()['models'], sorted(found, key=str.casefold))
+        self.assertEqual(self.run_hosts('models', 'ollama').stdout.split(), sorted(found, key=str.casefold))       # what launcher.zsh offers
 
     def test_listing_never_calls_ollama_and_survives_missing_or_broken_files(self):
         self.manifest('ok:1b')
@@ -91,65 +87,57 @@ class ModelsTests(unittest.TestCase):
         found = {model['name']: model['size'] for model in self.listing()['models']}
         self.assertEqual(found, {'broken:latest': 0, 'ok:1b': 125})                # a manifest nobody can read counts 0 bytes
         self.assertFalse(self.log.exists())                                        # the fake was never started
-        empty = self.tmp / 'nothing'
-        env = dict(os.environ, LOCAL_DEV_CONFIG_FILE=str(self.config), OLLAMA_MODELS=str(empty))
-        out = subprocess.run([sys.executable, str(SCRIPT), 'list'], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
-        self.assertEqual(json.loads(out.stdout)['models'], [])
+        self.assertEqual(self.listing(OLLAMA_MODELS=str(self.tmp / 'nothing'))['models'], [])
 
-    def test_cli_flag_and_a_config_without_ollama(self):
-        self.assertTrue(self.listing()['cli'])
+    def test_models_are_listed_only_while_ollama_can_remove_them(self):
+        self.manifest('a:1b')
+        self.assertTrue(self.ollama()['installed'])                                # a program of the person's own, named in the profile
         self.write_config(server_command=str(self.tmp / 'gibt-es-nicht'))
-        self.assertFalse(self.listing()['cli'])
-        self.config.write_text(json.dumps({'providers': {'mlx': {'type': 'mlx'}}}), encoding='utf-8')
-        self.assertEqual(self.listing(), {'available': False})
+        self.assertEqual((self.ollama()['installed'], self.listing()['models']), (False, []))
+        for command in (('pull', 'ollama'), ('remove-model', 'ollama')):
+            result = self.run_hosts(*command, 'a:1b')
+            self.assertEqual(result.returncode, 1, command)
+            self.assertRegex(result.stderr, 'Ollama (ist nicht installiert|wurde nicht gefunden)')
 
     def test_remove_runs_ollama_rm_for_an_installed_model_only(self):
         self.manifest('qwen2.5-coder:7b')
         self.write_config(host='127.0.0.1', port=11555)
-        ok = self.run_models('remove', 'qwen2.5-coder:7b')
+        ok = self.run_hosts('remove-model', 'ollama', 'qwen2.5-coder:7b')
         self.assertEqual((ok.returncode, ok.stdout.strip()), (0, '„qwen2.5-coder:7b“ wurde entfernt.'))
         self.assertEqual(self.log.read_text().strip(), '127.0.0.1:11555 rm qwen2.5-coder:7b')
         self.log.unlink()
-        other = self.run_models('remove', 'llama3.1:8b')
+        other = self.run_hosts('remove-model', 'ollama', 'llama3.1:8b')
         self.assertEqual(other.returncode, 1)
-        self.assertIn('nicht installiert', other.stderr)
+        self.assertIn('nicht geladen', other.stderr)
         self.assertFalse(self.log.exists())
 
     def test_remove_reports_why_ollama_failed(self):
         self.manifest('qwen2.5-coder:7b')
-        failed = self.run_models('remove', 'qwen2.5-coder:7b', fail='could not connect to ollama app, is it running?')
+        failed = self.run_hosts('remove-model', 'ollama', 'qwen2.5-coder:7b', FAKE_FAIL='could not connect to ollama app, is it running?')
         self.assertEqual(failed.returncode, 1)
         self.assertIn('could not connect to ollama app, is it running?', failed.stderr)
 
     def test_names_are_checked_before_anything_runs(self):
         for bad in ('-oProxy', '--force', 'a b', '../x', 'x;rm', '', 'a:b:c', 'x' * 400, 'ok\nname'):
-            for command in ('check', 'remove', 'pull'):
+            for command in ('check', 'pull'):
                 with self.subTest(command=command, name=bad):
-                    result = self.run_models(command, bad)
+                    result = self.run_hosts(command, 'ollama', bad)
                     self.assertEqual(result.returncode, 1)
                     self.assertIn('Ungültiger Modellname', result.stderr)
-        self.assertFalse(self.log.exists())
-
-    def test_check_has_no_side_effects(self):
-        result = self.run_models('check', 'qwen2.5-coder:7b')
-        self.assertEqual((result.returncode, result.stdout.strip()), (0, 'ok'))
+        self.assertEqual(self.run_hosts('check', 'ollama', 'qwen2.5-coder:7b').stdout, 'ok\n')
         self.assertFalse(self.log.exists())
 
     def test_pull_replaces_itself_with_ollama_pull_and_the_configured_endpoint(self):
         self.write_config(port=11999)
-        result = self.run_models('pull', 'qwen2.5-coder:7b')
-        self.assertEqual(result.returncode, 0)
+        result = self.run_hosts('pull', 'ollama', 'https://ollama.com/library/qwen2.5-coder:7b')
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().strip(), '127.0.0.1:11999 pull qwen2.5-coder:7b')
 
-    def test_missing_ollama_and_wrong_usage(self):
-        self.write_config(server_command=str(self.tmp / 'gibt-es-nicht'))
-        self.manifest('a:1b')
-        for command in ('check', 'remove', 'pull'):
-            result = self.run_models(command, 'a:1b')
-            self.assertEqual(result.returncode, 1, command)
-            self.assertIn('Ollama wurde nicht gefunden', result.stderr)
-        for args in ((), ('list', 'x'), ('check',), ('remove',), ('pull', 'a', 'b'), ('anders',)):
-            self.assertEqual(self.run_models(*args).returncode, 2, args)
+    def test_the_launcher_asks_for_the_usual_program(self):
+        script = SCRIPT.with_name('models.py')
+        self.assertEqual(self.run_hosts('executable', script=script).returncode, 1)
+        self.assertEqual(self.run_hosts('executable', script=script, PATH=f'{self.tmp}:/usr/bin:/bin').stdout.strip(), str(self.fake))
+        self.assertEqual(self.run_hosts('list', script=script).returncode, 2)
 
 
 if __name__ == '__main__':

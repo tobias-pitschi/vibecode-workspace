@@ -9,13 +9,13 @@
     hosts.py add ID                copy the profile from local-ai.example.json into local-ai.json if it is missing
     hosts.py executable ID         path of the installed program, for launcher.zsh
     hosts.py models ID             downloaded model names, one per line (reads files only)
-    hosts.py pull ID [NAME]        download a model and wait for it; without NAME it shows suggestions and asks
-    hosts.py remove-model STORE NAME   delete a downloaded model; STORE is magnitude, lmstudio or huggingface (shared by MLX-LM, vLLM and others)
+    hosts.py pull ID NAME          download a model and wait for it; NAME may be the link to its page
+    hosts.py remove-model STORE NAME   delete a downloaded model; STORE is magnitude, ollama, lmstudio or huggingface (shared by MLX-LM, vLLM and others)
     hosts.py serve lmstudio PORT   run LM Studio's server in the foreground, for launcher.zsh
     hosts.py load lmstudio NAME CONTEXT   load a model into the running LM Studio under exactly this name, for launcher.zsh
 
-The catalog is hosts.json; ID is its `id` or its `command`. The window passes only an ID, never a command or URL. Ollama's own models are
-in models.py.
+The catalog is hosts.json; ID is its `id` or its `command`. The window passes only IDs and model names, never a command. What is special
+about Ollama's models is in models.py.
 
 Standard library only (Python 3.9 is enough). Reads the same local-ai.json as launcher.zsh (LOCAL_DEV_CONFIG_FILE overrides it).
 """
@@ -37,14 +37,13 @@ import models
 
 HERE = Path(__file__).resolve().parent
 MAGNITUDE_HEALTH = 'http://127.0.0.1:10100/health'
+ONE_VERSION = 'Eindeutig ist der Link zu einer .gguf-Datei auf Hugging Face.'
 STOP_TIMEOUT = 10
 START_TIMEOUT = 180                 # the first start fetches Magnitude's own engine
-MEASURE_TIMEOUT = 300               # recommendations stay empty until Magnitude has measured this Mac
 OPTIMIZE_TIMEOUT = 300
 APPEAR_TIMEOUT = 20                 # a model may take a moment to show up in `models list` after `models pull`
 POLL = float(os.environ.get('LOCAL_DEV_HOSTS_POLL_SECONDS') or 2)
 GONE_TIMEOUT = 15 * POLL            # a server that is starting or busy with a big model may miss some checks
-SETTLE = 5 * POLL                   # recommendations arrive in batches, the small models last
 # Passed as one argument, never through a shell: no leading "-", no spaces or control characters.
 MODEL = re.compile(r'[A-Za-z0-9][!-~]{0,300}')
 HUB_MODEL = re.compile(r'[A-Za-z0-9][\w.-]*/[\w.-]+', re.ASCII)
@@ -70,7 +69,7 @@ def located(path):
 
 def executable(host):
     if host['id'] == 'ollama':
-        return models.resolve_executable(None)
+        return models.resolve_executable(models.ollama_provider()[1].get('server_command')) or models.resolve_executable(None)
     for candidate in host.get('executables', []):                      # a path through "llmster/.." exists only while llmster does
         found = models.resolve_executable(located(candidate))
         if found:
@@ -93,11 +92,15 @@ def brew_package(install):
     return ['--cask', install['cask']] if 'cask' in install else ['--formula', install['formula']]
 
 
+def profiles():
+    providers = (models.read_json(models.config_path()) or {}).get('providers')
+    return {key: profile for key, profile in providers.items() if isinstance(profile, dict)} if isinstance(providers, dict) else {}
+
+
 def configured(host):
     if host['id'] == 'ollama':
         return models.ollama_provider()[0] is not None                  # by type, as models.py reads it; the profile may have any name
-    providers = (models.read_json(models.config_path()) or {}).get('providers')
-    return isinstance(providers, dict) and host['id'] in providers
+    return host['id'] in profiles()
 
 
 # --- Downloaded models. Each store answers {name: [files and folders that are this model]}; listing and removal both use it. --------
@@ -120,6 +123,10 @@ def magnitude_models():
         if path.is_file() and not NOT_A_MODEL.search(name):
             found['hf:' + '/'.join(repository.split('--', 2)[1:]) + '/' + name] = gguf_parts(path)
     return found
+
+
+def ollama_models():
+    return {name: [manifest] for name, manifest in models.installed_models().items()}
 
 
 def lmstudio_models():
@@ -168,7 +175,7 @@ def hub_models(complete=True):
     return found
 
 
-STORES = {'magnitude': ('Magnitude', magnitude_models), 'lmstudio': ('LM Studio', lmstudio_models), 'huggingface': ('Hugging Face', hub_models)}
+STORES = {'magnitude': magnitude_models, 'ollama': ollama_models, 'lmstudio': lmstudio_models, 'huggingface': hub_models}
 
 
 def store_of(host):
@@ -176,20 +183,31 @@ def store_of(host):
 
 
 def downloaded_models(host):
-    return sorted(STORES[store_of(host)][1](), key=str.casefold) if host.get('models') else []
+    return sorted(STORES[store_of(host)](), key=str.casefold)
+
+
+def used_by(store, name):
+    """Who runs this model, for people. Not every program can run what the shared Hugging Face folder holds, so a profile of the person's own
+    that names the model comes first."""
+    if store != 'huggingface':
+        return host_by_id(store)['name']
+    ids = {host['id'] for host in catalog()}
+    own = [str(profile.get('name') or key) for key, profile in profiles().items() if key not in ids and profile.get('default_model') == name]
+    return ', '.join(own or [host['name'] for host in catalog() if store_of(host) == store and executable(host)]) or 'Hugging Face'
 
 
 def model_details():
-    """Every downloaded model for the window. Magnitude's are listed only while it is installed: it has to remove them itself."""
+    """Every downloaded model for the window. Those of Magnitude and Ollama only while it is installed: it has to remove them itself."""
     def details(store, name, paths, partial=False):
         try:
             files = {os.path.realpath(file) for path in paths for file in ([path] if path.is_file() else path.rglob('*')) if file.is_file()}
-            size, day = sum(map(os.path.getsize, files)), time.strftime('%Y-%m-%d', time.localtime(paths[0].stat().st_mtime))
+            size = models.manifest_size(paths[0]) if store == 'ollama' else sum(map(os.path.getsize, files))
+            day = time.strftime('%Y-%m-%d', time.localtime(paths[0].stat().st_mtime))
         except OSError:                                                 # changing right now
             size, day = 0, ''
-        return {'store': store, 'storeName': STORES[store][0], 'name': name, 'size': size, 'modified': day, 'partial': partial}
-    found = [details(store, name, paths) for store, (_, read) in STORES.items() if store != 'magnitude' or executable(host_by_id(store))
-             for name, paths in read().items()]
+        return {'store': store, 'runtime': used_by(store, name), 'name': name, 'size': size, 'modified': day, 'partial': partial}
+    found = [details(store, name, paths) for store, read in STORES.items()
+             if store not in ('magnitude', 'ollama') or executable(host_by_id(store)) for name, paths in read().items()]
     found += [details('huggingface', name, paths, partial=True) for name, paths in hub_models(complete=False).items()]
     return sorted(found, key=lambda model: model['name'].casefold())
 
@@ -198,12 +216,11 @@ def listing():
     result = []
     for host in catalog():
         install = host['install']
-        item = {'id': host['id'], 'name': host['name'], 'note': host['note'], 'homepage': host['homepage'],
+        installed = executable(host) is not None
+        item = {'id': host['id'], 'name': host['name'], 'note': host['note'], 'homepage': host['library' if installed else 'homepage'],
                 'changes': host['changes'], 'source': install.get('script') or ' '.join(['brew', 'install', *brew_package(install)]),
-                'installed': executable(host) is not None, 'configured': configured(host), 'blocked': blocked(host),
-                'removes': [text for text, _, _ in removal(host)], 'keeps': host['keeps']}
-        if host.get('models'):
-            item.update(models=downloaded_models(host), suggestions=host['models'] if isinstance(host['models'], list) else [], hint=host['hint'])
+                'installed': installed, 'configured': configured(host), 'blocked': blocked(host),
+                'removes': [text for text, _, _ in removal(host)], 'keeps': host['keeps'], 'models': downloaded_models(host), 'hint': host['hint']}
         result.append(item)
     return {'available': True, 'hosts': result, 'models': model_details()}
 
@@ -355,8 +372,7 @@ def healthy(url):
 @contextmanager
 def magnitude_service(cli):
     """Use the running service, or run one for as long as this download takes."""
-    profile = ((models.read_json(models.config_path()) or {}).get('providers') or {}).get('magnitude') or {}
-    url = profile.get('health_url') or MAGNITUDE_HEALTH
+    url = profiles().get('magnitude', {}).get('health_url') or MAGNITUDE_HEALTH
     if healthy(url):
         yield
         return
@@ -382,50 +398,35 @@ def magnitude_service(cli):
 def magnitude(cli, *args):
     try:
         result = subprocess.run([cli, 'models', *args, '--json'], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-        data = json.loads(result.stdout)
+        data = json.loads(result.stdout or result.stderr)               # errors are JSON too, on stderr
     except (ValueError, subprocess.TimeoutExpired):
         raise ValueError('Magnitude hat keine lesbare Antwort gegeben.') from None
     if result.returncode or 'error' in data:
-        raise ValueError('Magnitude: ' + str((data.get('error') or {}).get('message') or f'Status {result.returncode}'))
+        error = data.get('error') or {}
+        raise ValueError(f'Magnitude: {error.get("message") or f"Status {result.returncode}"}'
+                         + (f' {ONE_VERSION}' if error.get('code') == 'invalid_model_reference' else ''))
     return data
 
 
 def model_name(host, name):
-    """The name to download, checked. A link to a Hugging Face page counts as the model on it; LM Studio reads such links itself."""
+    """The name to download, checked. A link to a page about a model counts as that model; Magnitude and LM Studio read links to Hugging Face
+    themselves."""
     store = store_of(host)
-    if store != 'lmstudio':
-        name = re.sub(r'^https://huggingface\.co/([^/?#]+/[^/?#]+).*', r'\1', name)
-    if not (HUB_MODEL if store == 'huggingface' else MODEL).fullmatch(name):
+    if store == 'ollama':
+        name = re.sub(r'^ollama\s+(?:pull|run)\s+', '', name)          # the command its pages offer to copy
+    link = re.fullmatch(r'https://([\w.]+)/(.*?)/?(?:[?#].*)?', name)
+    site, page = link.groups() if link else ('', '')
+    if (store, site) == ('ollama', 'ollama.com'):
+        name = re.sub(r'^library(?:/|$)|/tags$', '', page)
+    elif (store, site) == ('lmstudio', 'lmstudio.ai'):
+        name = re.sub(r'^models(?:/|$)', '', page)
+    elif (store, site) == ('huggingface', 'huggingface.co'):
+        name = '/'.join(page.split('/')[:2])
+    elif link and (store == 'ollama' or site != 'huggingface.co'):
+        name = ''                                                       # another site says nothing this runtime can load
+    if '..' in name or not {'ollama': models.MODEL_NAME, 'huggingface': HUB_MODEL}.get(store, MODEL).fullmatch(name):
         raise ValueError(f'Ungültiger Modellname. {host["hint"]}')
     return name
-
-
-def ask_model(title, example, offers):
-    """offers: [(name, text for people)]. Returns the chosen or typed name, or ''."""
-    print(f'\n{title} (frei auf der Festplatte: {shutil.disk_usage(Path.home()).free / 1e9:.0f} GB):')
-    for number, (_, text) in enumerate(offers, 1):
-        print(f'  {number}) {text}')
-    try:
-        answer = input(f'\nNummer, Hugging-Face-Name ({example}) oder leer zum Abbrechen: ').strip()
-    except EOFError:
-        answer = ''
-    if answer.isdigit() and 1 <= int(answer) <= len(offers):
-        return offers[int(answer) - 1][0]
-    return answer
-
-
-def choose_model(cli):
-    print('→ Magnitude misst diesen Mac und sucht passende Modelle (beim ersten Mal einige Minuten)', flush=True)
-    offers, changed = magnitude(cli, 'recommend').get('models') or [], time.monotonic()
-    deadline = changed + MEASURE_TIMEOUT
-    while time.monotonic() < deadline and (not offers or time.monotonic() - changed < SETTLE):
-        time.sleep(POLL)
-        latest = magnitude(cli, 'recommend').get('models') or []
-        if len(latest) != len(offers):
-            offers, changed = latest, time.monotonic()
-    offers = [offer['model'] for offer in offers]
-    return ask_model('Empfohlen für diesen Mac' if offers else 'Magnitude hat noch keine Empfehlung', 'besitzer/repo:Q4_K_M',
-                     [(model['modelId'], f'{model["presentation"]["displayName"]}  {model["storageBytes"] / 1e9:.1f} GB') for model in offers])
 
 
 def wait_for_model(cli, model_id):
@@ -459,22 +460,18 @@ def pull(host, name):
     cli = executable(host)
     if cli is None:
         raise ValueError(f'{host["name"]} ist nicht installiert.')
-    if not host.get('models'):
-        raise ValueError(f'Modelle für {host["name"]} lädt models.py.')
-    {'magnitude': magnitude_pull, 'lmstudio': lmstudio_pull}.get(host['id'], hub_pull)(host, cli, name)
+    name = model_name(host, name)
+    if host['id'] == 'ollama':
+        models.pull(name)
+    {'magnitude': magnitude_pull, 'lmstudio': lmstudio_pull}.get(host['id'], hub_pull)(cli, name)
 
 
-def magnitude_pull(host, cli, name):
+def magnitude_pull(cli, name):
     with magnitude_service(cli):
-        name = name or choose_model(cli)
-        if not name:
-            print('Abgebrochen, es wurde nichts geladen.')
-            return
-        name = model_name(host, name)
         reply = magnitude(cli, 'pull', name)
         model_id = reply.get('modelId') or (reply.get('added') or {}).get('modelId')
         if not model_id:
-            raise ValueError(f'„{name}“ ist nicht eindeutig. Gib die Variante mit an, zum Beispiel {name}:Q4_K_M.')
+            raise ValueError(f'„{name}“ ist nicht eindeutig. {ONE_VERSION}')
         print(f'→ Lade {model_id} (Abbrechen mit Ctrl-C)', flush=True)
         try:
             wait_for_model(cli, model_id)
@@ -506,15 +503,7 @@ def own_python(cli):
     return next((path for path in (folder / 'python', folder / 'python3') if path.exists()), None)
 
 
-def hub_pull(host, cli, name):
-    memory = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2 ** 30
-    name = name or ask_model(f'Vorschläge für {host["name"]}, dieser Mac hat {memory:.0f} GB Arbeitsspeicher', 'besitzer/repo',
-                             [(model['name'], f'{model["name"]}  {model["gb"]:.1f} GB, ab {model["memory"]} GB Arbeitsspeicher')
-                              for model in host['models']])
-    if not name:
-        print('Abgebrochen, es wurde nichts geladen.')
-        return
-    name = model_name(host, name)
+def hub_pull(cli, name):
     python = own_python(cli)
     if python is None:
         raise ValueError(f'Zu {cli} gehört kein Python. Lade das Modell selbst: hf download {name}')
@@ -535,17 +524,17 @@ def lms(cli, *arguments):
         raise ValueError('LM Studio hat keine lesbare Antwort gegeben. Öffne LM Studio einmal und versuche es erneut.') from None
 
 
-def lmstudio_pull(host, cli, name):
+def lmstudio_pull(cli, name):
     """`lms get` finds only LM Studio's own catalog by name; everything else on Hugging Face needs the link."""
-    wanted = [model_name(host, name)] if name else [None]
-    if name and name.endswith('.gguf') and name.count('/') == 2:        # as lmstudio_models() lists it
+    wanted = [name]
+    if name.endswith('.gguf') and name.count('/') == 2:                 # as lmstudio_models() lists it
         wanted = ['https://huggingface.co/{}/{}/blob/main/{}'.format(*name.split('/'))]
-    elif name and HUB_MODEL.fullmatch(name.partition('@')[0]):
+    elif HUB_MODEL.fullmatch(name.partition('@')[0]):
         wanted.append('https://huggingface.co/' + name)
     for number, source in enumerate(wanted):
         if number:
             print('→ Über den Katalog von LM Studio nicht geladen, weiter mit Hugging Face (Abbrechen mit Ctrl-C)', flush=True)
-        if subprocess.run([cli, 'get', *([source] if source else [])]).returncode == 0:
+        if subprocess.run([cli, 'get', source]).returncode == 0:
             return
     raise ValueError('Das Modell wurde nicht geladen. Die Meldung darüber nennt den Grund.')
 
@@ -566,7 +555,7 @@ def load(host, name, context):
         return next((model for model in lms(cli, 'ls') if name in (model.get('path'), model.get('modelKey'))), None)
     known = find()
     if known is None:
-        lmstudio_pull(host, cli, name)
+        lmstudio_pull(cli, model_name(host, name))
         known = find()
         if known is None:
             raise ValueError(f'LM Studio kennt „{name}“ nicht. Wähle ein Modell aus „Modell laden…“.')
@@ -645,7 +634,7 @@ def hub_remove(name, folder):
     """Newer versions of huggingface_hub keep big files in one store for all models and record there who uses them. An older version
     (exit 3) would delete only the links and leave the gigabytes behind where nobody finds them."""
     if any(blob.is_symlink() for blob in folder.glob('blobs/*')):
-        programs = [executable(host) for host in catalog() if host.get('models') and store_of(host) == 'huggingface']
+        programs = [executable(host) for host in catalog() if store_of(host) == 'huggingface']
         for python in filter(None, (own_python(program) for program in programs if program)):
             result = subprocess.run([str(python), '-I', '-c', HUB_REMOVE, str(hub_folder()), name, str(folder)], capture_output=True, text=True, timeout=120)
             if result.returncode == 0:
@@ -662,7 +651,7 @@ def hub_remove(name, folder):
 def remove_model(store, name):
     if store not in STORES:
         raise ValueError(f'Unbekannter Modellordner „{store}“.')
-    found = STORES[store][1]()
+    found = STORES[store]()
     if store == 'huggingface':
         found.update(hub_models(complete=False))
     if name not in found:
@@ -671,6 +660,8 @@ def remove_model(store, name):
         raise ValueError(f'„{name}“ läuft gerade in Local Dev. Beende zuerst die Sitzung.')
     if store == 'huggingface':
         hub_remove(name, found[name][0])
+    elif store == 'ollama':
+        models.remove(name)
     elif store == 'magnitude':
         cli = executable(host_by_id(store))
         if cli is None:
@@ -699,11 +690,11 @@ def main(argv):
         elif command == 'remove-model' and len(argv) == 3:
             print(remove_model(host_id, name))
         elif len(argv) == 2 and command in ('check', 'install', 'check-remove', 'remove', 'add', 'executable', 'models') \
-                or len(argv) in (2, 3) and command == 'pull' or len(argv) == 3 and command == 'check' \
+                or len(argv) == 3 and command in ('check', 'pull') \
                 or argv[:2] == ['serve', 'lmstudio'] and len(argv) == 3 or argv[:2] == ['load', 'lmstudio'] and len(argv) == 4:
             host = host_by_id(host_id)
             if command == 'check':
-                if name:
+                if len(argv) == 3:
                     model_name(host, name)
                 if executable(host) is None and blocked(host):
                     raise ValueError(blocked(host))
@@ -733,7 +724,7 @@ def main(argv):
                 pull(host, name)
         else:
             print('Aufruf: hosts.py list | check ID [NAME] | install ID | check-remove ID | remove ID | add ID | executable ID | models ID | '
-                  'pull ID [NAME] | remove-model STORE NAME | serve lmstudio PORT | load lmstudio NAME CONTEXT', file=sys.stderr)
+                  'pull ID NAME | remove-model STORE NAME | serve lmstudio PORT | load lmstudio NAME CONTEXT', file=sys.stderr)
             return 2
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f'\n× {exc}' if command in ('install', 'remove', 'pull') else f'× {exc}', file=sys.stderr)

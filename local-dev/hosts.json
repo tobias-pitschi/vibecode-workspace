@@ -5,29 +5,32 @@
       "name": "Magnitude",
       "note": "Lädt Modelle passend zu diesem Mac, für OpenCode und Codex",
       "homepage": "https://magnitude.dev",
+      "library": "https://magnitude.dev/models",
       "executables": ["~/.magnitude/bin/magnitude", "/Applications/Magnitude.app/Contents/Resources/magnitude", "~/Applications/Magnitude.app/Contents/Resources/magnitude"],
       "install": {"script": "https://magnitude.dev/install.sh"},
       "changes": "Etwa 150 MB nach ~/.magnitude, ohne Administratorrechte. Der Installer trägt ~/.magnitude/bin in den PATH deiner Shell-Dateien ein (z. B. ~/.zshrc). Braucht macOS 15 oder neuer.",
       "remove": {"paths": ["/Applications/Magnitude.app", "~/Applications/Magnitude.app", "~/.magnitude/cli", "~/.magnitude/bin"]},
       "keeps": "Geladene Modelle und Einstellungen in ~/.magnitude sowie der PATH-Eintrag in deinen Shell-Dateien.",
-      "hint": "GGUF-Modell von Hugging Face, zum Beispiel besitzer/repo:Q4_K_M.",
-      "models": true
+      "hint": "GGUF-Modell von Hugging Face, zum Beispiel besitzer/repo:Q4_K_M, oder der Link dazu. Auf magnitude.dev/models steht er bei jedem Modell."
     },
     {
       "id": "ollama",
       "name": "Ollama",
       "note": "Große Modellbibliothek, für OpenCode und Codex",
       "homepage": "https://ollama.com/download",
+      "library": "https://ollama.com/library",
       "install": {"cask": "ollama-app", "open": "Ollama"},
       "changes": "Homebrew legt Ollama.app in den Programme-Ordner und den Befehl ollama in den PATH. Danach wird Ollama einmal geöffnet, damit der Dienst läuft.",
       "remove": {"formula": "ollama", "cask": "ollama-app", "paths": ["/Applications/Ollama.app", "~/Applications/Ollama.app"], "link": "/usr/local/bin/ollama"},
-      "keeps": "Geladene Modelle in ~/.ollama."
+      "keeps": "Geladene Modelle in ~/.ollama.",
+      "hint": "Name oder Link von ollama.com/library, zum Beispiel qwen2.5-coder:7b."
     },
     {
       "id": "lmstudio",
       "name": "LM Studio",
       "note": "App mit Modellsuche und Chat, für OpenCode und Codex",
       "homepage": "https://lmstudio.ai/download",
+      "library": "https://lmstudio.ai/models",
       "command": "lms",
       "executables": ["/Applications/LM Studio.app/Contents/Resources/app/.webpack/lms", "~/Applications/LM Studio.app/Contents/Resources/app/.webpack/lms", "~/.lmstudio/llmster/../bin/lms"],
       "install": {"cask": "lm-studio", "open": "LM Studio"},
@@ -35,32 +38,28 @@
       "changes": "Etwa 700 MB Download, 2 GB auf der Festplatte. Homebrew legt LM Studio.app in den Programme-Ordner. Danach wird LM Studio einmal geöffnet und richtet ~/.lmstudio ein.",
       "remove": {"cask": "lm-studio", "paths": ["/Applications/LM Studio.app", "~/Applications/LM Studio.app", "~/.lmstudio/llmster", "~/.lmstudio/extensions", "~/.lmstudio/bin"]},
       "keeps": "Geladene Modelle, Chats und Einstellungen in ~/.lmstudio.",
-      "hint": "Name von lmstudio.ai/models, zum Beispiel qwen/qwen3.5-9b, oder ein Link von Hugging Face.",
-      "models": true
+      "hint": "Name oder Link von lmstudio.ai/models, zum Beispiel qwen/qwen3.5-9b, oder ein Link von Hugging Face."
     },
     {
       "id": "mlx-lm",
       "name": "MLX-LM",
       "note": "Schlanker MLX-Server von Apple, für OpenCode",
       "homepage": "https://github.com/ml-explore/mlx-lm",
+      "library": "https://huggingface.co/mlx-community/models",
       "command": "mlx_lm.server",
       "install": {"formula": "mlx-lm"},
       "apple_silicon": true,
       "changes": "Homebrew installiert mlx-lm mit seinen Abhängigkeiten und aktualisiert dabei veraltete Pakete, die mlx-lm mitbenutzt.",
       "remove": {"formula": "mlx-lm", "paths": []},
       "keeps": "Geladene Modelle in ~/.cache/huggingface und die mitinstallierten Abhängigkeiten (weg damit: brew autoremove).",
-      "hint": "MLX-Modell von Hugging Face, zum Beispiel mlx-community/Qwen3.5-9B-MLX-4bit. Auswahl: huggingface.co/mlx-community",
-      "models": [
-        {"name": "mlx-community/Qwen3.5-9B-MLX-4bit", "gb": 6.0, "memory": 16},
-        {"name": "mlx-community/Qwen3.8-27B-4bit", "gb": 16.1, "memory": 32},
-        {"name": "mlx-community/Qwen3.6-35B-A3B-4bit", "gb": 20.4, "memory": 64}
-      ]
+      "hint": "MLX-Modell von huggingface.co/mlx-community, zum Beispiel mlx-community/Qwen3.5-9B-MLX-4bit, oder der Link dazu."
     },
     {
       "id": "vllm",
       "name": "vLLM",
       "note": "vLLM für Apple-Chips (vllm-metal), für OpenCode und Codex",
       "homepage": "https://github.com/vllm-project/vllm-metal",
+      "library": "https://huggingface.co/mlx-community/models",
       "command": "vllm",
       "executables": ["~/.venv-vllm-metal/bin/vllm"],
       "install": {"script": "https://raw.githubusercontent.com/vllm-project/vllm-metal/main/install.sh", "args": ["--stable"]},
@@ -68,12 +67,7 @@
       "changes": "Etwa 2 GB nach ~/.venv-vllm-metal, ohne Administratorrechte. Fehlt das Hilfsprogramm uv, installiert der Installer es mit.",
       "remove": {"paths": ["~/.venv-vllm-metal"]},
       "keeps": "Geladene Modelle in ~/.cache/huggingface und das Hilfsprogramm uv.",
-      "hint": "MLX-Modell von Hugging Face, zum Beispiel mlx-community/Qwen3.5-9B-MLX-4bit. Auswahl: huggingface.co/mlx-community",
-      "models": [
-        {"name": "mlx-community/Qwen3.5-9B-MLX-4bit", "gb": 6.0, "memory": 16},
-        {"name": "mlx-community/Qwen3.8-27B-4bit", "gb": 16.1, "memory": 32},
-        {"name": "mlx-community/Qwen3.6-35B-A3B-4bit", "gb": 20.4, "memory": 64}
-      ]
+      "hint": "MLX-Modell von huggingface.co/mlx-community, zum Beispiel mlx-community/Qwen3.5-9B-MLX-4bit, oder der Link dazu."
     }
   ]
 }
