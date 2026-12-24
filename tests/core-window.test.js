@@ -112,6 +112,7 @@ const ui = {
     confirmModelPull: (name) => { calls.push(['confirmModelPull', name]); return next('confirmModelPull'); },
     confirmModelRemove: (name) => { calls.push(['confirmModelRemove', name]); return next('confirmModelRemove'); },
     confirmHostInstall: (host) => { calls.push(['confirmHostInstall', host.id]); return next('confirmHostInstall'); },
+    confirmHostRemove: (host) => { calls.push(['confirmHostRemove', host.id]); return next('confirmHostRemove'); },
     askModelName: () => { calls.push(['askModelName']); return next('askModelName'); },
     askTailscaleDevice: (devices, user) => { calls.push(['askTailscaleDevice', devices.map((d) => d.name), user]); return next('askTailscaleDevice'); },
     openUrl: (url) => calls.push(['openUrl', url]),
@@ -841,28 +842,29 @@ test('Tailscale: Abmelden fragt zuerst, ändert ohne Ja nichts und Geräte zeigt
     assert.match(empty.find((c) => c[0] === 'info')[1], /Keine weiteren Geräte im Tailnet gefunden/);
 });
 
-// ------------------------------------------------------------------ Host-Software
+// ------------------------------------------------------------------ LLM-Runtime
 
 const HOST = (extra = {}) => Object.assign({ id: 'magnitude', name: 'Magnitude', note: 'Für OpenCode und Codex', homepage: 'https://magnitude.dev',
     source: 'https://magnitude.dev/install.sh', changes: 'Etwa 150 MB nach ~/.magnitude.', installed: true, configured: true, blocked: '',
+    removes: ['~/.magnitude/cli', '~/.magnitude/bin'], keeps: 'Geladene Modelle in ~/.magnitude.',
     models: ['hf:example/tiny-GGUF/tiny-Q4.gguf'] }, extra);
 const hostItems = (hosts) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
     { hostSoftware: { available: true, hosts: ${JSON.stringify(hosts)} } }), "localDev"));`)).filter((row) => row.type === 'item' && hosts.some((h) => h.name === row.title));
 
-test('Host-Software: jeder Zustand zeigt genau das, was man als Nächstes tun kann', () => {
+test('LLM-Runtime: jeder Zustand zeigt genau das, was man als Nächstes tun kann', () => {
     const rows = hostItems([HOST(), HOST({ name: 'Leer', models: [] }), HOST({ name: 'Neu', installed: false }), HOST({ name: 'Fremd', configured: false }),
         HOST({ name: 'Ohne Brew', installed: false, blocked: 'Homebrew fehlt' }), HOST({ name: 'Ollama', models: undefined })]);
     assert.deepEqual(rows.map((row) => [row.title, row.detail, row.level, row.buttons.map((b) => b.label)]), [
-        ['Magnitude', 'Installiert · 1 Modell geladen: tiny-Q4', 'ok', ['Modell laden…']],
-        ['Leer', 'Installiert · noch kein Modell geladen', 'ok', ['Modell laden…']],
+        ['Magnitude', 'Installiert · 1 Modell geladen: tiny-Q4', 'ok', ['Entfernen…', 'Modell laden…']],
+        ['Leer', 'Installiert · noch kein Modell geladen', 'ok', ['Entfernen…', 'Modell laden…']],
         ['Neu', 'Nicht installiert · Für OpenCode und Codex', 'off', ['Webseite', 'Installieren…']],
-        ['Fremd', 'Installiert, fehlt noch in Local Dev', 'ok', ['Eintragen']],
+        ['Fremd', 'Installiert, fehlt noch in Local Dev', 'ok', ['Entfernen…', 'Eintragen']],
         ['Ohne Brew', 'Nicht installiert · Homebrew fehlt', 'off', ['Webseite']],
-        ['Ollama', 'Installiert', 'ok', []],
+        ['Ollama', 'Installiert', 'ok', ['Entfernen…']],
     ]);
 });
 
-test('Host-Software: Installieren fragt zuerst und nennt Quelle und Änderungen; ohne Ja passiert nichts', () => {
+test('LLM-Runtime: Installieren fragt zuerst und nennt Quelle und Änderungen; ohne Ja passiert nichts', () => {
     const install = { action: 'hostInstall', host: HOST() };
     const calls = flowRun({ state: STATE(), confirmHostInstall: [false, true], hostResults: ['Terminal geöffnet.', 'Eingetragen.', 'Terminal geöffnet.'],
         dashboard: [install, install, { action: 'hostAdd', host: HOST() }, { action: 'hostPull', host: HOST() }, back] });
@@ -876,6 +878,20 @@ test('Host-Software: Installieren fragt zuerst und nennt Quelle und Änderungen;
     assert.equal(texts.answer, false);
     assert.equal(texts.texts[0], 'Magnitude installieren?');
     assert.match(texts.texts[1], /https:\/\/magnitude\.dev\/install\.sh[^]*Etwa 150 MB nach/);
+});
+
+test('LLM-Runtime: Entfernen nennt, was geht und was bleibt; ohne Ja passiert nichts, ohne Fund erklärt es das Modul', () => {
+    const remove = (extra) => ({ action: 'hostRemove', host: HOST(extra) });
+    const calls = flowRun({ state: STATE(), confirmHostRemove: [false, true], hostResults: ['Terminal geöffnet.', 'Auf eigenem Weg installiert.'],
+        dashboard: [remove(), remove(), remove({ id: 'eigen', removes: [] }), back] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'confirmHostRemove').length, 2);
+    assert.deepEqual(calls.filter((c) => c[0] === 'host'), [['host', 'remove', 'magnitude'], ['host', 'remove', 'eigen']]);
+    const shown = JSON.parse(widgets(`
+        const shown = [];
+        present = (alert) => { shown.push(ObjC.unwrap(alert.messageText), ObjC.unwrap(alert.informativeText)); return $.NSAlertFirstButtonReturn; };
+        return JSON.stringify([nativeUi({}).confirmHostRemove(${JSON.stringify(HOST())}), ...shown]);`));
+    assert.deepEqual(shown.slice(0, 2), [false, 'Magnitude entfernen?']);                       // die erste Taste ist Abbrechen
+    assert.match(shown[2], /• ~\/\.magnitude\/cli\n• ~\/\.magnitude\/bin\n\nEs bleibt: Geladene Modelle/);
 });
 
 // ------------------------------------------------------------------ Ollama-Modelle

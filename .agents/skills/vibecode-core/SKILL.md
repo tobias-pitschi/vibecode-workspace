@@ -196,11 +196,15 @@ characters) and writes `provider`, `model`, `framework`, `providers.<p>.default_
 through argv positionally, so a leading `-` is fine. Nothing is re-detected in Python or JS; the module's `fail` text (`× …`) is
 shown without the `×`. The status line comes from `summary.py` and reads the new values on the next redraw.
 
-**Host software (Local Dev tab).** `local-dev/hosts.py` (hidden entry `local-hosts`, CLI `vibecode host-software install|add|pull ID`)
+**LLM runtimes (Local Dev tab, section LLM-Runtime).** `local-dev/hosts.py` (hidden entry `local-hosts`, CLI
+`vibecode host-software install|remove|add|pull ID`)
 reads the catalog `hosts.json`. The window passes only an ID; URL and cask come from the catalog. `list` reads files only. `install` never
 pipes `curl` into `sh`: it loads to a temp file, runs it, checks the program is there, then `add` copies the profile with the same ID from
 `local-ai.example.json` into the personal `local-ai.json` if it is missing (existing users never get new template providers otherwise)
-and leaves the selection alone. Magnitude facts: `models pull` returns at once, so `pull` polls `models list` until `Installed`; all
+and leaves the selection alone. `remove` recomputes from disk what is there (`removal()`: Homebrew formula, cask, app, folders; one Mac can have
+several at once), stops programs running from inside it (`proc_pidpath`, because `ps` shows a name the program chose), uninstalls each the
+way it was installed (Homebrew, else the Trash) and only reports success if `executable()` finds nothing. Models, profile and selection stay.
+Never run it by hand for a test without `LOCAL_DEV_SYSTEM_ROOT`: an isolated HOME does not hide `/Applications` or Homebrew. Magnitude facts: `models pull` returns at once, so `pull` polls `models list` until `Installed`; all
 `models` commands need the service, so `pull` runs one if none answers; downloaded models are read from `~/.magnitude/models/hub`.
 Three things that looked done and were not: a requested download resumes at the next `serve` unless `models cancel` reached the running
 service (so `serve` gets its own session, and `terminal_session.py` waits after Ctrl-C instead of killing the command); `recommend` grows

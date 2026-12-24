@@ -1,4 +1,5 @@
-"""Host software (local-dev/hosts.py): throwaway HOME, fake installer, fake `magnitude` and a local health server; never the network."""
+"""LLM runtimes (local-dev/hosts.py): throwaway HOME and system folders, fake installer, Homebrew and Trash, fake `magnitude` and a local health
+server; never the network, and never the real programs of this Mac (LOCAL_DEV_SYSTEM_ROOT hides them)."""
 import json
 import os
 import shutil
@@ -59,6 +60,7 @@ class HostsTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix='vibecode-hosts-'))
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.home, self.bin, self.log = self.tmp / 'home', self.tmp / 'bin', self.tmp / 'calls.log'
+        self.system, self.trashed = self.tmp / 'system', self.tmp / 'trashed'
         self.home.mkdir()
         self.bin.mkdir()
         self.config = self.tmp / 'local-ai.json'
@@ -81,7 +83,7 @@ class HostsTests(unittest.TestCase):
 
     def run_hosts(self, *args, stdin='', **extra):
         env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:/usr/bin:/bin', LOCAL_DEV_CONFIG_FILE=str(self.config),
-                   FAKE_LOG=str(self.log), LOCAL_DEV_HOSTS_POLL_SECONDS='0.2', **dict({'FAKE_INSTALLER': '', 'FAKE_STATE': ''}, **extra))
+                   LOCAL_DEV_SYSTEM_ROOT=str(self.system), LOCAL_DEV_STATE_DIR=str(self.tmp / 'state'), FAKE_LOG=str(self.log), LOCAL_DEV_HOSTS_POLL_SECONDS='0.2', **dict({'FAKE_INSTALLER': '', 'FAKE_STATE': ''}, **extra))
         return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=40, env=env, input=stdin)
 
     def listed(self, host_id='magnitude'):
@@ -104,10 +106,10 @@ class HostsTests(unittest.TestCase):
     def test_every_host_has_a_profile_in_the_example_and_unknown_ids_are_rejected(self):
         for host in json.loads((ROOT / 'local-dev' / 'hosts.json').read_text(encoding='utf-8'))['hosts']:
             self.assertIn(host['id'], EXAMPLE['providers'])
-        for command in ('check', 'install', 'add', 'pull', 'executable'):
+        for command in ('check', 'install', 'check-remove', 'remove', 'add', 'pull', 'executable'):
             result = self.run_hosts(command, '../x')
             self.assertEqual(result.returncode, 1)
-            self.assertIn('Unbekannte Host-Software', result.stderr)
+            self.assertIn('Unbekannte LLM-Runtime', result.stderr)
 
     def test_install_runs_the_installer_and_adds_the_profile_without_touching_the_selection(self):
         self.assertEqual((self.listed()['installed'], self.listed()['configured']), (False, False))
@@ -142,6 +144,100 @@ class HostsTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.config.read_bytes(), before)
+
+    def removable(self):
+        """Fake Homebrew and Trash. Both only touch the throwaway folders and write down how they were called."""
+        self.trashed.mkdir()
+        self.program(self.system / 'usr' / 'bin' / 'trash', f'#!/bin/sh\necho "trash $*" >> "$FAKE_LOG"\nmv "$1" "{self.trashed}/"\n')
+        self.program(self.system / 'opt' / 'homebrew' / 'bin' / 'brew', f'''#!/bin/sh
+echo "brew $*" >> "$FAKE_LOG"
+[ "$1" = uninstall ] || exit 0
+case "$3" in
+  --formula) rm -rf "{self.system}/opt/homebrew/Cellar/$4" "{self.system}/opt/homebrew/bin/$4" ;;
+  --cask) rm -rf "{self.system}/opt/homebrew/Caskroom/$4" "{self.system}/Applications/Ollama.app" ;;
+esac
+''')
+
+    def test_remove_ends_the_running_service_and_keeps_models_and_profile(self):
+        self.removable()
+        sleeper = self.home / '.magnitude' / 'cli' / 'sleeper'
+        self.program(self.binary, '#!/bin/sh\n')
+        sleeper.parent.mkdir()
+        shutil.copy('/bin/sleep', sleeper)
+        subprocess.run(['codesign', '--force', '--sign', '-', str(sleeper)], check=True, capture_output=True)      # macOS kills a plain copy
+        model = self.home / '.magnitude' / 'models' / 'hub' / 'keep.txt'
+        self.program(model, 'x')
+        self.write_config({'magnitude': EXAMPLE['providers']['magnitude']})
+        before = self.config.read_bytes()
+        self.assertEqual(self.listed()['removes'], ['~/.magnitude/cli', '~/.magnitude/bin'])
+        service = subprocess.Popen([str(sleeper), '60'])
+        self.addCleanup(service.kill)
+        self.assertEqual(self.run_hosts('check-remove', 'magnitude').returncode, 0)
+        self.assertFalse(self.log.exists())                                                    # the check changes nothing
+        reaper = threading.Thread(target=service.wait, daemon=True)                            # or it stays in the process list as a zombie
+        reaper.start()
+        result = self.run_hosts('remove', 'magnitude')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reaper.join(timeout=5)
+        self.assertEqual(service.returncode, -signal.SIGTERM)
+        self.assertIn('Geladene Modelle und Einstellungen', result.stdout)
+        self.assertEqual(sorted(path.name for path in self.trashed.iterdir()), ['bin', 'cli'])
+        self.assertTrue(model.exists())
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual((self.listed()['installed'], self.listed()['configured'], self.listed()['removes']), (False, True, []))
+
+    def test_remove_takes_every_installation_the_way_it_was_made(self):
+        self.removable()
+        brew = self.system / 'opt' / 'homebrew'
+        app = self.system / 'Applications' / 'Ollama.app'
+        link = self.system / 'usr' / 'local' / 'bin' / 'ollama'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(app / 'Contents' / 'Resources' / 'ollama')
+        for cask in (False, True):
+            with self.subTest(cask=cask):
+                self.log.unlink(missing_ok=True)
+                self.program(app / 'Contents' / 'Resources' / 'ollama', '#!/bin/sh\n')
+                self.program(brew / 'Cellar' / 'ollama' / '1.0' / 'bin' / 'ollama', '#!/bin/sh\n')
+                self.program(brew / 'bin' / 'ollama', '#!/bin/sh\n')
+                self.program(self.home / 'Library' / 'LaunchAgents' / 'homebrew.mxcl.ollama.plist', '')
+                if cask:
+                    (brew / 'Caskroom' / 'ollama-app').mkdir(parents=True)
+                result = self.run_hosts('remove', 'ollama')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.log.read_text().splitlines(), ['brew services stop ollama', 'brew uninstall --force --formula ollama',
+                                 'brew uninstall --force --cask ollama-app' if cask else f'trash {app}'])
+                self.assertIn(f'sudo rm {link}', result.stdout)
+                self.assertFalse(self.listed('ollama')['installed'])
+
+    def test_remove_refuses_what_it_cannot_do_and_never_claims_success(self):
+        self.removable()
+        self.assertIn('ist nicht installiert', self.run_hosts('check-remove', 'magnitude').stderr)
+        own = self.program(self.bin / 'magnitude', '#!/bin/sh\n')
+        self.assertIn(f'{own} und wurde auf eigenem Weg installiert', self.run_hosts('remove', 'magnitude').stderr)
+        self.program(self.binary, '#!/bin/sh\n')
+        result = self.run_hosts('remove', 'magnitude')                                          # the second one is still found
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'noch einmal unter {own}', result.stderr)
+        own.unlink()
+        self.program(self.binary, '#!/bin/sh\n')
+        self.program(self.system / 'usr' / 'bin' / 'trash', '#!/bin/sh\nexit 4\n')
+        result = self.run_hosts('remove', 'magnitude')
+        self.assertIn('wurde nicht entfernt (Status 4)', result.stderr)
+        self.assertTrue(self.binary.exists())
+        (self.system / 'usr' / 'bin' / 'trash').unlink()
+        self.assertIn('keinen Befehl für den Papierkorb', self.run_hosts('remove', 'magnitude').stderr)
+
+    def test_a_runtime_in_use_by_local_dev_is_not_removed(self):
+        self.removable()
+        self.serve()
+        config = json.loads(json.dumps(EXAMPLE))
+        config['providers']['magnitude']['health_url'] = self.providers()['providers']['magnitude']['health_url']
+        config.update(provider='magnitude', model=MODEL)
+        self.config.write_text(json.dumps(config), encoding='utf-8')
+        self.program(self.tmp / 'state' / 'active-session.json', json.dumps({'provider': 'magnitude', 'model': MODEL, 'framework': 'opencode'}))
+        for command in ('check-remove', 'remove'):
+            self.assertIn('läuft gerade in Local Dev', self.run_hosts(command, 'magnitude').stderr)
+        self.assertTrue(self.binary.exists())
 
     def test_downloaded_models_are_listed_without_the_program_and_without_helper_files(self):
         snapshot = self.home / '.magnitude' / 'models' / 'hub' / 'models--example--tiny--GGUF' / 'snapshots' / 'abc'

@@ -5,7 +5,7 @@
      "status": ["python3", "{module}/summary.py"]},
     {"id": "local-models", "title": "Ollama-Modelle (Auflistung, Laden, Entfernen)",
      "run": ["python3", "{module}/models.py"]},
-    {"id": "local-hosts", "title": "Host-Software (Auflistung, Installieren, Magnitude-Modelle laden)",
+    {"id": "local-hosts", "title": "LLM-Runtime (Auflistung, Installieren, Entfernen, Modelle laden)",
      "run": ["python3", "{module}/hosts.py"]}
   ]
 }

@@ -23,8 +23,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OLLAMA_APP_DIR = '/Applications/Ollama.app/Contents/Resources'
-EXTRA_BIN_DIRS = ('/opt/homebrew/bin', '/usr/local/bin', OLLAMA_APP_DIR)
+SYSTEM_ROOT = os.environ.get('LOCAL_DEV_SYSTEM_ROOT', '')      # tests point it at an empty folder, so they never see or remove real programs
+OLLAMA_APP_DIR = SYSTEM_ROOT + '/Applications/Ollama.app/Contents/Resources'
+EXTRA_BIN_DIRS = (SYSTEM_ROOT + '/opt/homebrew/bin', SYSTEM_ROOT + '/usr/local/bin', OLLAMA_APP_DIR)
 # registry/namespace/model:tag. No leading "-" (it would be read as an option), no "..", no spaces or control characters.
 MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,150}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,60})?')
 DEFAULT_ENDPOINT = ('127.0.0.1', 11434)

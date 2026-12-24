@@ -79,7 +79,7 @@ function makeBackend(app, python, core) {
         tailscale: (...args) => call("tailscale", ...args),
         // Ollama-Modelle: "pull" öffnet ein Terminal (der Fortschritt gehört dorthin), "remove" läuft sofort. Antwort ist Text.
         model: (action, name) => call("models", action, name),
-        // Host-Software: "install" und "pull" öffnen ein Terminal, "add" trägt nur das Profil ein. Antwort ist Text.
+        // LLM-Runtimes: "install", "remove" und "pull" öffnen ein Terminal, "add" trägt nur das Profil ein. Antwort ist Text.
         host: (action, id) => call("host-software", action, id),
         // Gespeicherte Kombinationen (Anbieter, Modell, CLI): "add" oder "remove"; Antwort ist die neue Liste.
         combo: (action, value) => JSON.parse(call("combos", action, `--provider=${value.provider}`, `--model=${value.model}`,
@@ -607,6 +607,9 @@ function perform(ui, backend, state, choice) {
     }
     case "hostInstall":
         if (ui.confirmHostInstall(choice.host)) ui.info(backend.host("install", choice.host.id));
+        return false;
+    case "hostRemove":       // ohne gefundene Teile sagt das Modul, warum es nicht geht
+        if (!choice.host.removes.length || ui.confirmHostRemove(choice.host)) ui.info(backend.host("remove", choice.host.id));
         return false;
     case "hostAdd":
         ui.info(backend.host("add", choice.host.id));
@@ -1137,14 +1140,14 @@ function modelSize(bytes) {
     return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1).replace(".", ",")} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
-// Programme, die lokale Modelle ausführen. Installiert wird nur auf Klick und nach Rückfrage, im Terminal.
+// Programme, die lokale Modelle ausführen. Installiert und entfernt wird nur auf Klick und nach Rückfrage, im Terminal.
 function hostRows(software) {
     if (!software || !software.available) return [];
-    const rows = [{ type: "section", text: "Host-Software" }];
+    const rows = [{ type: "section", text: "LLM-Runtime" }];
     if (software.error) rows.push({ type: "note", text: `⚠︎ ${software.error}`, level: "warn" });
     software.hosts.forEach((host) => {
         const button = (text, action) => ({ label: text, action: { action, host } });
-        const buttons = [];
+        const buttons = host.installed ? [button("Entfernen…", "hostRemove")] : [];
         let detail = `Nicht installiert · ${host.blocked || host.note}`;
         if (!host.installed) {
             buttons.push({ label: "Webseite", action: { action: "openUrl", url: host.homepage } });
@@ -1171,7 +1174,7 @@ function modelRows(models) {
     if (!models || !models.available) return [];
     const rows = [{ type: "section", text: "Ollama-Modelle" }];
     if (models.error) rows.push({ type: "note", text: `⚠︎ ${models.error}`, level: "warn" });
-    else if (!models.cli) rows.push({ type: "note", text: "Ollama wurde nicht gefunden. Laden und Entfernen gehen, sobald es installiert ist (oben unter Host-Software).", level: "warn" });
+    else if (!models.cli) rows.push({ type: "note", text: "Ollama wurde nicht gefunden. Laden und Entfernen gehen, sobald es installiert ist (oben unter LLM-Runtime).", level: "warn" });
     else if (!models.models.length) rows.push({ type: "note", text: "Noch kein Ollama-Modell geladen." });
     models.models.forEach((model) => rows.push({
         type: "item", title: model.name, level: "none", middle: true,
@@ -2100,6 +2103,17 @@ function nativeUi(app, python, core) {
             alert.addButtonWithTitle($("Installieren"));
             alert.addButtonWithTitle($("Abbrechen"));
             return isButton(present(alert, null), $.NSAlertFirstButtonReturn);
+        },
+        confirmHostRemove(host) {
+            const alert = $.NSAlert.alloc.init;
+            alert.messageText = $(`${host.name} entfernen?`);
+            alert.informativeText = $(`Entfernt wird, auch wenn es gerade läuft:\n${host.removes.map((part) => `• ${part}`).join("\n")}\n\n` +
+                `Es bleibt: ${host.keeps}\n\nEin Terminal öffnet sich und führt es aus. Kombinationen und Terminals, die ${host.name} nutzen, ` +
+                "bleiben gespeichert und gehen wieder, sobald es erneut installiert ist.");
+            alert.alertStyle = $.NSAlertStyleWarning;
+            alert.addButtonWithTitle($("Abbrechen"));
+            alert.addButtonWithTitle($("Entfernen"));
+            return isButton(present(alert, null), $.NSAlertSecondButtonReturn);
         },
         confirmModelPull(name) {
             const alert = $.NSAlert.alloc.init;

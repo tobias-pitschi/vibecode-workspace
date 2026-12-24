@@ -726,7 +726,7 @@ def ollama_models():
 
 
 def host_software():
-    """The host software for the Local Dev tab: {'available', 'hosts', 'error'}. Reads files only, like ollama_models."""
+    """The LLM runtimes for the Local Dev tab: {'available', 'hosts', 'error'}. Reads files only, like ollama_models."""
     if 'local-hosts' not in {e['id'] for e in module_entries()}:
         return {'available': False}
     try:
@@ -735,26 +735,28 @@ def host_software():
         if not isinstance(data, dict) or not isinstance(data.get('hosts'), list):
             raise ValueError(re.sub(r'^×\s*', '', (result['err'] or result['out'] or 'Ungültige Antwort').splitlines()[-1]))
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        return {'available': True, 'error': f'Host-Software: {exc}', 'hosts': []}
+        return {'available': True, 'error': f'LLM-Runtime: {exc}', 'hosts': []}
     return data
 
 
+HOST_ACTIONS = {'install': 'Dort läuft die Installation.', 'remove': 'Dort wird entfernt.', 'pull': 'Dort wählst du das Modell aus.'}
+
+
 def host_action(action, host_id):
-    """Install host software or load a model for it (both in a Terminal), or enter an installed one in Local Dev. Only the ID
-    travels; the module looks up what to run."""
-    if action not in ('install', 'add', 'pull'):
+    """Install or remove an LLM runtime or load a model for it (all in a Terminal), or enter an installed one in Local Dev.
+    Only the ID travels; the module looks up what to run."""
+    if action not in HOST_ACTIONS and action != 'add':
         raise ValueError(f'Unbekannte Host-Aktion „{action}“.')
     entries = {e['id']: e for e in module_entries()}
     if 'local-hosts' not in entries:
         raise ValueError('Das Local-Dev-Modul fehlt.')
-    result = call_module('local-hosts', ['add' if action == 'add' else 'check', host_id], timeout=15)
+    result = call_module('local-hosts', [{'add': 'add', 'remove': 'check-remove'}.get(action, 'check'), host_id], timeout=15)
     if result['code']:
         raise ValueError(re.sub(r'^×\s*', '', result['err'] or result['out'] or f'Status {result["code"]}'))
     if action == 'add':
         return result['out']
     open_in_terminal(entry_argv(entries['local-hosts'], [action, host_id]))
-    return ('Terminal geöffnet. ' + ('Dort läuft die Installation.' if action == 'install' else 'Dort wählst du das Modell aus.')
-            + ' Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.')
+    return (f'Terminal geöffnet. {HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.')
 
 
 def model_action(action, name):

@@ -2139,8 +2139,8 @@ class CoreTests(unittest.TestCase):
                           '/bin/zsh', str(ROOT / 'local-dev' / 'launcher.zsh')])
 
 
-class HostSoftwareTests(unittest.TestCase):
-    """The host software part of the Local Dev tab; no real program is started or installed."""
+class LlmRuntimeTests(unittest.TestCase):
+    """The LLM-Runtime part of the Local Dev tab; no real program is started or installed."""
 
     def test_the_list_comes_from_the_module_and_a_broken_answer_is_a_message(self):
         with patch.object(core, 'call_module', return_value={'code': 0, 'out': '{"available": true, "hosts": []}', 'err': ''}) as call:
@@ -2148,20 +2148,21 @@ class HostSoftwareTests(unittest.TestCase):
         call.assert_called_once_with('local-hosts', ['list'], timeout=15)
         for answer in ({'code': 1, 'out': '', 'err': '× kaputt'}, {'code': 0, 'out': '[1]', 'err': ''}):
             with patch.object(core, 'call_module', return_value=answer):
-                self.assertIn('Host-Software:', core.host_software()['error'])
+                self.assertIn('LLM-Runtime:', core.host_software()['error'])
         with patch.object(core, 'module_entries', return_value=[]):
             self.assertEqual(core.host_software(), {'available': False})
 
-    def test_install_and_pull_open_a_terminal_with_the_id_only_and_only_after_the_check(self):
-        for action in ('install', 'pull'):
+    def test_install_remove_and_pull_open_a_terminal_with_the_id_only_and_only_after_the_check(self):
+        for action, check in (('install', 'check'), ('remove', 'check-remove'), ('pull', 'check')):
             with patch.object(core, 'call_module', return_value={'code': 0, 'out': 'ok', 'err': ''}) as call, \
                     patch.object(core, 'open_in_terminal') as terminal:
                 self.assertIn('Terminal geöffnet', core.host_action(action, 'magnitude'))
-            call.assert_called_once_with('local-hosts', ['check', 'magnitude'], timeout=15)
+            call.assert_called_once_with('local-hosts', [check, 'magnitude'], timeout=15)
             self.assertEqual(terminal.call_args.args[0], ['python3', str(ROOT / 'local-dev' / 'hosts.py'), action, 'magnitude'])
         with patch.object(core, 'open_in_terminal') as terminal:
-            with self.assertRaisesRegex(ValueError, 'Unbekannte Host-Software'):
-                core.host_action('install', 'https://example.invalid/x.sh')
+            for action in ('install', 'remove'):
+                with self.assertRaisesRegex(ValueError, 'Unbekannte LLM-Runtime'):
+                    core.host_action(action, 'https://example.invalid/x.sh')
             with self.assertRaisesRegex(ValueError, 'Unbekannte Host-Aktion'):
                 core.host_action('uninstall', 'magnitude')
             with patch.object(core, 'call_module', return_value={'code': 0, 'out': 'Magnitude steht jetzt in Local Dev.', 'err': ''}):

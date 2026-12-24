@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Host software for local models (Magnitude, Ollama): what is installed, install it, enter it in the Local Dev configuration.
+"""LLM runtimes for local models (hosts.json): what is installed, install or remove it, enter it in the Local Dev configuration.
 
     hosts.py list                  JSON for the window (reads files only: no program call, no network, fast enough for every redraw)
     hosts.py check ID              can ID be installed here? (no side effects; the window asks before opening a Terminal)
     hosts.py install ID            run the official installer, then `add` (meant for a Terminal)
+    hosts.py check-remove ID       can ID be removed now? (no side effects)
+    hosts.py remove ID             uninstall it the way it was installed; downloaded models and the profile stay (meant for a Terminal)
     hosts.py add ID                copy the profile from local-ai.example.json into local-ai.json if it is missing
     hosts.py executable ID         path of the installed program, for launcher.zsh
     hosts.py models magnitude      downloaded model IDs, one per line (reads files only)
@@ -13,6 +15,7 @@ The catalog is hosts.json. The window passes only an ID, never a command or URL.
 
 Standard library only (Python 3.9 is enough). Reads the same local-ai.json as launcher.zsh (LOCAL_DEV_CONFIG_FILE overrides it).
 """
+import ctypes
 import json
 import os
 import re
@@ -30,6 +33,7 @@ import models
 
 HERE = Path(__file__).resolve().parent
 MAGNITUDE_HEALTH = 'http://127.0.0.1:10100/health'
+STOP_TIMEOUT = 10
 START_TIMEOUT = 180                 # the first start fetches Magnitude's own engine
 MEASURE_TIMEOUT = 300               # recommendations stay empty until Magnitude has measured this Mac
 OPTIMIZE_TIMEOUT = 300
@@ -50,21 +54,26 @@ def host_by_id(host_id):
     for host in catalog():
         if host['id'] == host_id:
             return host
-    raise ValueError(f'Unbekannte Host-Software „{host_id}“.')
+    raise ValueError(f'Unbekannte LLM-Runtime „{host_id}“.')
+
+
+def located(path):
+    """A catalog path on this Mac: "~" is the home folder, everything else is absolute."""
+    return os.path.expanduser(path) if path.startswith('~') else models.SYSTEM_ROOT + path
 
 
 def executable(host):
     if host['id'] == 'ollama':
         return models.resolve_executable(None)
     for candidate in host['executables']:
-        found = models.resolve_executable(candidate)
+        found = models.resolve_executable(located(candidate))
         if found:
             return found
     return shutil.which(host['id'])
 
 
 def brew():
-    return shutil.which('brew') or shutil.which('brew', path=os.pathsep.join(models.EXTRA_BIN_DIRS))
+    return shutil.which('brew', path=os.pathsep.join(models.EXTRA_BIN_DIRS))
 
 
 def blocked(host):
@@ -97,7 +106,8 @@ def listing():
         install = host['install']
         item = {'id': host['id'], 'name': host['name'], 'note': host['note'], 'homepage': host['homepage'],
                 'changes': host['changes'], 'source': install.get('script') or f'brew install --cask {install["cask"]}',
-                'installed': executable(host) is not None, 'configured': configured(host), 'blocked': blocked(host)}
+                'installed': executable(host) is not None, 'configured': configured(host), 'blocked': blocked(host),
+                'removes': [text for text, _, _ in removal(host)], 'keeps': host['keeps']}
         if host.get('models'):
             item['models'] = magnitude_models()
         result.append(item)
@@ -149,6 +159,80 @@ def install(host):
         if steps.get('open'):
             subprocess.run(['open', '-a', steps['open']])
     print('✓ ' + add(host))
+
+
+# --- Remove. Apps and folders go to the Trash; only Homebrew deletes, and only its own package. ----------------------------------
+
+def removal(host):
+    """What is there of this runtime, however it was installed: [(text for people, path, Homebrew arguments or None)]."""
+    known, program, found = host['remove'], brew(), []
+    for kind, folder in (('formula', 'Cellar'), ('cask', 'Caskroom')):
+        package = Path(program).parent.parent / folder / known[kind] if program and kind in known else None
+        if package and package.is_dir():
+            found.append((f'Homebrew-Paket {known[kind]}', package, ['uninstall', '--force', f'--{kind}', known[kind]]))
+    return found + [(path, Path(located(path)), None) for path in known['paths'] if os.path.lexists(located(path))]
+
+
+def check_remove(host):
+    if not removal(host):
+        found = executable(host)
+        raise ValueError(f'{host["name"]} liegt unter {found} und wurde auf eigenem Weg installiert. Entferne es so, wie du es installiert hast.'
+                         if found else f'{host["name"]} ist nicht installiert.')
+    session = subprocess.run(['/bin/zsh', str(HERE / 'launcher.zsh'), '--active-session'], capture_output=True, text=True, timeout=10,
+                             stdin=subprocess.DEVNULL)
+    provider = session.stdout.split('\t')[0] if session.returncode == 0 else None
+    if provider and provider == (models.ollama_provider()[0] if host['id'] == 'ollama' else host['id']):
+        raise ValueError(f'{host["name"]} läuft gerade in Local Dev. Beende zuerst die Sitzung.')
+
+
+def stop_processes(folder):
+    """End this user's programs that run from inside `folder` (the app itself, a service in the background)."""
+    inside = os.path.realpath(folder) + os.sep
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib')                     # `ps` shows the name a program gave itself, not its file
+
+    def program(pid):
+        buffer = ctypes.create_string_buffer(4096)
+        return os.fsdecode(buffer.value) if libproc.proc_pidpath(pid, buffer, len(buffer)) > 0 else ''
+
+    def running():
+        pids = subprocess.run(['ps', '-xo', 'pid='], capture_output=True, text=True).stdout.split()
+        return [pid for pid in map(int, pids) if program(pid).startswith(inside)]
+    deadline = time.monotonic() + STOP_TIMEOUT
+    while time.monotonic() < deadline:
+        pids = running()
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        time.sleep(0.5)
+    raise ValueError(f'Ein Programm aus {folder} läuft noch. Beende es und versuche es erneut.')
+
+
+def remove(host):
+    check_remove(host)
+    trash = shutil.which('trash', path=models.SYSTEM_ROOT + '/usr/bin')
+    for text, path, arguments in removal(host):
+        if not os.path.lexists(path):
+            continue                                                    # the app went with its Homebrew package
+        print(f'→ {text} wird entfernt', flush=True)
+        if arguments and (Path.home() / 'Library' / 'LaunchAgents' / f'homebrew.mxcl.{path.name}.plist').exists():
+            subprocess.run([brew(), 'services', 'stop', path.name])     # otherwise macOS keeps starting it
+        stop_processes(path)
+        if not arguments and not trash:
+            raise ValueError(f'Dieses macOS hat keinen Befehl für den Papierkorb. Lege {path} im Finder selbst hinein.')
+        code = subprocess.run([brew(), *arguments] if arguments else [trash, str(path)]).returncode
+        if code or os.path.lexists(path):
+            raise ValueError(f'{text} wurde nicht entfernt (Status {code}). Die Meldung darüber nennt den Grund.')
+    left = executable(host)
+    if left:
+        raise ValueError(f'Entfernt, aber {host["name"]} liegt noch einmal unter {left}. Entferne es so, wie du es installiert hast.')
+    link = located(host['remove'].get('link') or '')
+    if link and os.path.islink(link) and not os.path.exists(link):
+        print(f'  Übrig ist ein toter Link, er stört nicht. Weg damit: sudo rm {link}')
+    print(f'✓ {host["name"]} ist entfernt. Geblieben: {host["keeps"]}')
 
 
 # --- Magnitude: download a model. Its model commands need the running service. --------------------------------------------------
@@ -279,7 +363,7 @@ def main(argv):
     try:
         if argv == ['list']:
             print(json.dumps(listing(), ensure_ascii=False))
-        elif len(argv) == 2 and command in ('check', 'install', 'add', 'executable', 'models') or len(argv) in (2, 3) and command == 'pull':
+        elif len(argv) == 2 and command in ('check', 'install', 'check-remove', 'remove', 'add', 'executable', 'models') or len(argv) in (2, 3) and command == 'pull':
             host = host_by_id(host_id)
             if command == 'check':
                 if executable(host) is None and blocked(host):
@@ -287,6 +371,11 @@ def main(argv):
                 print('ok')
             elif command == 'install':
                 install(host)
+            elif command == 'check-remove':
+                check_remove(host)
+                print('ok')
+            elif command == 'remove':
+                remove(host)
             elif command == 'add':
                 print(add(host))
             elif command == 'executable':
@@ -300,10 +389,10 @@ def main(argv):
             else:
                 pull(host, name)
         else:
-            print('Aufruf: hosts.py list | check ID | install ID | add ID | executable ID | models ID | pull ID [NAME]', file=sys.stderr)
+            print('Aufruf: hosts.py list | check ID | install ID | check-remove ID | remove ID | add ID | executable ID | models ID | pull ID [NAME]', file=sys.stderr)
             return 2
     except ValueError as exc:
-        print(f'\n× {exc}' if command in ('install', 'pull') else f'× {exc}', file=sys.stderr)
+        print(f'\n× {exc}' if command in ('install', 'remove', 'pull') else f'× {exc}', file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print('\n× Abgebrochen.', file=sys.stderr)
