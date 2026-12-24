@@ -42,7 +42,7 @@ async function preview({ remote = true, urls, forwardError, responseDelay = 0, d
         return new EventEmitter();
     } };
     const sandbox = { module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : client };
+        require: name => name === 'vscode' ? vscode : name === './sidebar-settings' ? { registerSettings() {} } : client };
     vm.runInNewContext(source, sandbox);
     await sandbox.module.exports.activate({ subscriptions: [] });
     if (dispose) panels.forEach(panel => panel.dispose());
@@ -209,7 +209,7 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
         return new EventEmitter();
     } };
     const sandbox = { module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : name === './mobile-preview' ? mobile : client };
+        require: name => name === 'vscode' ? vscode : name === './mobile-preview' ? mobile : name === './sidebar-settings' ? { registerSettings() {} } : client };
     vm.runInNewContext(`${source}\nmodule.exports = { rememberTab, registerPreviewSwitcher, deactivate };`, sandbox);
     const existing = new Map();
     if (presetUrl) sandbox.module.exports.rememberTab(existing, presetUrl);

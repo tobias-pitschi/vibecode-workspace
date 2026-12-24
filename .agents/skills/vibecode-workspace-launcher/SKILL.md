@@ -172,6 +172,12 @@ creates it). `deactivate()` and the disposable remove the file. Bump the version
 (0.0.7 now), or the forced install keeps the old code. A VS Code that is already running keeps the old extension until ⌘Q; the watcher is
 fail-safe for that (no heartbeat = Tailscale is never disconnected). Tests: `tests/tailscale-heartbeat.test.js` (mocked `vscode`, fake `setInterval`).
 
+**The sidebar view "Einstellungen"** (since 0.0.17, `sidebar-settings.js`) never stores app settings itself: it reads `vibecode settings show` and
+writes `vibecode settings NAME on|off` through the root starter. The installed extension lives outside the repo, so `install.zsh` writes the
+starter's path into the package as `app-path` (never commit such a file). A new app switch needs `settings_state()` in `core/vibecode.py` and a
+row in `macSettings()`. `ELECTRON_*`/`VSCODE_*` are stripped from the environment of these calls. New files must be added to the `cp` line in
+`install.zsh`. Tests: `tests/sidebar-settings.test.js`.
+
 **The extension also registers its window for "Local Dev in einem offenen Fenster"** (since 0.0.9): every *local* VibeCode window (same
 `.vibe-workspaces` test; never an SSH window, because `createTerminal` would start on the host) writes `<pid>.json` (name, folders,
 workspace file, app bundle) to `$VIBECODE_WINDOWS_DIR` (default `~/.config/vibecode-workspace/windows`, mode 0700) on start and every 10 s,

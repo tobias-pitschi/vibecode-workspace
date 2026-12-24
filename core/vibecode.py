@@ -749,6 +749,12 @@ def host_action(action, host_id, model=None):
     return f'Terminal geöffnet. {HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.'
 
 
+def settings_state():
+    """What the settings view of the VS Code extension shows. Cheap: no Tailscale, no SSH, no repository search."""
+    return {'wake': wake_state(), 'autoContinue': auto_continue_state(), 'codexAutoResume': codex_auto_resume_state(),
+            'shareAll': share_all() if 'remote' in {e['id'] for e in module_entries()} else None}
+
+
 def setting_action(name, enabled):
     if type(enabled) is not bool:
         raise ValueError('Die Einstellung muss ein- oder ausgeschaltet werden.')
@@ -1472,6 +1478,7 @@ def usage(entries):
              '  vibecode save --name N --project P [--project Q] [--shortcut]',
              '  vibecode delete --name N      Workspace samt Shortcut löschen',
              '  vibecode shortcuts sync       Schreibtisch-Shortcuts neu anlegen',
+             '  vibecode settings show        diese Schalter lesen (JSON, für die Seitenleiste in VS Code)',
              '  vibecode settings keep-awake on|off',
              '  vibecode tailscale show|up|down|login|logout|auto-on|auto-off|setup   Tailscale steuern (Fenster: Bereich Remote)',
              '  vibecode projects             Projekte, die der Launcher kennt',
@@ -1515,6 +1522,9 @@ def main(argv):
         return 0
     if command == 'settings':
         parser = argparse.ArgumentParser(prog='vibecode settings', add_help=False)
+        if rest == ['show']:
+            print(json.dumps(settings_state(), ensure_ascii=False))
+            return 0
         parser.add_argument('name', choices=['keep-awake', 'share-all', 'auto-continue', 'codex-auto-resume', 'codex-auto-resume-weekly'])
         parser.add_argument('value', choices=['on', 'off'])
         options = parser.parse_args(rest)

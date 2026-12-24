@@ -34,7 +34,7 @@ async function terminalOptions(definition) {
     };
     const sandbox = {
         module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : require(name),
+        require: name => name === 'vscode' ? vscode : name === './sidebar-settings' ? { registerSettings() {} } : require(name),
     };
     vm.runInNewContext(source, sandbox);
     await sandbox.module.exports.activate({ subscriptions: [] });

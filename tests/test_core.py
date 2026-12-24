@@ -244,6 +244,14 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.setting_action('auto-continue', 'no')
 
+    def test_settings_show_is_what_the_vs_code_sidebar_reads(self):
+        with patch.object(core, 'wake_state', return_value={'enabled': True, 'text': 'x', 'level': 'ok'}):
+            shown = json.loads(self.cli('settings', 'show')[1])
+            self.assertEqual(shown, {'wake': {'enabled': True, 'text': 'x', 'level': 'ok'}, 'autoContinue': None,
+                                     'codexAutoResume': {'enabled': False, 'weekly': False}, 'shareAll': False})
+            self.cli('settings', 'share-all', 'on')
+            self.assertTrue(json.loads(self.cli('settings', 'show')[1])['shareAll'])
+
     def test_wake_status_handles_missing_module_and_invalid_status(self):
         with patch.object(core, 'module_entries', return_value=[]):
             self.assertIsNone(core.wake_state())

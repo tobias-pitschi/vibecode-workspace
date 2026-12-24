@@ -189,8 +189,13 @@ auch während die Vorschau offen ist. VS Code merkt sich die Wahl:
 **Agenten** beziehungsweise dieselbe Tastenkombination stellt das Terminal-Layout wieder her. Laufende Terminals und der Browser-Tab
 bleiben erhalten. Mit **URL** änderst du die Adresse oder lädst die Vorschau neu. In SSH-Workspaces leitet VS Code den Port des Remote-Hosts weiter.
 
-**VibeCode in der Seitenleiste.** Das Raketen-Symbol in der Aktivitätsleiste von VS Code öffnet dieselben Aktionen als Knöpfe: Vorschau,
-Ansicht, Adresse, Handy und Terminal-Layout. In Fenstern, die nicht über VibeCode gestartet wurden, steht dort nur das Terminal-Layout.
+**VibeCode in der Seitenleiste.** Das Raketen-Symbol in der Aktivitätsleiste von VS Code öffnet zwei Bereiche. **Aktionen** enthält Vorschau,
+Ansicht, Adresse und Handy als Knöpfe (nur in Fenstern, die du über VibeCode startest). **Einstellungen** gibt es in jedem Fenster:
+
+- **Dieser Mac:** Kästchen für Mac wach halten, Weitermachen nach dem Limit (Claude Code, Codex) und die Freigabe aller Workspaces. Es sind
+  dieselben Schalter wie in der VibeCode-App, auch in einem SSH-Fenster gelten sie für den Mac, an dem du sitzt.
+- **VS Code:** Terminal-Layout, Öffnungsort einzelner Terminals und Ansicht der Browser-Vorschau, jeweils mit dem aktuellen Wert.
+
 Mit Rechtsklick auf die Aktivitätsleiste blendest du **VibeCode** wie jede andere Erweiterung aus oder ein.
 
 ### Den Dev-Server unterwegs am Handy testen

@@ -4,6 +4,7 @@ const https = require("node:https");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { registerSettings } = require("./sidebar-settings");
 
 // Dev-Server wie Storybook brauchen deutlich länger als Vite. Der Tab zeigt
 // solange einen Hinweis und lädt die Seite, sobald der Server antwortet.
@@ -1003,6 +1004,7 @@ async function activate(context) {
     let gridTerminalNames = new Set();
     let starting;
     const preview = isVibeCodeWindow() ? registerPreviewSwitcher(context, panels, () => starting) : undefined;
+    registerSettings(context, { layouts: TERMINAL_LAYOUTS, preview: Boolean(preview) });
     const balanceGrid = async () => {
         if (preview?.isShowing() || !gridTerminalNames.size || tabGroups.all.length < 2) return;
         const hasGridTerminal = tabGroups.all.some((group) => group.tabs.some((tab) =>

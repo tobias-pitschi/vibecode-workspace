@@ -2,10 +2,10 @@
   "name": "vibecode-workspace-auto-open-tabs",
   "displayName": "VibeCode Workspace",
   "description": "Startet Workspace-Terminals in fester Reihenfolge und öffnet hinterlegte URLs als eigene Tabs.",
-  "version": "0.0.16",
+  "version": "0.0.17",
   "publisher": "vibecode-workspace",
   "private": true,
-  "engines": { "vscode": "^1.74.0" },
+  "engines": { "vscode": "^1.80.0" },
   "main": "./extension.js",
   "extensionKind": ["ui"],
   "activationEvents": ["onStartupFinished"],
@@ -14,7 +14,10 @@
       "activitybar": [{ "id": "vibecodeWorkspace", "title": "VibeCode", "icon": "$(rocket)" }]
     },
     "views": {
-      "vibecodeWorkspace": [{ "id": "vibecodeWorkspace.actions", "name": "Aktionen" }]
+      "vibecodeWorkspace": [
+        { "id": "vibecodeWorkspace.actions", "name": "Aktionen" },
+        { "id": "vibecodeWorkspace.settings", "name": "Einstellungen" }
+      ]
     },
     "viewsWelcome": [
       {
@@ -44,19 +47,15 @@
       },
       {
         "view": "vibecodeWorkspace.actions",
-        "contents": "[$(terminal) Öffnungsort für Terminals](command:vibecodeWorkspace.chooseTerminalLocations)",
-        "when": "vibecodeWorkspace.previewAvailable"
-      },
-      {
-        "view": "vibecodeWorkspace.actions",
         "contents": "Vorschau und Handy-Zugriff gibt es in Fenstern, die du über VibeCode startest.",
         "when": "!vibecodeWorkspace.previewAvailable"
-      },
-      {
-        "view": "vibecodeWorkspace.actions",
-        "contents": "[$(layout) Terminal-Layout wählen](command:vibecodeWorkspace.chooseTerminalLayout)"
       }
     ],
+    "menus": {
+      "view/title": [
+        { "command": "vibecodeWorkspace.refreshSettings", "when": "view == vibecodeWorkspace.settings", "group": "navigation" }
+      ]
+    },
     "keybindings": [
       {
         "command": "vibecodeWorkspace.togglePanel",
@@ -72,6 +71,17 @@
       }
     ],
     "commands": [
+      {
+        "command": "vibecodeWorkspace.refreshSettings",
+        "category": "VibeCode",
+        "title": "Einstellungen neu lesen",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "vibecodeWorkspace.openApp",
+        "category": "VibeCode",
+        "title": "VibeCode-App öffnen"
+      },
       {
         "command": "vibecodeWorkspace.chooseTerminalLayout",
         "category": "VibeCode",

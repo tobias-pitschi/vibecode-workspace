@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="vibecode-workspace-auto-open-tabs" Version="0.0.16" Publisher="vibecode-workspace" />
+    <Identity Language="en-US" Id="vibecode-workspace-auto-open-tabs" Version="0.0.17" Publisher="vibecode-workspace" />
     <DisplayName>VibeCode Workspace</DisplayName>
     <Description xml:space="preserve">Startet Workspace-Terminals in fester Reihenfolge und öffnet hinterlegte URLs als eigene Tabs.</Description>
     <Properties>
-      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.74.0" />
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.80.0" />
     </Properties>
   </Metadata>
   <Installation>
