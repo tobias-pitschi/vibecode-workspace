@@ -92,6 +92,7 @@ const ui = {
     askLine: (title, prompt, prefill) => { calls.push(['askLine', title, prefill]); return next('askLine'); },
     share: (share, notice, canInvite) => { calls.push(['share', share, notice, canInvite]); return next('share'); },
     pickTailscaleDevice: (devices) => { calls.push(['pickTailscaleDevice', devices.map((d) => d.name)]); return next('pickTailscaleDevice'); },
+    askMobileDashboard: (mobile) => { calls.push(['askMobileDashboard', mobile]); return next('askMobileDashboard'); },
     confirmInvite: (invite) => { calls.push(['confirmInvite', invite.device, invite.user]); return next('confirmInvite'); },
     copy: (text) => calls.push(['copy', text]),
     infoWithCopy: (text, copyText) => calls.push(['infoWithCopy', text, copyText]),
@@ -150,7 +151,7 @@ const backend = {
     },
     sshOpen: (kind, name) => calls.push(['sshOpen', kind, name || null]),
     agents: (scope) => { calls.push(['agents', scope]); return next('agentsResults'); },
-    tailscale: (action) => { calls.push(['tailscale', action]); const answer = next('tailscaleResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
+    tailscale: (...args) => { calls.push(['tailscale', ...args]); const answer = next('tailscaleResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     combo: (action, value) => { calls.push(['combo', action, value]); const answer = next('comboResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     model: (action, name) => { calls.push(['model', action, name]); const answer = next('modelResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     ssh: (action, line) => { calls.push(['ssh', action, line === undefined ? null : line]); return next('sshResults'); },
@@ -587,6 +588,64 @@ test('Übersicht: der Schalter „Mit VibeCode starten und beenden“ ist ein K�
 });
 
 const remoteTab = (extra) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE, ${JSON.stringify(extra)}), "remote"));`));
+
+const mobileDevices = [
+    { id: 'phone', name: 'example-phone', os: 'iOS', ip: '100.64.0.9', online: true },
+    { id: 'tablet', name: 'example-tablet', os: 'Android', ip: '100.64.0.8', online: false },
+];
+
+test('Handy-Übersicht im Remote-Reiter einrichten, ändern, kopieren und auch offline ausschalten', () => {
+    const mobile = { enabled: false, devices: mobileDevices };
+    const row = (mobileDashboard) => remoteTab({ tailscale: TS({ mobileDashboard }) }).find((r) => r.title === 'Handy-Übersicht');
+    const setup = row(mobile);
+    assert.deepEqual(setup.buttons.map(b => b.label), ['Einrichten…']);
+    const configured = { ...mobile, enabled: true, device: 'tablet', scope: 'all', link: 'http://100.64.0.5:47831/', status: 'ready' };
+    const on = row(configured);
+    assert.equal(on.level, 'ok');
+    assert.deepEqual(row({ ...configured, status: 'busy' }).buttons.map(b => b.label), ['Ändern…', 'Ausschalten']);
+    assert.match(on.detail, /example-tablet.*offline.*Alle Webprojekte/);
+    assert.deepEqual(on.buttons.map(b => b.label), ['Link kopieren', 'Ändern…', 'Ausschalten']);
+    const calls = flowRun({ state: STATE({ tailscale: TS({ mobileDashboard: configured }) }),
+        dashboard: [setup.buttons[0].action, on.buttons[1].action, on.buttons[0].action, back],
+        askMobileDashboard: [null, { device: 'phone', scope: 'workspaces' }], tailscaleResults: [''] });
+    assert.deepEqual(calls.filter(c => c[0] === 'tailscale'), [['tailscale', 'dashboard', 'workspaces', 'phone']]);
+    assert.deepEqual(calls.filter(c => c[0] === 'copy'), [['copy', configured.link]]);
+    const paused = { enabled: true, devices: [], error: 'Warte auf Tailscale.' };
+    const offline = row(paused);
+    assert.equal(offline.detail, paused.error);
+    assert.deepEqual(offline.buttons.map(b => b.label), ['Ausschalten']);
+    const stop = flowRun({ state: STATE({ tailscale: TS({ state: 'stopped', mobileDashboard: paused }) }),
+        dashboard: [offline.buttons[0].action, back], tailscaleResults: [''] });
+    assert.deepEqual(stop.filter(c => c[0] === 'tailscale'), [['tailscale', 'dashboard', 'off']]);
+    const empty = flowRun({ state: STATE({ tailscale: TS({ mobileDashboard: { devices: [], enabled: false } }) }),
+        dashboard: [setup.buttons[0].action, back] });
+    assert.match(empty.find(c => c[0] === 'info')[1], /Tailscale-Konto/);
+});
+
+test('Handy-Übersicht im echten Dialog startet eng begrenzt und merkt sich die Auswahl', () => {
+    const out = JSON.parse(widgets(`
+        const mobile = { devices: ${JSON.stringify(mobileDevices)} };
+        const ui = nativeUi({});
+        const pick = ui.askMobileDashboard(mobile);
+        const cancelled = ui.askMobileDashboard(Object.assign(mobile, pick));
+        return JSON.stringify({ pick, cancelled, shown });`, `
+        const shown = [];
+        function scriptedPresent(alert, built) {
+            shown.push([ObjC.unwrap(built.device.titleOfSelectedItem), ObjC.unwrap(built.scope.titleOfSelectedItem),
+                ObjC.unwrap(alert.informativeText), titles(alert)]);
+            built.device.selectItemAtIndex(1);
+            built.scope.selectItemAtIndex(1);
+            return shown.length === 1 ? FIRST : FIRST + 1;
+        }`));
+    assert.match(out.shown[0][0], /example-phone/);
+    assert.match(out.shown[0][1], /^Nur VibeCode/);
+    assert.match(out.shown[0][2], /Quellcode und APIs/);
+    assert.deepEqual(out.shown[0][3], ['Freigeben', 'Abbrechen']);
+    assert.deepEqual(out.pick, { device: 'tablet', scope: 'all' });
+    assert.match(out.shown[1][0], /example-tablet.*offline/);
+    assert.match(out.shown[1][1], /^Alle Webprojekte/);
+    assert.equal(out.cancelled, null);
+});
 
 test('Remote ordnet nach Richtung: erst Tailscale, dann Verbindungen von diesem Mac, dann Zugriff auf diesen Mac', () => {
     const rows = remoteTab({ ssh: SSH, tailscale: TS() });

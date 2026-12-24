@@ -222,6 +222,7 @@ test('dashboard opt-in is local, scoped, restarts in a trusted window and can be
     answers.push('Nur VibeCode', 'Link kopieren');
     await manage();
     assert.deepEqual(actions, [['workspaces', ['example-web']], link]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(first.entry)).mobileDashboard, { pair: JSON.parse(fs.readFileSync(config)), link });
     assert.deepEqual(JSON.parse(fs.readFileSync(config)), { machine: network.machine, owner: network.owner, device: device.id, scope: 'workspaces' });
     assert.equal(fs.statSync(config).mode & 0o077, 0);
     first.exports.deactivate();
@@ -236,10 +237,16 @@ test('dashboard opt-in is local, scoped, restarts in a trusted window and can be
     assert.deepEqual(actions, []);
     const restored = await openWindow({ dashboard, base });
     assert.deepEqual(actions, [['workspaces', ['example-web']]]);
+    // Das App-Menü ändert die Einstellung im laufenden Betrieb und schreibt eingerücktes JSON.
+    fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config)), scope: 'all' }, null, 2) + '\n');
+    for (let i = 0; i < 10; i++) restored.registry.callback();
+    assert.deepEqual(actions.slice(-2), ['stop', ['all', undefined]]);
+    assert.equal(JSON.parse(fs.readFileSync(restored.entry)).mobileDashboard.pair.scope, 'all');
     offline = true;
     answers.push('Übersicht deaktivieren');
     await manage();
     assert.equal(fs.existsSync(config), false);
+    assert.equal(JSON.parse(fs.readFileSync(restored.entry)).mobileDashboard, null);
     assert.equal(actions.pop(), 'stop');
     offline = false;
     answers.push('Alle Webprojekte');

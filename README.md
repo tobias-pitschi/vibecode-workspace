@@ -190,13 +190,16 @@ automatisch. Andernfalls lädst du die Seite neu. Das Handy hat seine eigene Bil
 
 #### Ein Lesezeichen für laufende Projekte
 
-1. Tailscale auf dem Mac und dem Handy mit demselben persönlichen Konto verbinden. Im vertrauenswürdigen lokalen
-   VibeCode-Fenster **Handy-Übersicht** anklicken oder mit `⌘⇧P` **VibeCode: Handy-Übersicht verwalten** wählen.
+1. Tailscale auf dem Mac und dem Handy mit demselben persönlichen Konto verbinden.
+   In **VibeCode Workspace → Remote** bei **Handy-Übersicht** auf **Einrichten…** klicken.
 2. Dein Handy auswählen. **Nur VibeCode** berücksichtigt die Ordner offener, vertrauenswürdiger lokaler VibeCode-Fenster.
    **Alle Webprojekte** schließt auch Dev-Server ein, die du zum Beispiel in einem anderen Terminal gestartet hast.
    Die Auswahl gilt für aktuelle und zukünftig erkannte Server. Das gewählte Gerät kann den gesamten jeweiligen Port
-   einschließlich Quellcode und APIs öffnen.
-3. **Link kopieren** und die Übersicht im Handy-Browser als Lesezeichen speichern. Die Adresse verwendet die
+   einschließlich Quellcode und APIs öffnen. Mit **Freigeben** bestätigen.
+3. Einen vertrauenswürdigen lokalen VibeCode-Workspace öffnen. Unter **Remote** nach etwa zehn Sekunden
+   **Aktualisieren** anklicken. Ein grüner Punkt bei **Handy-Übersicht** zeigt, dass sie läuft. War der Editor
+   schon vor dem Update offen, sein Fenster einmal neu laden.
+4. **Link kopieren** und die Übersicht im Handy-Browser als Lesezeichen speichern. Die Adresse verwendet die
    [Tailscale-IP des Mac](https://tailscale.com/docs/concepts/tailscale-ip-addresses) mit dem festen Port `47831`.
    Die sichtbare Seite prüft alle fünf Sekunden, welche Projekte laufen. Tippe auf ein Projekt, um seine Vorschau
    zu öffnen. Zur Projektauswahl kommst du mit der Zurück-Taste des Browsers.
@@ -204,8 +207,11 @@ automatisch. Andernfalls lädst du die Seite neu. Das Handy hat seine eigene Bil
 VibeCode merkt sich die Auswahl nur auf diesem Mac. Die Übersicht läuft, solange mindestens ein vertrauenswürdiges lokales
 VibeCode-Fenster offen ist. Beim nächsten Start und nach einer Tailscale-Unterbrechung prüft VibeCode alle zehn Sekunden,
 ob Mac, Konto und Handy zur Auswahl passen. Ein normaler Wechsel zwischen WLAN und Mobilfunk ändert das Lesezeichen nicht.
-Bleibt ein Projekttab nach einer Unterbrechung leer, öffne ihn erneut über die Übersicht. Bei einem Geräte- oder Kontowechsel
-**Handy-Übersicht → Übersicht deaktivieren** wählen und neu einrichten. Damit beendest du auch eine gespeicherte Freigabe.
+Bleibt ein Projekttab nach einer Unterbrechung leer, öffne ihn erneut über die Übersicht.
+
+Mit **Ändern…** wechselst du Gerät oder Projektauswahl. **Ausschalten** entfernt die Freigabe auch bei getrenntem Tailscale.
+Ein offenes Editorfenster übernimmt die Änderung beim nächsten Abgleich. Der Befehl **VibeCode: Handy-Übersicht verwalten**
+in VS Code (`⌘⇧P`) verwendet dieselbe Einstellung.
 
 Die Erkennung nutzt die lokalen Prozesse des eigenen Benutzers und prüft auf HTML über HTTP. Sie erkennt unter anderem
 Vite, Next.js im Dev-Modus, Storybook und viele mit `npm run dev` gestartete Webprojekte. Individuelle Startskripte,

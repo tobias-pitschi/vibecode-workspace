@@ -508,7 +508,7 @@ function pickMobileDevice(devices, title) {
     })), { title, placeHolder: "Eigenes Gerät wählen. Fehlt das Handy? Dort Tailscale mit demselben Konto verbinden." });
 }
 
-function registerDashboard(context, folder) {
+function registerDashboard(context, folder, report) {
     const file = path.join(path.dirname(sessionsFolder()), "mobile-dashboard.json");
     const command = "vibecodeWorkspace.mobileDashboard";
     const button = vscode.window.createStatusBarItem(command, vscode.StatusBarAlignment.Right, 87);
@@ -524,6 +524,7 @@ function registerDashboard(context, folder) {
             next?.busy ? "Port der Handy-Übersicht belegt" :
             next ? "Warte auf Tailscale und das gewählte Gerät" : "Laufende Webprojekte auf dem Handy öffnen";
         button.show();
+        report(next ? { pair: JSON.parse(config), link: next.link, busy: next.busy } : null);
     }
 
     // Alle lokalen Fenster beachten dieselbe Freigabe. Der feste Port gehört nur einem Fenster.
@@ -586,7 +587,8 @@ function registerDashboard(context, folder) {
         if (!action || disposed || current !== config) return;
         try {
             if (action === "Link kopieren" && link === state?.link) await vscode.env.clipboard.writeText(link);
-            if (action === "Übersicht deaktivieren" && fs.readFileSync(file, "utf8") === current) {
+            // Das App-Menü schreibt dieselbe Auswahl als eingerücktes JSON.
+            if (action === "Übersicht deaktivieren" && JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8"))) === current) {
                 fs.unlinkSync(file);
                 sync();
             }
@@ -605,21 +607,23 @@ function startWindowRegistry(context) {
     stopWindowRegistry();
     if (!isVibeCodeWindow() || vscode.env.remoteName) return;
     const folder = windowsFolder();
-    const dashboard = registerDashboard(context, folder);
     const file = path.join(folder, `${process.pid}.json`);
-    const report = () => {
+    let mobileDashboard = null;
+    const report = (status = mobileDashboard) => {
+        mobileDashboard = status;
         try {
             fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-            fs.writeFileSync(file, JSON.stringify(windowInfo()), { mode: 0o600 });
+            fs.writeFileSync(file, JSON.stringify({ ...windowInfo(), mobileDashboard }), { mode: 0o600 });
         } catch {
             // Ohne Meldung fehlt das Fenster nur in der Auswahl.
         }
-        dashboard.sync();
     };
+    const dashboard = registerDashboard(context, folder, report);
+    const refresh = () => { report(); dashboard.sync(); };
     let ticks = 0;
-    report();
+    refresh();
     const timer = setInterval(() => {
-        if (++ticks % WINDOW_REFRESH_TICKS === 0) report();
+        if (++ticks % WINDOW_REFRESH_TICKS === 0) refresh();
         answerWindowRequest(folder).catch(() => {});
     }, WINDOW_TICK_MS);
     stopWindowRegistry = () => {

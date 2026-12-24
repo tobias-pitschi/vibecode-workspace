@@ -75,8 +75,8 @@ function makeBackend(app, python, core) {
             ...Object.keys(options || {}).filter((key) => options[key]).map((key) => `--${key}=${options[key]}`))),
         // Agenten: {sessions, error}; "local" liest diesen Mac, "remote" fragt den gespeicherten Mac per SSH (nur auf Klick).
         agents: (scope) => JSON.parse(call("agents", scope)),
-        // Tailscale: eine feste Aktion (up, down, login, logout, auto-on, auto-off, setup); die Antwort ist Text, bei "login" JSON {url}.
-        tailscale: (action) => call("tailscale", action),
+        // Tailscale: feste Aktionen, bei "dashboard" zusätzlich Umfang und Gerät, bei "login" als Antwort JSON {url}.
+        tailscale: (...args) => call("tailscale", ...args),
         // Ollama-Modelle: "pull" öffnet ein Terminal (der Fortschritt gehört dorthin), "remove" läuft sofort. Antwort ist Text.
         model: (action, name) => call("models", action, name),
         // Gespeicherte Kombinationen (Anbieter, Modell, CLI): "add" oder "remove"; Antwort ist die neue Liste.
@@ -622,6 +622,23 @@ function perform(ui, backend, state, choice) {
     case "tailscaleAuto":
         backend.tailscale(choice.enabled ? "auto-on" : "auto-off");
         return false;
+    case "mobileDashboard": {
+        const mobile = state.tailscale.mobileDashboard;
+        if (!mobile.devices.length) {
+            ui.info("Verbinde den Mac und dein Handy mit demselben persönlichen Tailscale-Konto. Klicke dann unter „Remote“ auf „Aktualisieren“.");
+            return false;
+        }
+        const pick = ui.askMobileDashboard(mobile);
+        if (pick) backend.tailscale("dashboard", pick.scope, pick.device);
+        return false;
+    }
+    case "mobileCopy":
+        ui.copy(state.tailscale.mobileDashboard.link);
+        ui.notify("Link zur Handy-Übersicht kopiert.");
+        return false;
+    case "mobileOff":
+        backend.tailscale("dashboard", "off");
+        return false;
     case "tailscaleLogin": {
         // Der Anmelde-Link kann bis zu 15 Sekunden brauchen und während der Aktion ist das Fenster weg: erst ein Hinweis.
         ui.notify("Hole den Anmelde-Link von Tailscale …");
@@ -885,6 +902,32 @@ function knownRemoteHosts(state) {
     return found.slice(0, 40);
 }
 
+const MOBILE_SCOPES = { workspaces: "Nur VibeCode", all: "Alle Webprojekte" };
+
+function mobileRows(mobile) {
+    const buttons = [];
+    const device = mobile.devices.find((item) => item.id === mobile.device);
+    const hints = {
+        ready: "Läuft · Als Lesezeichen auf dem Handy speichern.",
+        busy: "Port 47831 belegt. Andere Vorschau beenden und aktualisieren.",
+        waiting: "Warte auf den Editor. In 10 Sekunden aktualisieren.",
+        reload: "Den VibeCode-Workspace im Editor einmal neu laden.",
+        closed: "Einen vertrauenswürdigen lokalen VibeCode-Workspace öffnen.",
+    };
+    const link = mobile.status !== "busy" && mobile.link;
+    if (link) buttons.push({ label: "Link kopieren", action: { action: "mobileCopy" } });
+    if (!mobile.enabled || mobile.devices.length) {
+        buttons.push({ label: mobile.enabled ? "Ändern…" : "Einrichten…", action: { action: "mobileDashboard" } });
+    }
+    if (mobile.enabled) buttons.push({ label: "Ausschalten", action: { action: "mobileOff" } });
+    const detail = device ? `${device.name}${device.online ? "" : " (offline)"} · ${MOBILE_SCOPES[mobile.scope]}`
+        : "Laufende Webprojekte auf deinem Handy öffnen.";
+    const level = mobile.status === "ready" ? "ok" : mobile.error || mobile.status === "busy" ? "warn" : "none";
+    const rows = [{ type: "item", title: "Handy-Übersicht", level, detail: mobile.error || detail, buttons }];
+    if (mobile.link) rows.push({ type: "note", text: [link, hints[mobile.status]].filter(Boolean).join(" · ") });
+    return rows;
+}
+
 function tailscaleRows(tailscale) {
     const rows = [{ type: "section", text: "Tailscale" }];
     if (tailscale.error) {
@@ -907,6 +950,7 @@ function tailscaleRows(tailscale) {
         buttons: [{ label: "Aktiv", checkbox: true, checked: Boolean(tailscale.auto),
             action: { action: "tailscaleAuto", enabled: !tailscale.auto } }] });
     if (tailscale.autoError) rows.push({ type: "note", text: `⚠︎ ${tailscale.autoError}`, level: "warn" });
+    if (tailscale.mobileDashboard) rows.push(...mobileRows(tailscale.mobileDashboard));
     rows.push(TAILSCALE_REFRESH);
     return rows;
 }
@@ -1952,6 +1996,33 @@ function nativeUi(app) {
             const response = present(alert, null);
             if (isButton(response, $.NSAlertFirstButtonReturn)) return "refresh";
             return model.remoteLabel && isButton(response, $.NSAlertSecondButtonReturn) ? "remote" : "close";
+        },
+        askMobileDashboard(mobile) {
+            const alert = $.NSAlert.alloc.init;
+            alert.messageText = $("Handy-Übersicht einrichten");
+            alert.informativeText = $("Das gewählte Gerät kann aktuelle und künftige Dev-Server samt Quellcode und APIs öffnen. " +
+                "Die Auswahl bleibt nach einem Neustart oder einer neuen Tailscale-Verbindung erhalten.\n\n" +
+                "Die Übersicht läuft, solange ein vertrauenswürdiger lokaler VibeCode-Workspace geöffnet ist.");
+            const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, 116));
+            const popup = (title, y, items, selected) => {
+                view.addSubview(label(title, $.NSMakeRect(0, y + 29, WIDTH, 18), true));
+                const menu = $.NSPopUpButton.alloc.initWithFramePullsDown($.NSMakeRect(0, y, WIDTH, 26), false);
+                items.forEach((text) => menu.addItemWithTitle($(text)));
+                menu.selectItemAtIndex(Math.max(0, selected));
+                view.addSubview(menu);
+                return menu;
+            };
+            const device = popup("Eigenes Tailscale-Gerät", 64,
+                mobile.devices.map((d) => [d.name, d.os, d.ip, d.online ? "online" : "offline"].filter(Boolean).join(" · ")),
+                mobile.devices.findIndex((d) => d.id === mobile.device));
+            const scopes = Object.keys(MOBILE_SCOPES);
+            const details = { workspaces: "offene, vertrauenswürdige Workspaces", all: "auch außerhalb von VibeCode" };
+            const scope = popup("Sichtbare Projekte", 6, scopes.map((key) => `${MOBILE_SCOPES[key]} – ${details[key]}`), scopes.indexOf(mobile.scope));
+            alert.accessoryView = view;
+            alert.addButtonWithTitle($("Freigeben"));
+            alert.addButtonWithTitle($("Abbrechen"));
+            if (!isButton(present(alert, { device, scope }), $.NSAlertFirstButtonReturn)) return null;
+            return { device: mobile.devices[Number(device.indexOfSelectedItem)].id, scope: scopes[Number(scope.indexOfSelectedItem)] };
         },
         // Ein Gerät aus dem Tailnet wählen (für die Einladung). Ergebnis: das Gerät oder null.
         pickTailscaleDevice(devices) {

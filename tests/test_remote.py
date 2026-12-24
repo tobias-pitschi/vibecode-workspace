@@ -42,7 +42,7 @@ class RemoteTests(unittest.TestCase):
         ssh_dir.start()
         self.addCleanup(ssh_dir.stop)
         # Kein echtes Tailscale: sonst stünde der echte Tailnet-Name in den join-Zeilen (wie VIBECODE_MAC_LABEL im Kern).
-        tailscale = patch.dict(os.environ, {'VIBECODE_TAILSCALE': ''})
+        tailscale = patch.dict(os.environ, {'VIBECODE_TAILSCALE': '', 'VIBECODE_WINDOWS_DIR': str(Path(self.tmp.name) / 'windows')})
         tailscale.start()
         self.addCleanup(tailscale.stop)
         username = patch.object(r.getpass, 'getuser', return_value='user')
@@ -1944,6 +1944,56 @@ exit 0
 
     def ts_show(self):
         return json.loads(self.out(r.tailscale_main, ['show']))
+
+    def test_mobile_dashboard_checks_ownership_again_when_saving_and_after_reconnect(self):
+        status = self.tailnet_status(peers=[('example-mac', '100.64.0.7', True), ('example-phone', '100.64.0.9', False)])
+        status['Self']['ID'] = 'host'
+        status['Peer']['nodekey:0']['ID'] = 'mac'
+        phone = status['Peer']['nodekey:1']
+        phone.update(ID='phone', OS='iOS')
+        with self.tailscale_stub(status):
+            self.assertEqual([d['id'] for d in self.ts_show()['mobileDashboard']['devices']], ['phone', 'mac'])
+            r.tailscale_main(['dashboard', 'workspaces', 'phone'])
+        saved = r.read(r.MOBILE_DASHBOARD)
+        for change in ({'UserID': 1002}, {'ShareeNode': True}, {'Tags': ['tag:test']}, {'UserID': True},
+                       {'TailscaleIPs': ['192.0.2.5']}, {'TailscaleIPs': ['100.64.0.5']}, {'ID': 'replacement'}):
+            other = dict(status, Peer={'nodekey:1': dict(phone, **change)})
+            with self.subTest(change), self.tailscale_stub(other):
+                self.assertNotIn('link', self.ts_show()['mobileDashboard'])
+                with self.assertRaisesRegex(ValueError, 'Gerät'):
+                    r.tailscale_main(['dashboard', 'all', 'phone'])
+                self.assertEqual(r.read(r.MOBILE_DASHBOARD), saved)
+        for change in ({'ID': 'other-mac'}, {'Tags': ['tag:test']}, {'UserID': None}, {'TailscaleIPs': ['192.0.2.5']}):
+            with self.subTest(change), self.tailscale_stub(dict(status, Self=dict(status['Self'], **change))):
+                self.assertNotIn('link', self.ts_show()['mobileDashboard'])
+        with self.tailscale_stub(status):
+            self.assertEqual(self.ts_show()['mobileDashboard']['scope'], 'workspaces')
+            (r.BASE / r.MOBILE_DASHBOARD).write_text('{')
+            self.assertIn('error', self.ts_show()['mobileDashboard'])
+            with self.assertRaisesRegex(ValueError, 'unlesbar'):
+                r.tailscale_main(['dashboard', 'all', 'phone'])
+            self.assertEqual((r.BASE / r.MOBILE_DASHBOARD).read_text(), '{')
+
+    def test_mobile_dashboard_only_reports_the_matching_trusted_live_window_as_ready(self):
+        windows = Path(os.environ['VIBECODE_WINDOWS_DIR'])
+        windows.mkdir()
+        file = windows / f'{os.getpid()}.json'
+        pair = {'machine': 'host', 'owner': 1001, 'device': 'phone', 'scope': 'workspaces'}
+        link = 'http://100.64.0.5:47831/'
+        board = {'pair': pair, 'link': link}
+
+        def status(**options):
+            entry = {'pid': os.getpid(), 'at': int(time.time() * 1000), 'trusted': True, **options}
+            file.write_text(json.dumps(entry))
+            return r.mobile_window_status(pair, link)
+
+        self.assertEqual(status(), 'reload')
+        self.assertEqual(status(mobileDashboard=None), 'waiting')
+        self.assertEqual(status(mobileDashboard=board), 'ready')
+        self.assertEqual(status(mobileDashboard=board, trusted=False), 'closed')
+        self.assertEqual(status(mobileDashboard=board, at=1), 'closed')
+        self.assertEqual(status(mobileDashboard=dict(board, pair=dict(pair, scope='all'))), 'waiting')
+        self.assertEqual(status(mobileDashboard={'pair': pair, 'busy': True}), 'busy')
 
     def test_show_maps_every_state_and_lists_devices_cleaned_and_online_first(self):
         peers = [('zeta', '100.64.0.9', False, '2026-11-20T10:00:00Z'), ('alpha\x1b[31m', '100.64.0.8', True, '0001-01-01T00:00:00Z'),

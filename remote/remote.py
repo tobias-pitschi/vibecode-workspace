@@ -545,6 +545,8 @@ def tailscale_reason(host, unresolved=False):
 # Never sudo, never `up` with flags (a flagless `up` just reconnects; flags on a configured node must all be repeated), never a
 # disconnect that the user did not ask for or that VibeCode did not itself cause by starting Tailscale (the "ours" marker).
 TAILSCALE_FILE = 'tailscale.json'            # {"version": 1, "auto": bool}; not config.json (simple_config() rewrites that one)
+MOBILE_DASHBOARD = 'mobile-dashboard.json'  # Shared with the editor extension, which runs the server.
+MOBILE_SCOPES = ('workspaces', 'all')
 TAILSCALE_OURS = 'tailscale-ours.json'       # {"boot", "launched", "seen", "lastSeen"}: VibeCode turned Tailscale on
 TAILSCALE_LOGIN = 'tailscale-login.json'     # {"pid"} of a login `up` that still waits for the browser
 TAILSCALE_SESSIONS = 'tailscale-sessions'    # one heartbeat file per VS Code window VibeCode opened (written by the extension)
@@ -652,8 +654,111 @@ def tailscale_devices(data):
     return sorted(devices, key=lambda d: (not d['online'], d['name'].casefold()))[:200]
 
 
+def mobile_network(data):
+    """Same personal devices as mobile-preview.js. The extension independently checks the pairing on every reconnect."""
+    def address(node):
+        ips = node.get('TailscaleIPs')
+        for ip in ips if isinstance(ips, list) else []:
+            if isinstance(ip, str) and ipv4(ip) and ipaddress.IPv4Address(ip) in TAILNET_ADDRESSES:
+                return ip
+        return ''
+
+    def valid(node):
+        return (isinstance(node, dict) and isinstance(node.get('ID'), str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', node['ID'])
+                and type(node.get('UserID')) is int and 0 < node['UserID'] < 2**53 and not node.get('Tags') and not node.get('ShareeNode'))
+
+    me, peers = data.get('Self'), data.get('Peer')
+    host = address(me) if valid(me) else ''
+    if data.get('BackendState') != 'Running' or not host:
+        return {}, '', []
+    devices = []
+    for peer in peers.values() if isinstance(peers, dict) else []:
+        if not valid(peer) or peer['UserID'] != me['UserID'] or peer['ID'] == me['ID']:
+            continue
+        ip = address(peer)
+        if not ip or ip == host:
+            continue
+        name = tailnet_node(peer)[0].split('.')[0] or clean_text(peer.get('HostName'), 60) or ip
+        devices.append({'id': peer['ID'], 'name': name, 'ip': ip, 'os': clean_text(peer.get('OS'), 20), 'online': peer.get('Online') is True})
+    devices.sort(key=lambda d: (d['os'].lower() not in ('ios', 'ipados', 'android'), not d['online'], d['name'].casefold()))
+    return {'machine': me['ID'], 'owner': me['UserID']}, host, devices
+
+
+def mobile_window_status(saved, link):
+    """Only a live, trusted workspace with this exact pairing can report the dashboard as ready."""
+    folder = Path(os.environ.get('VIBECODE_WINDOWS_DIR') or Path.home() / '.config/vibecode-workspace/windows')
+    states = set()
+    for file in folder.glob('*.json') if folder.is_dir() else []:
+        if not file.stem.isdecimal() or not 0 < int(file.stem) < 2**31:
+            continue
+        try:
+            entry = json.loads(file.read_text())
+            if (not isinstance(entry, dict) or entry.get('pid') != int(file.stem)
+                    or type(entry.get('at')) is not int or abs(int(time.time() * 1000) - entry['at']) > 30000):
+                continue
+            os.kill(int(file.stem), 0)
+        except (OSError, ValueError):
+            continue
+        if 'mobileDashboard' not in entry:
+            states.add('reload')
+        elif entry.get('trusted') is True:
+            states.add('waiting')
+            board = entry['mobileDashboard']
+            if isinstance(board, dict) and board.get('pair') == saved:
+                if board.get('link') == link:
+                    return 'ready'
+                if board.get('busy'):
+                    states.add('busy')
+    return next((s for s in ('busy', 'waiting', 'reload') if s in states), 'closed')
+
+
+def mobile_setting():
+    if not (BASE / MOBILE_DASHBOARD).exists():
+        return None
+    try:
+        saved = read(MOBILE_DASHBOARD)
+    except (OSError, ValueError):
+        saved = None
+    if (not isinstance(saved, dict) or set(saved) != {'machine', 'owner', 'device', 'scope'}
+            or saved['scope'] not in MOBILE_SCOPES or type(saved['owner']) is not int
+            or not all(isinstance(saved.get(k), str) and saved[k] for k in ('machine', 'device'))):
+        raise ValueError('Einstellung unlesbar. Ausschalten und neu einrichten.')
+    return saved
+
+
+def mobile_dashboard(data):
+    identity, host, devices = mobile_network(data)
+    try:
+        saved = mobile_setting()
+    except ValueError as exc:
+        return {'devices': [], 'enabled': True, 'error': str(exc)}
+    result = {'devices': devices, 'enabled': bool(saved)}
+    if not saved:
+        return result
+    if not identity:
+        return dict(result, error='Gespeichert · Warte auf Tailscale mit deinem persönlichen Konto.')
+    if any(saved[k] != v for k, v in identity.items()) or not any(d['id'] == saved['device'] for d in devices):
+        return dict(result, error='Pausiert · Mac, Konto oder Gerät hat sich geändert.')
+    link = f'http://{host}:47831/'
+    return dict(result, device=saved['device'], scope=saved['scope'], link=link, status=mobile_window_status(saved, link))
+
+
+def set_mobile_dashboard(args):
+    if args == ['off']:
+        (BASE / MOBILE_DASHBOARD).unlink(missing_ok=True)
+        return
+    if len(args) != 2 or args[0] not in MOBILE_SCOPES:
+        raise ValueError('Aufruf: workspace remote tailscale dashboard off | workspaces|all GERÄTE-ID')
+    mobile_setting()  # Never overwrite an unreadable or newer setting.
+    # Recheck the device at confirmation time, even if the menu has been open for a while.
+    identity, _, devices = mobile_network(tailscale_query()[1])
+    if not any(d['id'] == args[1] for d in devices):
+        raise ValueError('Gerät nicht mehr im eigenen Tailscale-Konto gefunden. Verbindung prüfen und „Aktualisieren“ wählen.')
+    write(MOBILE_DASHBOARD, dict(identity, device=args[1], scope=args[0]))
+
+
 def tailscale_show():
-    """One JSON object for the window: {variant, state, name, ip, tailnet, auto, autoError, ours, devices}.
+    """One JSON object for the window: {variant, state, name, ip, tailnet, auto, autoError, ours, devices, mobileDashboard}.
 
     state: missing | daemon-down | denied | needs-login | needs-approval | starting | stopped | running | unknown."""
     info, data, problem = tailscale_query()
@@ -674,7 +779,7 @@ def tailscale_show():
                       'tailnet': clean_text(tailnet.get('Name'), 80) if isinstance(tailnet, dict) else '',
                       'auto': auto, 'autoError': auto_error, 'ours': tailscale_marker() is not None,
                       'localUser': getpass.getuser() if SSH_USER.fullmatch(getpass.getuser()) else '',
-                      'devices': tailscale_devices(data)}, ensure_ascii=False))
+                      'devices': tailscale_devices(data), 'mobileDashboard': mobile_dashboard(data)}, ensure_ascii=False))
 
 
 def tailscale_command(cli, *args, timeout=20):
@@ -913,6 +1018,8 @@ def tailscale_main(args):
         tailscale_logout()
     elif sub == 'auto':
         tailscale_auto(rest)
+    elif sub == 'dashboard':
+        set_mobile_dashboard(rest)
     elif sub == 'ensure':
         if rest and not (len(rest) == 2 and rest[0] == '--wait' and rest[1].isdigit()):
             raise ValueError('Aufruf: workspace remote tailscale ensure [--wait SEKUNDEN]')
@@ -922,7 +1029,7 @@ def tailscale_main(args):
     elif sub == 'watch' and not rest:
         print(tailscale_watch())
     else:
-        raise ValueError('tailscale-Befehle: show | up | down | login | logout | auto on|off | ensure [--wait N] | setup | watch')
+        raise ValueError('tailscale-Befehle: show | up | down | login | logout | auto on|off | dashboard | ensure [--wait N] | setup | watch')
 
 
 def ssh_target(value, port=22):

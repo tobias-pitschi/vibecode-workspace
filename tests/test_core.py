@@ -1723,10 +1723,37 @@ class CoreTests(unittest.TestCase):
     def test_the_command_line_runs_tailscale_actions(self):
         with self.module_answer(out='Tailscale ist getrennt.'):
             self.assertEqual(self.cli('tailscale', 'down'), (0, 'Tailscale ist getrennt.\n'))
-        for bad in (['tailscale'], ['tailscale', 'up', 'down'], ['tailscale', 'nope']):
+        for bad in (['tailscale'], ['tailscale', 'up', 'down'], ['tailscale', 'nope'], ['tailscale', 'dashboard'],
+                    ['tailscale', 'dashboard', 'off', 'phone'], ['tailscale', 'dashboard', 'all'],
+                    ['tailscale', 'dashboard', 'unknown', 'phone']):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 self.cli(*bad)
         self.assertIn('vibecode tailscale', core.usage([]))
+
+    def test_mobile_dashboard_from_the_window_uses_the_editors_private_setting_and_can_stop_offline(self):
+        self.fake_home()
+        cli = self.tmp / 'tailscale'
+        status = {'BackendState': 'Running', 'Self': {'ID': 'example-mac', 'UserID': 1001, 'TailscaleIPs': ['100.64.0.5']},
+                  'Peer': {'a': {'ID': 'phone', 'UserID': 1001, 'OS': 'iOS', 'HostName': 'example-phone',
+                                 'TailscaleIPs': ['100.64.0.9'], 'Online': True}}}
+        cli.write_text('#!/bin/sh\n[ "$*" = "status --json" ] || exit 1\necho ' + shlex.quote(json.dumps(status)) + '\n')
+        cli.chmod(0o700)
+        config = self.tmp / 'remote-config' / 'mobile-dashboard.json'
+        with patch.dict(os.environ, {'VIBECODE_TAILSCALE': str(cli)}):
+            mobile = core.tailscale_info()['mobileDashboard']
+            self.assertFalse(mobile['enabled'])
+            self.assertEqual(mobile['devices'][0]['name'], 'example-phone')
+            self.assertFalse(config.exists())
+            for scope in ('workspaces', 'all'):
+                self.cli('tailscale', 'dashboard', scope, 'phone')
+                self.assertEqual(json.loads(config.read_text()), {'machine': 'example-mac', 'owner': 1001, 'device': 'phone', 'scope': scope})
+                self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(core.tailscale_info()['mobileDashboard']['link'], 'http://100.64.0.5:47831/')
+        paused = core.tailscale_info()['mobileDashboard']
+        self.assertTrue(paused['enabled'])
+        self.assertNotIn('link', paused)
+        self.cli('tailscale', 'dashboard', 'off')
+        self.assertFalse(config.exists())
 
     def test_every_workspace_start_path_asks_for_tailscale_with_what_it_starts(self):
         self.save('Demo', ['A', 'B [SSH: example-host]'], shortcut=False)

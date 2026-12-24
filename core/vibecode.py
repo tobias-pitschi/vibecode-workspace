@@ -1061,9 +1061,12 @@ def tailscale_info():
         return {'available': True, 'error': f'Tailscale: {exc}'}
 
 
-def tailscale_action(action):
+def tailscale_action(action, *options):
     """One fixed Tailscale action for the window. Returns the module's output; a refusal raises with a readable reason."""
-    if action not in TAILSCALE_ACTIONS:
+    if action == 'dashboard':
+        if options != ('off',) and not (len(options) == 2 and options[0] in ('workspaces', 'all') and options[1]):
+            raise ValueError('Aufruf: vibecode tailscale dashboard off | workspaces|all GERÄTE-ID')
+    elif action not in TAILSCALE_ACTIONS or options:
         raise ValueError(f'Unbekannte Tailscale-Aktion „{action}“.')
     entries = {e['id']: e for e in module_entries()}
     if 'remote' not in entries:
@@ -1071,7 +1074,7 @@ def tailscale_action(action):
     if action == 'setup':
         open_in_terminal(entry_argv(entries['remote'], ['tailscale', 'setup']))
         return 'Terminal geöffnet. Dort wird Tailscale eingerichtet. Ist es fertig, hier im Bereich Remote auf „Aktualisieren“ klicken, dann erscheint „Anmelden…“.'
-    args = {'auto-on': ['auto', 'on'], 'auto-off': ['auto', 'off']}.get(action, [action])
+    args = {'auto-on': ['auto', 'on'], 'auto-off': ['auto', 'off']}.get(action, [action, *options])
     result = call_module('remote', ['tailscale'] + args, timeout=60)
     if result['code']:
         raise ValueError(re.sub(r'^Remote: ', '', result['err'] or result['out'] or f'Status {result["code"]}'))
@@ -1619,9 +1622,9 @@ def main(argv):
         print(model_action(rest[0], rest[1]))
         return 0
     if command == 'tailscale':
-        if len(rest) != 1:
-            raise ValueError('Aufruf: vibecode tailscale ' + '|'.join(TAILSCALE_ACTIONS))
-        print(tailscale_action(rest[0]))
+        if not rest:
+            raise ValueError('Aufruf: vibecode tailscale ' + '|'.join(TAILSCALE_ACTIONS) + '|dashboard')
+        print(tailscale_action(*rest))
         return 0
     if command == 'open-folder':
         if len(rest) != 1:
