@@ -19,6 +19,7 @@ export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$HOME/.opencode/bin:/opt/hom
 
 # Gemeinsamer Abschluss: Erfolg schließt das eigene fertige Terminal-Fenster, Fehler bleiben sichtbar.
 VIBECODE_TERMINAL_HELPER="${0:A:h}/../core/terminal_session.py"
+APP_WINDOWS_SCRIPT="${0:A:h}/app-windows.js"
 if [[ -f "$VIBECODE_TERMINAL_HELPER" && "${TERM_PROGRAM:-}" == "Apple_Terminal" && -t 0 \
       && "${VIBECODE_TERMINAL_SESSION_TTY:-}" != "$(tty)" ]]; then
   exec python3 "$VIBECODE_TERMINAL_HELPER" /bin/zsh "${0:A}" "$@"
@@ -968,18 +969,39 @@ JXA
     [[ "$result" == "running" ]]
 }
 
+# Schreibtisch und Position der Fenster; leere Liste, wenn macOS sie nicht verrät.
+app_windows() {
+    "$OSASCRIPT_BIN" -l JavaScript "$APP_WINDOWS_SCRIPT" snapshot "$1" </dev/null 2>/dev/null | "$JQ_BIN" -ce 'arrays' 2>/dev/null || print -r -- '[]'
+}
+
+# open_app_in_place APP OPEN-ARGUMENTE…: auf dem gemerkten Schreibtisch öffnen, sonst wie bisher auf dem aktuellen.
+open_app_in_place() {
+    local app_name="$1" windows result
+    shift
+    windows="$("$JQ_BIN" -c --arg app "$app_name" '.windows[$app] // []' "$(suspended_apps_file)" 2>/dev/null)"
+    if [[ -n "$windows" && "$windows" != '[]' ]]; then
+        result="$("$OSASCRIPT_BIN" -l JavaScript "$APP_WINDOWS_SCRIPT" open "$app_name" "$windows" "$OPEN_BIN" "$@" </dev/null 2>/dev/null)"
+        case "$result" in
+            opened) return 0 ;;
+            wrong-desktop) ui_warn "$app_name: Der frühere Schreibtisch war nicht erreichbar."; return 0 ;;
+            wrong-position) ui_warn "$app_name: Fenster liegen anders als vorher. Zum Zurechtrücken braucht dieses Terminal die Freigabe „Bedienungshilfen“ (Systemeinstellungen → Datenschutz & Sicherheit)."; return 0 ;;
+        esac
+    fi
+    "$OPEN_BIN" "$@" >/dev/null 2>&1
+}
+
 record_suspended_app() {
-    local app_name="$1"
+    local app_name="$1" windows="$(app_windows "$1")"
     local state_file="$(suspended_apps_file)"
     mkdir -p "$STATE_DIR"
     local temp_file="$(mktemp "${state_file}.XXXXXX")" || return 1
     if [[ -s "$state_file" ]] && "$JQ_BIN" -e '.apps | type == "array"' "$state_file" >/dev/null 2>&1; then
-        "$JQ_BIN" --arg app "$app_name" '.apps = ((.apps + [$app]) | unique)' "$state_file" > "$temp_file" || {
+        "$JQ_BIN" --arg app "$app_name" --argjson windows "$windows" '.apps = ((.apps + [$app]) | unique) | .windows[$app] = $windows' "$state_file" > "$temp_file" || {
             rm -f "$temp_file"
             return 1
         }
     else
-        "$JQ_BIN" -n --arg app "$app_name" '{apps: [$app]}' > "$temp_file" || {
+        "$JQ_BIN" -n --arg app "$app_name" --argjson windows "$windows" '{apps: [$app], windows: {($app): $windows}}' > "$temp_file" || {
             rm -f "$temp_file"
             return 1
         }
@@ -993,7 +1015,7 @@ forget_suspended_app() {
     local state_file="$(suspended_apps_file)"
     [[ -s "$state_file" ]] || return 0
     local temp_file="$(mktemp "${state_file}.XXXXXX")" || return 1
-    "$JQ_BIN" --arg app "$app_name" '.apps = [.apps[]? | select(. != $app)]' "$state_file" > "$temp_file" || {
+    "$JQ_BIN" --arg app "$app_name" '.apps = [.apps[]? | select(. != $app)] | del(.windows[$app])' "$state_file" > "$temp_file" || {
         rm -f "$temp_file"
         return 1
     }
@@ -1140,10 +1162,10 @@ _restore_suspended_apps() {
                 local -a profile_args=("--profile-directory=$chrome_profile" --ignore-profile-directory-if-not-exists)
                 [[ "$chrome_profile" != none ]] || profile_args=()
                 log "Chrome wird mit dem Startprofil '$chrome_profile' geoeffnet."
-                wait_for_chrome_process_exit && "$OPEN_BIN" -a "$app_name" --args --restore-last-session \
-                    "${profile_args[@]}" >/dev/null 2>&1
+                wait_for_chrome_process_exit && open_app_in_place "$app_name" -a "$app_name" --args --restore-last-session \
+                    "${profile_args[@]}"
             else
-                "$OPEN_BIN" -a "$app_name" >/dev/null 2>&1
+                open_app_in_place "$app_name" -a "$app_name"
             fi
             if (( $? != 0 )); then
                 ui_warn "$app_name konnte noch nicht wieder geoeffnet werden; der Status bleibt gespeichert"

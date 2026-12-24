@@ -1483,7 +1483,7 @@ printf '1' > "$FAKE_APP_RUNNING_FILE"
                 self.assertEqual(running_file.read_text(), "0")
                 self.assertEqual(
                     json.loads(app_state.read_text()),
-                    {"apps": ["Google Chrome"]},
+                    {"apps": ["Google Chrome"], "windows": {"Google Chrome": []}},
                 )
 
                 stopped = self.run_launcher(
@@ -1583,6 +1583,10 @@ printf '1' > "$FAKE_APP_RUNNING_FILE"
                 """#!/bin/sh
 script_body=$(/bin/cat)
 if printf '%s' "$*" | /usr/bin/grep -q 'Wo soll Local Dev'; then printf 'Dieses Terminal\n'; exit 0; fi
+case "$*" in
+    *"app-windows.js snapshot Google Chrome") printf '%s\n' "$FAKE_PLACES"; exit 0 ;;
+    *"app-windows.js open Google Chrome"*) printf '%s\n' "$6" "$7" "$8 $9" > "$FAKE_RESTORE_LOG.places"; shift 6; "$@"; printf 'wrong-position\n'; exit 0 ;;
+esac
 if printf '%s' "$script_body" | /usr/bin/grep -q 'stringWithContentsOfFileEncodingError'; then
     printf '%s\n' "$4" > "$FAKE_RESTORE_LOG"
     printf '%s\n' "$FAKE_RESTORE_STATUS"
@@ -1698,6 +1702,21 @@ fi
                 stopped = self.run_launcher(config, "--stop", extra_environment=app_environment)
                 self.assertEqual(stopped.returncode, 0, stopped.stderr)
                 self.assertFalse(windows_state.exists())
+                self.assertFalse((state_directory / "suspended-apps.json").exists())
+
+                # Schreibtisch und Position werden vor dem Beenden gemerkt und beim Öffnen übergeben.
+                places = [{"desktop": "A-1", "bounds": [10, 20, 800, 600]}]
+                app_environment["FAKE_PLACES"] = json.dumps(places)
+                started = self.run_launcher(config, "--start", extra_environment=app_environment)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                self.assertEqual(json.loads((state_directory / "suspended-apps.json").read_text()),
+                                 {"apps": ["Google Chrome"], "windows": {"Google Chrome": places}})
+                stopped = self.run_launcher(config, "--stop", extra_environment=app_environment)
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+                passed, opener, arguments = Path(f"{restore_log}.places").read_text().splitlines()
+                self.assertEqual((json.loads(passed), opener, arguments), (places, str(fake_open), "-a Google Chrome"))
+                self.assertIn("Bedienungshilfen", stopped.stdout)
+                self.assertEqual(running_file.read_text(), "1")
                 self.assertFalse((state_directory / "suspended-apps.json").exists())
 
                 app_environment["FAKE_SNAPSHOT_JSON"] = "invalid"
