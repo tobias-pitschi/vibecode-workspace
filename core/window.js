@@ -536,7 +536,10 @@ function perform(ui, backend, state, choice) {
             return false;
         }
         const chosen = ui.pickLocalDev(localDevChoices(found.options, found.current, false));
-        if (chosen) backend.setLocalDefault(chosen);          // die Zeile zeigt den neuen Stand, sobald die Übersicht neu aufgebaut ist
+        if (chosen) {
+            backend.setLocalDefault(chosen);
+            ui.info("Vorauswahl gespeichert. „Starten“ fragt weiterhin nach allem und markiert sie vor.");
+        }
         return false;
     }
     case "removeFolder": {
@@ -1317,7 +1320,7 @@ function buildLocalDevSetting(choices, kind) {
     alert.informativeText = $(kind === "combo"
         ? "Eine Kombination aus Anbieter, Modell und CLI. Der Preset-Editor unter Projekte bietet sie danach als Terminal an; " +
           "das Terminal startet den lokalen Modellserver und darauf die CLI im Repository."
-        : "Das ist die Vorauswahl beim Start von Local Dev: Anbieter (alles unter LLM-Runtime), Modell und CLI " +
+        : "Das ist nur die Vorauswahl; „Starten“ fragt trotzdem nach allem: Anbieter (alles unter LLM-Runtime), Modell und CLI " +
           "(OpenCode, Codex, Claude). Nicht installierte Einträge lassen sich einstellen und starten, sobald sie installiert sind. " +
           "Für einen einzelnen Workspace wählst du Local Dev im Dialog des Workspaces.");
     alert.accessoryView = popup;

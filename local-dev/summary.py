@@ -23,14 +23,15 @@ def summary():
     try:
         session = subprocess.run(['/bin/zsh', str(HERE / 'launcher.zsh'), '--active-session'],
                                  capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
-        if session.returncode == 0:
-            provider, model, framework = session.stdout.rstrip('\n').split('\t')
-        elif session.returncode != 10:
+        if session.returncode == 10:                                     # the saved preselection is not shown: starting asks for everything
+            return {'text': 'Läuft nicht · Starten fragt nach Repository, Runtime, Modell und CLI', 'level': 'off', 'running': False}
+        if session.returncode:
             raise ValueError
+        provider, model, framework = session.stdout.rstrip('\n').split('\t')
     except (OSError, ValueError, subprocess.SubprocessError):
         return {'text': 'Sitzungsstatus nicht lesbar', 'level': 'warn'}
     return {'text': f'{NAMES.get(provider, provider)} · {model.rsplit("/", 1)[-1]} → {framework}',
-            'level': 'ok', 'running': session.returncode == 0}
+            'level': 'ok', 'running': True}
 
 
 if __name__ == '__main__':

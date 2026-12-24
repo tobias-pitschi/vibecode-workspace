@@ -194,7 +194,8 @@ each row carries `providerReady`/`frameworkReady`; the workspace dialog uses `--
 `--current`. Saving calls `local-default` -> `launcher.zsh --set-default P M F`, which validates (configured, compatible, no control
 characters) and writes `provider`, `model`, `framework`, `providers.<p>.default_model` exactly like `--setup`; the model goes
 through argv positionally, so a leading `-` is fine. Nothing is re-detected in Python or JS; the module's `fail` text (`× …`) is
-shown without the `×`. The status line comes from `summary.py` and reads the new values on the next redraw.
+shown without the `×`. The status line comes from `summary.py` and names a model only while a session runs, never the
+preselection: `--start` asks for everything, so showing it looked like something was running.
 
 **LLM runtimes (Local Dev tab, section LLM-Runtime).** `local-dev/hosts.py` (hidden entry `local-hosts`, CLI
 `vibecode host-software install|remove|add ID | pull ID NAME | remove-model STORE NAME`)

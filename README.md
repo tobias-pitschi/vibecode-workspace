@@ -727,8 +727,8 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
   zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Modell zeigt die Zeile
   vorher in Orange; es würde beim ersten Start geladen. Der Preset-Editor unter **Projekte** bietet die Kombinationen als Terminal an.
 - Unter **VibeCode-App → Local Dev → Einstellen…** kannst du Anbieter (MLX oder eine LLM-Runtime), Modell und CLI (OpenCode, Codex, Claude)
-  in einem Auswahlmenü festlegen. Das ist die Vorauswahl beim Start von Local Dev (sie landet in `local-ai.json`, die Statuszeile zeigt
-  sie sofort). Das Menü zeigt bei den LLM-Runtimes nur geladene Modelle. Anbieter und CLIs kannst du schon vor der Installation
+  in einem Auswahlmenü festlegen. Das ist die Vorauswahl (sie landet in `local-ai.json`): **Starten** fragt weiterhin nach allem und
+  markiert sie vor. Das Menü zeigt bei den LLM-Runtimes nur geladene Modelle. Anbieter und CLIs kannst du schon vor der Installation
   auswählen (Hinweis „Anbieter fehlt“ oder „CLI fehlt“). Ein unpassendes Paar (z. B. Codex mit MLX)
   gibt es dort nicht, und das Modul lehnt es auch beim Speichern ab. Für einen einzelnen Workspace wählst du Local Dev stattdessen im
   Dialog des Workspaces (dort nur, was sich jetzt starten lässt). Im Terminal: `./VibeCode\ Workspace.command local --set-default ANBIETER MODELL CLI`.

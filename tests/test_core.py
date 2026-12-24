@@ -602,15 +602,13 @@ class CoreTests(unittest.TestCase):
         with patch.dict(os.environ, {'LOCAL_DEV_CONFIG_FILE': str(config)}):
             self.assertEqual(core.entry_status(entries['local']), {'text': 'Noch nicht eingerichtet', 'level': 'off'})
             config.write_text('{"provider": "mlx", "model": "XHToken/Spark-X2.5-4B", "framework": "opencode"}')
-            self.assertEqual(core.entry_status(entries['local']),
-                             {'text': 'MLX · Spark-X2.5-4B → opencode', 'level': 'ok', 'running': False})
-            config.write_text('{"provider": "ollama", "model": "qwen", "framework": "codex"}')
-            self.assertEqual(core.entry_status(entries['local'])['text'], 'Ollama · qwen → codex')
+            self.assertEqual(core.entry_status(entries['local']),                  # not the preselection: starting asks for everything
+                             {'text': 'Läuft nicht · Starten fragt nach Repository, Runtime, Modell und CLI', 'level': 'off', 'running': False})
             for broken in ['{', '[]', '{"provider": "mlx"}', '{"provider": 1, "model": "m", "framework": "f"}']:
                 config.write_text(broken)
                 self.assertEqual(core.entry_status(entries['local'])['level'], 'warn', broken)
 
-    def test_local_status_shows_the_running_session_instead_of_the_default_and_ignores_stale_state(self):
+    def test_local_status_names_a_model_only_while_a_session_runs_and_ignores_stale_state(self):
         entry = next(e for e in core.module_entries() if e['id'] == 'local')
         config = self.tmp / 'local-ai.json'
         data = json.loads((ROOT / 'local-dev' / 'local-ai.example.json').read_text())
@@ -627,7 +625,7 @@ class CoreTests(unittest.TestCase):
             pid.unlink()
             status = core.entry_status(entry)
             self.assertFalse(status['running'])
-            self.assertIn('MLX', status['text'])
+            self.assertIn('Läuft nicht', status['text'])
             self.assertTrue(session.exists())  # Die Übersicht verändert den Sitzungsstatus nicht.
 
     # --- Suchordner (lokal und remote) ----------------------------------------------------------
