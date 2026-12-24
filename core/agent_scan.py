@@ -2,7 +2,7 @@
 """What are the coding agents on this Mac doing? Reads the END of Claude Code and Codex session files and prints, per
 session, a state estimate as JSON. It never prints message text: only agent, folder, branch, state and age.
 
-Standard library only (Python 3.9 is enough), so the same file also runs on another Mac over SSH (`python3 - < agent_scan.py`).
+Standard library only, Python 3.9 is enough. The control terminal (remote/remote.py) runs it.
 
 States (estimates from the session files, not a live feed):
   working    the agent is producing something (the file was written to a moment ago and the turn is not finished)

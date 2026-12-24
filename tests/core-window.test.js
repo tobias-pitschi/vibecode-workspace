@@ -113,7 +113,6 @@ const ui = {
     confirmModelRemove: (name) => { calls.push(['confirmModelRemove', name]); return next('confirmModelRemove'); },
     confirmHostInstall: (host) => { calls.push(['confirmHostInstall', host.id]); return next('confirmHostInstall'); },
     askModelName: () => { calls.push(['askModelName']); return next('askModelName'); },
-    showAgents: (model) => { calls.push(['showAgents', model.text, model.remoteLabel]); return next('showAgents'); },
     askTailscaleDevice: (devices, user) => { calls.push(['askTailscaleDevice', devices.map((d) => d.name), user]); return next('askTailscaleDevice'); },
     openUrl: (url) => calls.push(['openUrl', url]),
 };
@@ -151,7 +150,6 @@ const backend = {
         return answer;
     },
     sshOpen: (kind, name) => calls.push(['sshOpen', kind, name || null]),
-    agents: (scope) => { calls.push(['agents', scope]); return next('agentsResults'); },
     tailscale: (...args) => { calls.push(['tailscale', ...args]); const answer = next('tailscaleResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     combo: (action, value) => { calls.push(['combo', action, value]); const answer = next('comboResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     model: (action, name) => { calls.push(['model', action, name]); const answer = next('modelResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
@@ -1094,62 +1092,46 @@ function run() {
         "'/usr/bin/python3' '/c/vibecode.py' 'combos' 'remove' '--provider=ollama' '--model=m'\\''; rm -rf ~' '--framework=codex'"]);
 });
 
-// ------------------------------------------------------------------ Agenten
+// ------------------------------------------------------------------ Autocontinue
 
-const SESSION = (state, extra = {}) => Object.assign({ project: 'alpha', agent: 'claude', state, age: 5, branch: 'main' }, extra);
-const AG = (sessions, extra = {}) => Object.assign({ available: true, error: null, sessions }, extra);
+const withSettings = (settings) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(Object.assign({}, STATE, { settings: ${JSON.stringify(settings)} })));`));
+const sectionTitles = (rows, name) => {
+    const start = rows.findIndex((row) => row.type === 'section' && row.text === name);
+    const end = rows.findIndex((row, index) => index > start && row.type !== 'item');
+    return start < 0 ? null : rows.slice(start + 1, end < 0 ? undefined : end).map((row) => row.title);
+};
 
-test('Übersicht: der Agenten-Bereich steht gleich unter den Workspaces und fasst zusammen, was gerade passiert', () => {
-    const rows = (agents) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(Object.assign({}, STATE, { agents: ${JSON.stringify(agents)} })));`));
-    const sections = (agents) => rows(agents).filter((row) => row.type === 'section').map((row) => row.text);
-    assert.deepEqual(sections(AG([])).slice(0, 2), ['Workspaces', 'Agenten']);
-    const item = (agents) => rows(agents).find((row) => row.type === 'item' && row.title === 'Claude Code und Codex');
-    const many = item(AG([SESSION('working'), SESSION('working', { agent: 'codex' }), SESSION('ready'), SESSION('tool_wait'), SESSION('stalled'), SESSION('unknown')]));
-    assert.equal(many.detail, '2 arbeiten · 1 mit laufendem Befehl oder Freigabe · 1 wartet auf dich · 1 unklar · Schätzung');   // „unbekannt“ zählt nicht
-    assert.equal(many.level, 'ok');
-    assert.deepEqual(many.buttons.map((b) => [b.label, b.action.action]), [['Agenten…', 'agents']]);
-    assert.equal(item(AG([SESSION('working')])).detail, '1 arbeitet · Schätzung');
-    assert.equal(item(AG([SESSION('ready'), SESSION('ready')])).detail, '2 warten auf dich · Schätzung');
-    assert.equal(item(AG([SESSION('tool_wait')])).level, 'warn');
-    assert.equal(item(AG([SESSION('ready')])).level, 'off');
-    assert.equal(item(AG([])).detail, 'Keine Sitzung in den letzten 3 Stunden · Schätzung');
-    assert.ok(!sections({ available: false, sessions: [] }).includes('Agenten'));                      // ohne Scanner kein Bereich
-    const broken = rows(AG([], { error: 'Agenten: Exit 2' }));
-    assert.ok(broken.some((row) => row.type === 'section' && row.text === 'Agenten'));
-    assert.deepEqual(broken.filter((row) => row.type === 'note' && /Exit 2/.test(row.text)).map((row) => row.level), ['warn']);
-    assert.ok(!broken.some((row) => row.title === 'Claude Code und Codex'));
+test('Autocontinue: der Bereich steht gleich unter den Workspaces, enthält nur die Limit-Schalter und fehlt ohne sie', () => {
+    const rows = withSettings({ wake: null, autoContinue: { enabled: true }, codexAutoResume: { enabled: false } });
+    assert.deepEqual(rows.filter((row) => row.type === 'section').map((row) => row.text).slice(0, 2), ['Workspaces', 'Autocontinue']);
+    assert.deepEqual(sectionTitles(rows, 'Autocontinue').slice(0, 2),
+        ['Claude Code: nach dem Limit selbst weitermachen', 'Codex: nach dem 5-Stunden-Limit selbst weitermachen']);
+    assert.ok(!rows.some((row) => row.text === 'Agenten' || row.title === 'Claude Code und Codex'));
+    assert.equal(sectionTitles(withSettings({ wake: null, autoContinue: null, codexAutoResume: null }), 'Autocontinue'), null);
+    assert.equal(sectionTitles(withSettings({ wake: null, autoContinue: null, codexAutoResume: { enabled: false } }), 'Autocontinue')[0],
+        'Codex: nach dem 5-Stunden-Limit selbst weitermachen');                                            // ohne Claude-Ordner nur Codex
 });
 
-test('Übersicht: Claude Code „nach dem Limit selbst weitermachen“ steht im Agenten-Bereich und schaltet um', () => {
-    const rows = (agents, autoContinue) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(Object.assign({}, STATE, { agents: ${JSON.stringify(agents)},
-        settings: { wake: null, autoContinue: ${JSON.stringify(autoContinue)} } })));`));
-    const item = (list) => list.find((row) => row.type === 'item' && /nach dem Limit selbst weitermachen/.test(row.title));
-    const on = rows(AG([]), { enabled: true });
-    assert.deepEqual(on.filter((row) => row.type === 'section').map((row) => row.text).slice(0, 2), ['Workspaces', 'Agenten']);
-    assert.ok(on.indexOf(item(on)) > on.findIndex((row) => row.title === 'Claude Code und Codex'));         // unter der Agentenzeile
-    assert.equal(item(on).level, 'ok');
-    assert.deepEqual(item(on).buttons.map((b) => [b.label, b.action]), [['Ausschalten', { action: 'setting', name: 'auto-continue', enabled: false }]]);
-    const off = item(rows(AG([]), { enabled: false }));
+test('Autocontinue: Claude Code „nach dem Limit selbst weitermachen“ schaltet um', () => {
+    const item = (autoContinue) => withSettings({ wake: null, autoContinue }).find((row) => row.type === 'item' && /nach dem Limit selbst weitermachen/.test(row.title));
+    const on = item({ enabled: true });
+    assert.equal(on.level, 'ok');
+    assert.deepEqual(on.buttons.map((b) => [b.label, b.action]), [['Ausschalten', { action: 'setting', name: 'auto-continue', enabled: false }]]);
+    const off = item({ enabled: false });
     assert.equal(off.level, 'off');
     assert.deepEqual(off.buttons.map((b) => [b.label, b.action]), [['Einschalten', { action: 'setting', name: 'auto-continue', enabled: true }]]);
-    const broken = item(rows(AG([]), { enabled: null, error: 'Claude Code: settings.json lässt sich nicht lesen' }));
+    const broken = item({ enabled: null, error: 'Claude Code: settings.json lässt sich nicht lesen' });
     assert.equal(broken.level, 'warn');
     assert.deepEqual(broken.buttons, []);                                                                   // nichts zum Umschalten, solange die Datei unlesbar ist
-    assert.equal(item(rows(AG([]), null)), undefined);                                                      // ohne Claude-Ordner keine Zeile
-    assert.equal(item(rows(AG([], { error: 'Agenten: Exit 2' }), { enabled: true })).level, 'ok');          // auch bei einem Scan-Fehler bedienbar
-    assert.equal(item(rows({ available: false, sessions: [] }, { enabled: true })), undefined);            // ohne Agenten-Bereich keine Zeile
+    assert.equal(item(null), undefined);                                                                    // ohne Claude-Ordner keine Zeile
 });
 
-test('Übersicht: Codex „nach dem 5-Stunden-Limit“ steht unter der Claude-Zeile, das Wochenlimit erst, wenn es an ist', () => {
-    const rows = (codexAutoResume) => JSON.parse(widgets(`return JSON.stringify(dashboardRows(Object.assign({}, STATE, { agents: ${JSON.stringify(AG([]))},
-        settings: { wake: null, autoContinue: { enabled: true }, codexAutoResume: ${JSON.stringify(codexAutoResume)} } })));`));
-    const titles = (list) => list.filter((row) => row.type === 'item').map((row) => row.title);
-    const off = rows({ enabled: false });
-    const fromAgents = (list) => titles(list).slice(titles(list).indexOf('Claude Code und Codex'));
-    assert.deepEqual(fromAgents(off).slice(0, 4), ['Claude Code und Codex', 'Claude Code: nach dem Limit selbst weitermachen',
-        'Codex: nach dem 5-Stunden-Limit selbst weitermachen', 'Local Dev']);             // aus: keine Wochen-Zeile
+test('Autocontinue: das Wochenlimit für Codex steht erst da, wenn der Schalter an ist', () => {
+    const rows = (codexAutoResume) => withSettings({ wake: null, autoContinue: { enabled: true }, codexAutoResume });
     const codex = (list) => list.find((row) => row.title === 'Codex: nach dem 5-Stunden-Limit selbst weitermachen');
     const weekly = (list) => list.find((row) => row.title === 'Codex: auch nach dem Wochenlimit');
+    const off = rows({ enabled: false });
+    assert.equal(weekly(off), undefined);
     assert.equal(codex(off).level, 'off');
     assert.deepEqual(codex(off).buttons.map((b) => [b.label, b.action]), [['Einschalten', { action: 'setting', name: 'codex-auto-resume', enabled: true }]]);
     const on = rows({ enabled: true, weekly: false });
@@ -1157,67 +1139,6 @@ test('Übersicht: Codex „nach dem 5-Stunden-Limit“ steht unter der Claude-Ze
     assert.deepEqual(weekly(on).buttons.map((b) => [b.label, b.action]), [['Einschalten', { action: 'setting', name: 'codex-auto-resume-weekly', enabled: true }]]);
     assert.equal(weekly(rows({ enabled: true, weekly: true })).level, 'ok');
     assert.equal(codex(rows(null)), undefined);
-});
-
-test('Agenten-Dialog: Zeilen mit Zustand, Projekt, Agent, Branch und Alter; mehr als zwölf werden gekürzt', () => {
-    const text = (model) => JSON.parse(widgets(`return JSON.stringify(agentsText(${JSON.stringify(model)}));`));
-    const local = [SESSION('working', { age: 4 }), SESSION('ready', { project: 'beta', agent: 'codex', branch: '', age: 600 }),
-        SESSION('tool_wait', { project: 'gamma', age: 3600 }), SESSION('stalled', { project: 'delta', age: 10800 })];
-    assert.equal(text({ local, mac: '' }), ['Dieser Mac (4)', '● arbeitet · alpha · Claude · main · vor 4 s', '○ fertig, wartet auf dich · beta · Codex · vor 10 min',
-        '◐ Befehl läuft oder wartet auf Freigabe · gamma · Claude · main · vor 60 min', '◌ unklar, seit längerem still · delta · Claude · main · vor 3 h', '',
-        'Eine Schätzung aus den Verlaufsdateien von Claude Code und Codex, kein Live-Monitor. „Aktualisieren“ liest neu.'].join('\n'));
-    const fifteen = Array.from({ length: 15 }, (_, n) => SESSION('ready', { project: `p${n}`, age: n }));
-    const lines = text({ local: fifteen, mac: '' }).split('\n');
-    assert.equal(lines[0], 'Dieser Mac (15)');
-    assert.equal(lines.filter((line) => line.startsWith('○')).length, 12);
-    assert.ok(lines.includes('… und 3 weitere'));
-    assert.match(text({ local: [], mac: '' }), /Keine Sitzung in den letzten 3 Stunden\./);
-    const withRemote = text({ local: [], mac: 'studio', remote: { sessions: [SESSION('working', { project: 'srv [SSH: studio]' })], error: null } });
-    assert.match(withRemote, /\nstudio \(1\)\n● arbeitet · srv \[SSH: studio\] · Claude/);
-    assert.match(text({ local: [], mac: 'studio', remote: { sessions: [], error: 'Auf dem anderen Mac fehlt python3.' } }), /\nstudio\n⚠︎ Auf dem anderen Mac fehlt python3\./);
-    assert.match(text({ local: [], localError: 'Agenten: kaputt', mac: '' }), /^Dieser Mac\n⚠︎ Agenten: kaputt/);
-});
-
-test('Agenten: die Liste kommt aus der Übersicht, den anderen Mac fragt nur der Klick, Aktualisieren liest neu', () => {
-    const state = Object.assign(STATE({ agents: AG([SESSION('working')]) }), { ssh: Object.assign({}, SSH, { mac: { user: 'user', host: 'studio', port: 22 } }) });
-    const calls = flowRun({ state, dashboard: [{ action: 'agents' }, back], showAgents: ['remote', 'refresh', 'close'],
-        agentsResults: [AG([SESSION('ready', { project: 'srv [SSH: studio]' })], { mapped: true }), AG([SESSION('ready')]),
-            AG([SESSION('working', { project: 'srv [SSH: studio]' })], { mapped: true })] });
-    const dialogs = calls.filter((c) => c[0] === 'showAgents');
-    assert.equal(dialogs.length, 3);
-    assert.equal(dialogs[0][2], 'Auf studio prüfen');
-    assert.ok(!dialogs[0][1].includes('studio ('));                                                  // beim Öffnen: nur dieser Mac, kein SSH
-    assert.deepEqual(calls.filter((c) => c[0] === 'agents'), [['agents', 'remote'], ['agents', 'local'], ['agents', 'remote']]);
-    assert.match(dialogs[1][1], /\nstudio \(1\)\n○ fertig/);                                       // nach dem Klick steht der andere Mac da
-    assert.match(dialogs[2][1], /○ fertig, wartet auf dich · alpha/);                                 // Aktualisieren: neue lokale Liste …
-    assert.equal(calls.filter((c) => c[0] === 'notify').length, 2);                                   // … und, weil schon geprüft, auch der andere Mac
-    assert.ok(calls.indexOf(calls.find((c) => c[0] === 'showAgents')) < calls.indexOf(calls.find((c) => c[0] === 'agents')));
-});
-
-test('Agenten: ohne verbundenen Mac gibt es keinen Knopf für den anderen Mac und nie einen SSH-Aufruf', () => {
-    const calls = flowRun({ state: STATE({ agents: AG([]) }), dashboard: [{ action: 'agents' }, back], showAgents: ['remote', 'close'] });
-    assert.equal(calls.find((c) => c[0] === 'showAgents')[2], '');
-    assert.ok(!kinds(calls).includes('agents') && !kinds(calls).includes('notify'));                  // ein verirrtes „remote“ schließt nur
-    assert.equal(kinds(calls).filter((k) => k === 'showAgents').length, 1);
-});
-
-test('Agenten-Dialog: die echten Knöpfe und ihre Antworten', () => {
-    const out = JSON.parse(widgets(`
-        const results = {};
-        const run = (name, model, response) => {
-            present = (alert) => { results[name + 'Buttons'] = titles(alert); results[name + 'Text'] = ObjC.unwrap(alert.informativeText); return response; };
-            results[name] = nativeUi({}).showAgents(model);
-        };
-        run('first', { text: 'Dieser Mac (0)', remoteLabel: 'Auf studio prüfen' }, FIRST);
-        run('second', { text: 'x', remoteLabel: 'Auf studio prüfen' }, FIRST + 1);
-        run('third', { text: 'x', remoteLabel: 'Auf studio prüfen' }, FIRST + 2);
-        run('noRemote', { text: 'x', remoteLabel: '' }, FIRST + 1);
-        return JSON.stringify(results);`));
-    assert.deepEqual(out.firstButtons, ['Aktualisieren', 'Auf studio prüfen', 'Schließen']);
-    assert.deepEqual([out.first, out.second, out.third], ['refresh', 'remote', 'close']);
-    assert.deepEqual(out.noRemoteButtons, ['Aktualisieren', 'Schließen']);
-    assert.equal(out.noRemote, 'close');                                                             // der zweite Knopf ist dann „Schließen“
-    assert.equal(out.firstText, 'Dieser Mac (0)');
 });
 
 // ------------------------------------------------------------------ Einladung per Taildrop

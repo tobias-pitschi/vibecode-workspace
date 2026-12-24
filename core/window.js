@@ -75,8 +75,6 @@ function makeBackend(app, python, core) {
         // Suchordner: {message, warning}; Fehler kommen als Ausnahme mit lesbarem Grund.
         folder: (action, options) => JSON.parse(call("folders", action, "--json",
             ...Object.keys(options || {}).filter((key) => options[key]).map((key) => `--${key}=${options[key]}`))),
-        // Agenten: {sessions, error}; "local" liest diesen Mac, "remote" fragt den gespeicherten Mac per SSH (nur auf Klick).
-        agents: (scope) => JSON.parse(call("agents", scope)),
         // Tailscale: feste Aktionen, bei "dashboard" zusätzlich Umfang und Gerät, bei "login" als Antwort JSON {url}.
         tailscale: (...args) => call("tailscale", ...args),
         // Ollama-Modelle: "pull" öffnet ein Terminal (der Fortschritt gehört dorthin), "remove" läuft sofort. Antwort ist Text.
@@ -577,9 +575,6 @@ function perform(ui, backend, state, choice) {
             backend.preset("move", { path: choice.path, to: choice.to });
         }
         return false;
-    case "agents":
-        agentsFlow(ui, backend, state);
-        return false;
     case "refresh":
         return false;                                   // die Übersicht liest den Stand ohnehin neu
     case "comboAdd": {
@@ -738,37 +733,7 @@ function flow(ui, backend) {
     }
 }
 
-// ---------------------------------------------------------------- Agenten (Modell, ohne Widgets)
-
-// Was die Agenten gerade tun, geschätzt aus den Verlaufsdateien von Claude Code und Codex (core/agent_scan.py): ein Schnappschuss mit
-// „Aktualisieren“, kein Live-Monitor. Die Übersicht fragt nie einen anderen Mac; das geschieht nur auf einen Klick im Dialog.
-const AGENT_LABEL = { working: "arbeitet", ready: "fertig, wartet auf dich", tool_wait: "Befehl läuft oder wartet auf Freigabe",
-    stalled: "unklar, seit längerem still", unknown: "unbekannt" };
-const AGENT_MARK = { working: "●", ready: "○", tool_wait: "◐", stalled: "◌", unknown: "·" };
-const AGENT_NAME = { claude: "Claude", codex: "Codex" };
-const AGENT_LINES = 12;
-
-function agentAge(seconds) {
-    if (seconds < 90) return `vor ${seconds} s`;
-    if (seconds < 5400) return `vor ${Math.round(seconds / 60)} min`;
-    return `vor ${Math.round(seconds / 3600)} h`;
-}
-
-function agentCounts(sessions) {
-    const counts = { working: 0, ready: 0, tool_wait: 0, stalled: 0, unknown: 0 };
-    (sessions || []).forEach((session) => { if (session.state in counts) counts[session.state] += 1; });
-    return counts;
-}
-
-function agentsSummary(sessions) {
-    const counts = agentCounts(sessions);
-    const parts = [];
-    if (counts.working) parts.push(counts.working === 1 ? "1 arbeitet" : `${counts.working} arbeiten`);
-    if (counts.tool_wait) parts.push(`${counts.tool_wait} mit laufendem Befehl oder Freigabe`);
-    if (counts.ready) parts.push(counts.ready === 1 ? "1 wartet auf dich" : `${counts.ready} warten auf dich`);
-    if (counts.stalled) parts.push(`${counts.stalled} unklar`);
-    return parts.length ? parts.join(" · ") : "Keine Sitzung in den letzten 3 Stunden";
-}
+// ---------------------------------------------------------------- Autocontinue (Modell, ohne Widgets)
 
 // Claude Codes eigene Einstellung autoContinueAtUsageLimit (Standard: an): bei einem Nutzungslimit im offenen Fenster warten und danach
 // selbst weitermachen. „Einschalten“ entfernt den Schlüssel wieder, es gilt dann Claude Codes Standard.
@@ -794,65 +759,6 @@ function codexAutoResumeRow(setting) {
         detail: setting.weekly ? "An · wartet bis zum Wochen-Reset, auch über Tage" : "Aus · beim Wochenlimit bleibt Codex stehen",
         buttons: wakeButton(setting, "codex-auto-resume-weekly", Boolean(setting.weekly)) });
     return rows;
-}
-
-function agentRows(agents) {
-    const rows = [{ type: "section", text: "Agenten" }];
-    if (agents.error) {
-        rows.push({ type: "note", text: `⚠︎ ${agents.error}`, level: "warn" });
-        return rows;
-    }
-    const counts = agentCounts(agents.sessions);
-    rows.push({ type: "item", title: "Claude Code und Codex", detail: `${agentsSummary(agents.sessions)} · Schätzung`,
-        level: counts.working ? "ok" : counts.tool_wait ? "warn" : "off",
-        buttons: [{ label: "Agenten…", action: { action: "agents" } }] });
-    return rows;
-}
-
-function agentSection(title, sessions, error) {
-    const lines = [`${title}${error ? "" : ` (${(sessions || []).length})`}`];
-    if (error) {
-        lines.push(`⚠︎ ${error}`);
-        return lines;
-    }
-    if (!(sessions || []).length) lines.push("Keine Sitzung in den letzten 3 Stunden.");
-    (sessions || []).slice(0, AGENT_LINES).forEach((session) => lines.push([`${AGENT_MARK[session.state]} ${AGENT_LABEL[session.state]}`,
-        session.project, AGENT_NAME[session.agent] || session.agent, session.branch, agentAge(session.age)].filter(Boolean).join(" · ")));
-    if ((sessions || []).length > AGENT_LINES) lines.push(`… und ${sessions.length - AGENT_LINES} weitere`);
-    return lines;
-}
-
-function agentsText(model) {
-    const lines = agentSection("Dieser Mac", model.local, model.localError);
-    if (model.remote) lines.push("", ...agentSection(model.mac, model.remote.sessions, model.remote.error));
-    lines.push("", "Eine Schätzung aus den Verlaufsdateien von Claude Code und Codex, kein Live-Monitor. „Aktualisieren“ liest neu.");
-    return lines.join("\n");
-}
-
-// Der Dialog läuft in einer Schleife, bis er geschlossen wird. Den anderen Mac fragt nur der ausdrückliche Klick (und dann jede
-// Aktualisierung mit): die Übersicht selbst darf nie auf SSH warten.
-function agentsFlow(ui, backend, state) {
-    let local = state.agents.sessions || [];
-    let localError = state.agents.error || null;
-    let remote = null;
-    const mac = state.ssh && state.ssh.mac ? state.ssh.mac.host : "";
-    const askRemote = () => {
-        ui.notify(`Prüfe ${mac} … das kann einen Moment dauern.`);
-        remote = backend.agents("remote");
-    };
-    for (;;) {
-        const choice = ui.showAgents({ text: agentsText({ local, localError, remote, mac }), remoteLabel: mac ? `Auf ${mac} prüfen` : "" });
-        if (choice === "remote" && mac) {
-            askRemote();
-        } else if (choice === "refresh") {
-            const fresh = backend.agents("local");
-            local = fresh.sessions || [];
-            localError = fresh.error || null;
-            if (remote) askRemote();
-        } else {
-            return;
-        }
-    }
 }
 
 // ---------------------------------------------------------------- Tailscale (Modell, ohne Widgets)
@@ -1020,13 +926,10 @@ function workspaceRows(state) {
                 action: { action: "setting", name: "share-all", enabled: !state.shareAll } }] });
     }
 
-    if (state.agents && state.agents.available) {
-        // Die Einstellung hängt nicht am Verlaufs-Scan: auch bei einem Scan-Fehler bleibt sie bedienbar.
-        agentRows(state.agents).forEach((row) => rows.push(row));
-        autoContinueRow(state.settings && state.settings.autoContinue).forEach((row) => rows.push(row));
-        codexAutoResumeRow(state.settings && state.settings.codexAutoResume).forEach((row) => rows.push(row));
-    }
-    const wake = state.settings && state.settings.wake;
+    const settings = state.settings || {};
+    const autoContinue = [...autoContinueRow(settings.autoContinue), ...codexAutoResumeRow(settings.codexAutoResume)];
+    if (autoContinue.length) rows.push({ type: "section", text: "Autocontinue" }, ...autoContinue);
+    const wake = settings.wake;
     if (wake) {
         rows.push({ type: "section", text: "Wachhalten" }, ...wakeRows(wake));
     }
@@ -2103,18 +2006,6 @@ function nativeUi(app, python, core) {
                 if (draft.host) return draft;
                 message = "Gib den SSH-Host an, zum Beispiel spark oder benutzer@server.";
             }
-        },
-        // Die Agenten-Liste. Ergebnis: "refresh", "remote" (nur wenn ein anderer Mac verbunden ist) oder "close".
-        showAgents(model) {
-            const alert = $.NSAlert.alloc.init;
-            alert.messageText = $("Agenten");
-            alert.informativeText = $(model.text);
-            alert.addButtonWithTitle($("Aktualisieren"));
-            if (model.remoteLabel) alert.addButtonWithTitle($(model.remoteLabel));
-            alert.addButtonWithTitle($("Schließen"));
-            const response = present(alert, null);
-            if (isButton(response, $.NSAlertFirstButtonReturn)) return "refresh";
-            return model.remoteLabel && isButton(response, $.NSAlertSecondButtonReturn) ? "remote" : "close";
         },
         askMobileDashboard(mobile) {
             const alert = $.NSAlert.alloc.init;

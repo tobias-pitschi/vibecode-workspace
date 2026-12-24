@@ -348,6 +348,7 @@ def switch_row(key, label, state, detail='', text=None):
 AGENT_NAMES = {'claude': 'Claude', 'codex': 'Codex'}
 AGENT_STATES = {'working': 'arbeitet', 'ready': 'wartet auf dich', 'tool_wait': 'Befehl läuft oder wartet auf Freigabe',
                 'stalled': 'still', 'unknown': 'unklar'}
+AGENT_SCRIPT = ROOT.parent / 'core' / 'agent_scan.py'
 
 
 def workspace_projects():
@@ -1648,37 +1649,6 @@ def ssh_tailnet(args):
     raise SystemExit(2)
 
 
-AGENT_SCRIPT = ROOT.parent / 'core' / 'agent_scan.py'
-# Runs on the OTHER Mac: refuse before python3 could pop up the Command Line Tools installer (the macOS shim does that), then read
-# the scanner from stdin. Fixed text, nothing from outside is part of it.
-AGENT_REMOTE = r"""
-if [ "$(uname)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then echo "python3 fehlt (Command Line Tools: xcode-select --install)" >&2; exit 3; fi
-command -v python3 >/dev/null 2>&1 || { echo "python3 fehlt" >&2; exit 3; }
-exec python3 - --json
-"""
-
-
-def ssh_agents():
-    """Run core/agent_scan.py on the saved Mac (over stdin, BatchMode) and print its JSON. Read-only there: nothing is installed."""
-    target = saved_ssh_target()
-    if not AGENT_SCRIPT.is_file():
-        raise ValueError('core/agent_scan.py fehlt.')
-    ssh_require_reachable(target)
-    result = subprocess.run(ssh_command(target, '/bin/sh -c ' + shlex.quote(AGENT_REMOTE)), input=AGENT_SCRIPT.read_text(encoding='utf-8'),
-                            capture_output=True, text=True, timeout=45)
-    if result.returncode == 3:
-        raise ValueError('Auf dem anderen Mac ' + (result.stderr.strip() or 'fehlt python3') + '.')
-    if result.returncode:
-        raise ValueError('Der andere Mac antwortet nicht lesbar: ' + clean_text((result.stderr.strip().splitlines() or [f'Exit {result.returncode}'])[-1], 200))
-    try:
-        data = json.loads(result.stdout)
-        if not isinstance(data, dict) or not isinstance(data.get('sessions'), list):
-            raise ValueError
-    except ValueError:
-        raise ValueError('Die Antwort des anderen Macs war kein Agenten-Bericht.') from None
-    print(json.dumps(data, ensure_ascii=False))
-
-
 # --- Einladung per Taildrop: der freigebende Mac wählt das Gerät, kein Zeilen-Austausch ---------------------------------------
 # Der Studio kann den Schlüssel des anderen Macs nicht selbst holen, also ein Hin und Her über Taildrop (nur zwischen eigenen Geräten):
 #   1. der freigebende Mac schickt eine Einladung (Host, Benutzer, sein Host-Schlüssel, ein Einmal-Code),
@@ -2445,8 +2415,6 @@ def main(args):
             ssh_pair(args[2:] == ['--verify'])
         elif sub == 'tailnet':
             ssh_tailnet(args[2:])
-        elif sub == 'agents' and len(args) == 2:
-            ssh_agents()
         elif sub == 'invite':
             ssh_invite(args[2:])
         elif sub == 'inbox' and len(args) == 2:

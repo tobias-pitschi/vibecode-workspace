@@ -1576,64 +1576,6 @@ esac
         self.assertEqual([(p['name'], p['owner'], p['shared']) for p in info['peers']],
                          [('a.example-tailnet.ts.net', 1001, True), ('b.example-tailnet.ts.net', 2002, False)])
 
-    # --- Agenten auf dem anderen Mac: das feste Skript per SSH, nur lesend ----------------------------------------------------------
-
-    def test_the_agent_scan_runs_on_the_saved_mac_over_stdin_in_batch_mode(self):
-        r.ssh_set(['user@studio.example-tailnet.ts.net'])
-        report = json.dumps({'sessions': [{'agent': 'claude', 'cwd': '/srv/git/app', 'branch': 'main', 'state': 'ready', 'age': 5}]})
-        with patch.object(r, 'unreachable_reason', return_value=None), \
-             patch.object(r.subprocess, 'run', return_value=Mock(returncode=0, stdout=report, stderr='')) as run:
-            shown = self.out(r.main, ['ssh', 'agents'])
-        self.assertEqual(json.loads(shown), json.loads(report))
-        command = run.call_args.args[0]
-        self.assertIn('BatchMode=yes', command)                                                    # nie auf eine Passwortabfrage warten
-        self.assertEqual(command[-2], 'user@studio.example-tailnet.ts.net')
-        self.assertTrue(command[-1].startswith('/bin/sh -c '))
-        self.assertEqual(run.call_args.kwargs['input'], r.AGENT_SCRIPT.read_text(encoding='utf-8'))   # genau dieses Skript, über stdin
-        self.assertIn('xcode-select -p', command[-1])                                              # erst prüfen, dann python3 (kein Installationsdialog)
-
-    def test_agent_scan_problems_say_what_is_wrong(self):
-        r.ssh_set(['user@studio.example-tailnet.ts.net'])
-        cases = [('python3 fehlt', Mock(returncode=3, stdout='', stderr='python3 fehlt (Command Line Tools: xcode-select --install)\n'), 'Command Line Tools'),
-                 ('ssh scheitert', Mock(returncode=255, stdout='', stderr='ssh: connect to host x port 22: Operation timed out\n'), 'antwortet nicht lesbar'),
-                 ('kein JSON', Mock(returncode=0, stdout='Willkommen!', stderr=''), 'kein Agenten-Bericht'),
-                 ('falsche Form', Mock(returncode=0, stdout='{"sessions": 5}', stderr=''), 'kein Agenten-Bericht')]
-        for label, outcome, expected in cases:
-            with self.subTest(label), patch.object(r, 'unreachable_reason', return_value=None), patch.object(r.subprocess, 'run', return_value=outcome):
-                with self.assertRaisesRegex(ValueError, expected):
-                    r.ssh_agents()
-        with patch.object(r, 'unreachable_reason', return_value='down'), patch.object(r.subprocess, 'run') as run:
-            with self.assertRaisesRegex(ValueError, 'nicht erreichbar'):
-                r.ssh_agents()
-        run.assert_not_called()                                                                    # ein schlafender Mac wird nicht erst versucht
-        with self.assertRaises(ValueError):
-            r.main(['ssh', 'agents', 'extra'])
-        (Path(self.tmp.name) / 'ssh.json').unlink()
-        with self.assertRaisesRegex(ValueError, 'Kein SSH-Ziel'):
-            r.ssh_agents()
-
-    def test_the_remote_agent_command_is_valid_sh_and_works_end_to_end_with_a_synthetic_session(self):
-        script = Path(self.tmp.name) / 'remote.sh'
-        script.write_text(r.AGENT_REMOTE)
-        self.assertEqual(subprocess.run(['/bin/sh', '-n', str(script)]).returncode, 0)
-        if subprocess.run(['/usr/bin/xcode-select', '-p'], capture_output=True).returncode:
-            self.skipTest('Command Line Tools fehlen: dort würde python3 einen Installationsdialog öffnen')
-        projects = Path(self.tmp.name) / 'claude'
-        folder = projects / '-Users-example-work-app'
-        folder.mkdir(parents=True)
-        (folder / 'one.jsonl').write_text(json.dumps({'type': 'assistant', 'cwd': '/Users/example/work/app', 'gitBranch': 'main',
-                                                      'message': {'role': 'assistant', 'stop_reason': 'end_turn',
-                                                                  'content': [{'type': 'text', 'text': 'GEHEIMER-TEXT'}]}}) + '\n')
-        # Wie bei einem SSH-Befehl ohne Terminal: nur der Standard-PATH, also das System-Python (3.9), nicht das aus dem Test.
-        env = dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin', VIBECODE_CLAUDE_PROJECTS=str(projects),
-                   VIBECODE_CODEX_SESSIONS=str(Path(self.tmp.name) / 'keine'))
-        result = subprocess.run(['/bin/sh', '-c', r.AGENT_REMOTE], input=r.AGENT_SCRIPT.read_text(encoding='utf-8'),
-                                capture_output=True, text=True, timeout=30, env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        sessions = json.loads(result.stdout)['sessions']
-        self.assertEqual([(s['agent'], s['state'], s['cwd'], s['branch']) for s in sessions], [('claude', 'ready', '/Users/example/work/app', 'main')])
-        self.assertNotIn('GEHEIMER-TEXT', result.stdout)
-
     # --- Einladung per Taildrop (der freigebende Mac wählt das Gerät): zwei simulierte Macs ---------------------------------------
     # Ein Attrappen-Tailscale pro Mac: `file cp` legt die Datei in den Posteingang des anderen, `file get` leert den eigenen in einen Ordner.
 

@@ -173,11 +173,6 @@ own check; anything else belongs to the remote command.
   (`two_macs`/`as_mac`) whose `file cp` copies into the other Mac's inbox. Exit 4 of `accept` = this Mac has no SSH key (window opens `ssh keygen`
   in a Terminal). Verified against the real CLI: Taildrop targets exist, `file get` on an empty inbox prints `moved 0/0 files` and exits 0.
   **Not verified:** a real transfer between two Macs, and the Tailscale **app** variant (its receiving behaviour differs; fall back to `ssh tailnet`).
-- **Agents on the saved Mac** (`ssh agents`): runs `core/agent_scan.py` over stdin with `BatchMode`, 45 s timeout, after a fixed preflight
-  (`AGENT_REMOTE`: on macOS refuse when `xcode-select -p` fails, because the python3 shim would pop up an installer; `command -v python3`; exit 3 =
-  "python3 fehlt"). Read-only on the other Mac. Only on an explicit click in the window, never when the overview opens. Over a non-interactive ssh the PATH is minimal, so
-  the other Mac runs `/usr/bin/python3` (3.9): the scanner and everything it imports must stay 3.9-compatible (no `match`, no `X | Y` types); the shell
-  end-to-end test pins that PATH.
 - **Switching Remote Login from the control terminal** (key `[s]`, `ssh_toggle`): the only place VibeCode runs `sudo`. It happens only on that key press, as
   a fixed argv from `SSH_JOBS` (`launchctl enable`+`bootstrap` / `disable`+`bootout` on `system/com.openssh.sshd`, nothing interpolated, `/usr/bin/sudo`
   with inherited stdio so sudo asks for the password in the user's own terminal, VibeCode never sees it). Not `systemsetup -setremotelogin`: recent macOS
