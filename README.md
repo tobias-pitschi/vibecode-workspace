@@ -178,9 +178,20 @@ Die Agenten aller Projekte im selben Workspace bleiben dabei sichtbar. VS Code s
 beim nächsten Start der Projektterminals. Sind alle Projektterminals geschlossen, startet die Auswahl sie direkt neu.
 
 **Agenten und Vorschau wechseln.** In jedem VibeCode-Workspace erscheint unten rechts **Vorschau** (`⌘⌥V`).
-Beim ersten Öffnen wählst du eine HTTP(S)-Adresse oder einen Localhost-Port (z. B. `5173`). Die Vorschau füllt den Editorbereich,
+Beim ersten Öffnen wählst du eine HTTP(S)-Adresse oder einen Localhost-Port (z. B. `5173`). Daneben stellst du die Ansicht ein,
+auch während die Vorschau offen ist. VS Code merkt sich die Wahl:
+
+- **Vollbild** füllt den Editorbereich mit der Vorschau. Das ist der Standard.
+- **50/50** behält die Agenten in ihrer Anordnung links und zeigt die Vorschau in der rechten Hälfte. Nur wenn die linke Hälfte für
+  Terminals nebeneinander zu schmal ist (unter etwa 220 Pixel pro Terminal), stehen sie solange untereinander. Agenten im unteren Panel
+  wandern mit dem Panel nach links.
+
 **Agenten** beziehungsweise dieselbe Tastenkombination stellt das Terminal-Layout wieder her. Laufende Terminals und der Browser-Tab
 bleiben erhalten. Mit **URL** änderst du die Adresse oder lädst die Vorschau neu. In SSH-Workspaces leitet VS Code den Port des Remote-Hosts weiter.
+
+**VibeCode in der Seitenleiste.** Das Raketen-Symbol in der Aktivitätsleiste von VS Code öffnet dieselben Aktionen als Knöpfe: Vorschau,
+Ansicht, Adresse, Handy und Terminal-Layout. In Fenstern, die nicht über VibeCode gestartet wurden, steht dort nur das Terminal-Layout.
+Mit Rechtsklick auf die Aktivitätsleiste blendest du **VibeCode** wie jede andere Erweiterung aus oder ein.
 
 ### Den Dev-Server unterwegs am Handy testen
 

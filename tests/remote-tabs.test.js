@@ -78,18 +78,56 @@ test('forwarding failures show a useful status and disposed tabs stop updating',
     assert.doesNotMatch(closed.panels[0].webview.html, /<iframe/);
 });
 
-function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, mobile } = {}) {
+// agents: so viele Terminals nebeneinander in gesperrten Gruppen. Wie in VS Code öffnet eine neue Vorschau dann daneben eine eigene Gruppe.
+function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, mobile, agents, mode = 'full', saved, narrow } = {}) {
     const handlers = new Map(), actions = [], panels = [], buttons = [], answers = [], forwarded = [];
     class TabInputTerminal {}
     const terminal = { name: 'Example · Claude', show: () => actions.push('agent') };
     const groups = [{ viewColumn: 1, tabs: grid ? [{ label: terminal.name, input: new TabInputTerminal() }] : [] }];
     if (grid) groups.push({ viewColumn: 2, tabs: [] });
+    if (agents) {
+        groups.length = 0;
+        for (let column = 1; column <= agents; column++) {
+            const tab = { label: `Example · Agent ${column}`, input: new TabInputTerminal() };
+            groups.push({ viewColumn: column, tabs: [tab], activeTab: tab, isActive: column === agents });
+        }
+    }
+    const row = { orientation: 0, groups: groups.map(() => ({ size: 400 })) };
+    const editor = { layout: row, layouts: [], width: 1200, mode, saved };
+    const renumber = () => {
+        for (let index = groups.length - 1; index >= 0; index--) if (agents && !groups[index].tabs.length) groups.splice(index, 1);
+        groups.forEach((group, index) => { group.viewColumn = index + 1; });
+    };
+    const removeTab = tab => {
+        for (const group of groups) {
+            group.tabs = group.tabs.filter(entry => entry !== tab);
+            if (group.activeTab === tab) group.activeTab = group.tabs[0];
+        }
+    };
+    const focus = target => groups.forEach(group => { group.isActive = group === target; });
+    const command = (id, value) => {
+        const column = ['First', 'Second', 'Third'].findIndex(name => id === `workbench.action.focus${name}EditorGroup`);
+        if (column >= 0) focus(groups[column]);
+        if (id === 'workbench.action.positionPanelBottom') editor.width = 1200;
+        if (id === 'workbench.action.positionPanelLeft') editor.width = 900;
+        if (id === 'workbench.action.decreaseViewWidth') editor.width -= 60;
+        if (id === 'workbench.action.increaseViewWidth') editor.width += 60;
+        // VS Code macht keine Gruppe schmaler als 220 Pixel.
+        if (id === 'vscode.getEditorLayout' && narrow && editor.layout.groups.length === 4) {
+            return { orientation: 0, groups: [220, 220, 220, 422].map(size => ({ size })) };
+        }
+        if (id === 'vscode.getEditorLayout') return grid ? editor.layout : { orientation: 0, groups: [{ size: editor.width }] };
+        if (id === 'vscode.setEditorLayout') { editor.layout = value; editor.layouts.push(value); }
+    };
     const vscode = {
         TabInputTerminal,
         StatusBarAlignment: { Right: 2 }, ViewColumn: { Active: 1 },
         Uri: { parse: value => ({ toString: () => value }) },
+        ConfigurationTarget: { Global: 1 },
         workspace: {
             isTrusted: trusted,
+            getConfiguration: () => ({ get: () => editor.mode, update: async (_key, value) => { editor.mode = value; } }),
+            onDidChangeConfiguration: () => ({ dispose() {} }),
             onDidGrantWorkspaceTrust: listener => { handlers.set('grant', listener); return { dispose() {} }; },
         },
         env: {
@@ -102,10 +140,15 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
         },
         commands: {
             registerCommand: (id, handler) => { handlers.set(id, handler); return { dispose() {} }; },
-            executeCommand: async id => actions.push(id),
+            executeCommand: async (id, value) => { actions.push(id); return command(id, value); },
         },
         window: {
-            tabGroups: { all: groups }, terminals: [terminal], activeTerminal: terminal,
+            tabGroups: { all: groups }, activeTerminal: terminal,
+            // Wie in VS Code zeigt show() ein Editor-Terminal, ohne dessen Gruppe zu aktivieren.
+            terminals: agents ? groups.map(({ tabs: [tab] }) => ({ name: tab.label, show: () => {
+                actions.push(tab.label);
+                groups.find(entry => entry.tabs.includes(tab)).activeTab = tab;
+            } })) : [terminal],
             createStatusBarItem: () => {
                 const button = { show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
                 buttons.push(button);
@@ -130,12 +173,30 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
                 assert.doesNotMatch(message, /view=demo/);
                 return answers.shift();
             },
-            createWebviewPanel: () => {
+            createWebviewPanel: (viewType, label) => {
                 const listeners = [];
-                const panel = { webview: { html: '' }, viewColumn: 1,
+                const tab = { label, input: { viewType: `mainThreadWebview-${viewType}` } };
+                let disposed = false;
+                if (agents) groups.push({ viewColumn: groups.length + 1, tabs: [tab], activeTab: tab });
+                else groups[0].tabs.push(tab);
+                const panel = { webview: { html: '' },
+                    get viewColumn() {
+                        if (disposed) throw new Error('Webview is disposed');
+                        return groups.find(group => group.tabs.includes(tab)).viewColumn;
+                    },
                     onDidDispose: listener => listeners.push(listener),
-                    dispose: () => listeners.forEach(listener => listener()),
-                    reveal: () => { panel.active = true; actions.push('preview'); },
+                    dispose: () => { disposed = true; removeTab(tab); renumber(); listeners.forEach(listener => listener()); },
+                    reveal: (column, preserveFocus) => {
+                        const target = groups[column - 1] || { tabs: [] };
+                        if (!groups.includes(target)) groups.push(target);
+                        if (!target.tabs.includes(tab)) { removeTab(tab); target.tabs.push(tab); }
+                        target.activeTab = tab;
+                        renumber();
+                        panel.visible = true;
+                        panel.active = !preserveFocus;
+                        if (!preserveFocus) focus(target);
+                        actions.push('preview');
+                    },
                 };
                 panels.push(panel);
                 return panel;
@@ -152,9 +213,14 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
     vm.runInNewContext(`${source}\nmodule.exports = { rememberTab, registerPreviewSwitcher, deactivate };`, sandbox);
     const existing = new Map();
     if (presetUrl) sandbox.module.exports.rememberTab(existing, presetUrl);
-    sandbox.module.exports.registerPreviewSwitcher({ subscriptions: [] }, existing, async () => {});
+    const workspaceState = { get: () => editor.saved, update: async (_key, value) => { editor.saved = value; } };
+    const switcher = sandbox.module.exports.registerPreviewSwitcher({ subscriptions: [], workspaceState }, existing, async () => {});
     actions.length = 0;
-    return { actions, panels, buttons, answers, forwarded,
+    return { actions, panels, buttons, answers, forwarded, editor, groups, row,
+        restoreLayout: switcher.restoreLayout,
+        tabs: () => groups.map(group => group.tabs.map(tab => tab.label.replace('Example · ', ''))),
+        focused: () => groups.find(group => group.isActive)?.activeTab.label,
+        mode: () => handlers.get('vibecodeWorkspace.togglePreviewMode')(),
         phone: () => handlers.get('vibecodeWorkspace.mobilePreview')(),
         grant: () => { vscode.workspace.isTrusted = true; handlers.get('grant')(); },
         deactivate: sandbox.module.exports.deactivate,
@@ -202,6 +268,121 @@ test('panel terminals return after preview, address can change and a cancelled p
     assert.deepEqual(app.actions, ['agent']);
     await app.toggle();
     assert.equal(app.panels.length, 2);
+});
+
+const plain = value => JSON.parse(JSON.stringify(value));
+const stacked = layout => ({ orientation: 0, groups: [{ groups: layout.groups, size: 0.5 }, { size: 0.5 }] });
+const half = layout => ({ orientation: 0, groups: [...layout.groups.map(() => ({ size: 0.5 / layout.groups.length })), { size: 0.5 }] });
+
+test('split preview keeps every agent on the left and gives the right half to one live browser', async () => {
+    const app = previewSwitch({ agents: 3 });
+    assert.match(app.buttons[3].text, /Vollbild/);
+    await app.mode();
+    assert.equal(app.editor.mode, 'split');
+    assert.match(app.buttons[3].text, /50\/50/);
+    assert.deepEqual(app.actions, [], 'choosing the view does not open a preview');
+    app.answers.push('5173');
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layouts), [half(app.row)]);
+    assert.deepEqual(app.tabs(), [['Agent 1'], ['Agent 2'], ['Agent 3'], ['localhost:5173']]);
+    assert.ok(!app.actions.includes('workbench.action.toggleMaximizeEditorGroup'));
+    assert.ok(app.actions.includes('workbench.action.keepEditor'), 'opening a file must not replace the moved browser');
+    assert.equal(app.focused(), 'Example · Agent 3', 'typing continues in the same agent');
+    assert.match(app.buttons[0].text, /Agenten/);
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layout), app.row);
+    assert.deepEqual(app.tabs(), [['Agent 1', 'localhost:5173'], ['Agent 2'], ['Agent 3']]);
+    assert.equal(app.actions.at(-1), 'Example · Agent 1', 'the returning browser must not cover an agent');
+    assert.equal(app.focused(), 'Example · Agent 3');
+    assert.equal(app.editor.saved, undefined);
+    await app.toggle();
+    assert.equal(app.panels.length, 1, 'the browser stays alive between the views');
+});
+
+test('agents are stacked only where VS Code cannot fit them side by side into the left half', async () => {
+    const app = previewSwitch({ agents: 3, mode: 'split', narrow: true });
+    app.answers.push('5173');
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layouts), [half(app.row), stacked(app.row)]);
+    assert.ok(app.actions.includes('workbench.action.evenEditorWidths'));
+    assert.deepEqual(app.tabs(), [['Agent 1'], ['Agent 2'], ['Agent 3'], ['localhost:5173']]);
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layout), app.row);
+});
+
+test('several projects keep their rows beside the preview', async () => {
+    const app = previewSwitch({ agents: 2, mode: 'split' });
+    const rows = app.editor.layout = { orientation: 1, groups: [{ size: 300 }, { size: 300 }] };
+    app.answers.push('5173');
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layouts), [stacked(rows)]);
+});
+
+test('an open preview changes its view immediately and survives address changes and closing its tab', async () => {
+    const app = previewSwitch({ agents: 2, mode: 'split' });
+    app.answers.push('5173', '3000');
+    await app.toggle();
+    await app.mode();
+    assert.deepEqual(plain(app.editor.layout), app.row);
+    assert.equal(app.actions.at(-1), 'workbench.action.toggleMaximizeEditorGroup');
+    assert.match(app.buttons[0].text, /Agenten/);
+    await app.mode();
+    assert.deepEqual(plain(app.editor.layout), half(app.row));
+    await app.change();
+    assert.deepEqual(plain(app.editor.layout), half(app.row), 'the split layout is never stored as the agent layout');
+    assert.deepEqual(app.tabs(), [['Agent 1'], ['Agent 2'], ['localhost:3000']]);
+    app.panels[1].dispose();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(plain(app.editor.layout), app.row);
+    assert.match(app.buttons[0].text, /Vorschau/);
+});
+
+test('closing an agent beside the preview never merges the remaining agents', async () => {
+    const app = previewSwitch({ agents: 3, mode: 'split' });
+    app.answers.push('5173');
+    await app.toggle();
+    app.groups.splice(1, 1);
+    app.groups.forEach((group, index) => { group.viewColumn = index + 1; });
+    app.editor.layouts.length = 0;
+    await app.toggle();
+    assert.deepEqual(app.editor.layouts, []);
+    assert.deepEqual(app.tabs(), [['Agent 1', 'localhost:5173'], ['Agent 3']]);
+});
+
+test('a file opened beside the preview keeps its own column and the agents return to their row', async () => {
+    const app = previewSwitch({ agents: 3, mode: 'split' });
+    app.answers.push('5173');
+    await app.toggle();
+    app.groups[3].tabs.push({ label: 'notes.txt', input: {} });
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layout), { orientation: 0, groups: [...app.row.groups, {}] });
+    assert.deepEqual(app.tabs(), [['Agent 1', 'localhost:5173'], ['Agent 2'], ['Agent 3'], ['notes.txt']]);
+});
+
+test('agents in the terminal panel move to the left half and return to the bottom', async () => {
+    const app = previewSwitch({ grid: false, mode: 'split' });
+    app.answers.push('5173');
+    await app.toggle();
+    assert.ok(app.actions.includes('workbench.action.positionPanelLeft'));
+    assert.ok(!app.actions.includes('workbench.action.closePanel'));
+    assert.equal(app.editor.width, 600);
+    app.actions.length = 0;
+    await app.toggle();
+    assert.deepEqual(app.actions, ['workbench.action.positionPanelBottom', 'agent']);
+});
+
+test('a window closed in the split view gets its agent layout back on the next start', async () => {
+    const row = { orientation: 0, groups: [{}, {}] };
+    const app = previewSwitch({ agents: 2, saved: { layout: row } });
+    await app.restoreLayout();
+    assert.deepEqual(plain(app.editor.layouts), [row]);
+    assert.equal(app.editor.saved, undefined);
+    app.answers.push('5173');
+    app.editor.mode = 'split';
+    await app.toggle();
+    app.editor.layouts.length = 0;
+    await app.restoreLayout();
+    assert.deepEqual(app.editor.layouts, [], 'restarting terminals keeps a visible preview');
 });
 
 function phonePreview(options = {}) {

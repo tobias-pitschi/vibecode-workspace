@@ -36,6 +36,7 @@ async function openWindow({ workspaceFile = vibe, remote = false, trusted = true
             isTrusted: trusted, workspaceFile, name: 'Vibe-Session (Workspace)',
             workspaceFolders: [{ uri: { fsPath: repository } }, { uri: { fsPath: '/Users/example/other' } }],
             getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+            onDidChangeConfiguration: () => ({ dispose() {} }),
             onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
         },
         window: {
@@ -62,7 +63,7 @@ async function openWindow({ workspaceFile = vibe, remote = false, trusted = true
         require: (name) => modules[name],
     };
     vm.runInNewContext(source, sandbox);
-    const context = { subscriptions: [] };
+    const context = { subscriptions: [], workspaceState: { get() {}, update: async () => {} } };
     await sandbox.module.exports.activate(context);
     const registry = timers.find((timer) => timer.ms === 1000);
     return {

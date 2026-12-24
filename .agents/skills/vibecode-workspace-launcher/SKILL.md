@@ -185,11 +185,42 @@ extension until "Developer: Reload Window", and a new extension version only rea
 VSIX. Tests: `tests/local-dev-window.test.js` (extension side) and the `open_windows` tests in `tests/test_local_dev.py` (launcher side).
 Never let the request carry a command or a path to run.
 
+**The Activity Bar entry is manifest-only** (since 0.0.14): container `vibecodeWorkspace`, view `vibecodeWorkspace.actions` and `viewsWelcome`
+buttons in `package.json`, no data provider (VS Code 1.151 shows the welcome content without one). Preview and phone buttons need a `when`: outside
+VibeCode windows only the two terminal commands are registered, any other button would fail there. A new command needs a button too, the packaging test in
+`tests/terminal-order.test.js` compares both lists. `displayName` may change, **never `name` or `publisher`**: a new ID installs a second extension.
+
+**The preview has two views** (since 0.0.13, user setting `vibecodeWorkspace.previewMode`: `full` or `split`). Verified live in VS Code 1.151:
+
+- Terminal editor groups are **locked**, so a new webview opens its **own group** beside them. `splitEditor()` first moves the preview into an
+  agent group; otherwise that extra group counts as an agent and the target column is off by one.
+- A single row of agents stays a row (since 0.0.15): the preview is one more top-level column. Nesting the row would **stack** it, because VS Code
+  alternates the orientation per level and drops nested levels with one child. Only if the 220 px minimum per group leaves the preview clearly
+  less than half does `splitEditor()` nest and thus stack. Two layouts in a row leave groups at their minimum size (seen live: 862/220), hence `evenEditorWidths`.
+- `vscode.setEditorLayout` with fewer groups than exist **merges** the surplus, i.e. it stacks agents into one tab bar. `leaveSplit()` only
+  restores the saved layout when the number of agent groups is unchanged.
+- Moving a webview with `reveal()` **unpins** its tab (italic title). Files opened from the Explorer land in the only unlocked group, i.e. beside the
+  preview, and would replace it; hence `keepEditor`, which needs the tab active. Give the focus back to the same agent afterwards, or the user types into the wrong one.
+  `Terminal.show()` does **not** activate an editor group (seen in 5 of 7 live runs); use `workbench.action.focus<First…Eighth>EditorGroup`.
+- VS Code restores the split after a restart but not the webview: an empty right group, or the panel stuck on the left. The previous layout
+  therefore lives in `workspaceState` (`previewSplit`) and is restored after the terminals started.
+- `WebviewPanel.viewColumn` **throws** once the panel is disposed, and it updates asynchronously after `reveal()`.
+- Agents in the bottom panel: the panel moves left; its width can only be changed in 60 px steps (`decreaseViewWidth`), and only with a single editor group.
+
 ## Pitfall 5 — VS Code restores stale editor tabs
 
 VS Code persists open editors per workspace and restores them on every reload **and**
 after a full restart. Broken tabs from earlier experiments reappear and look like a
 current bug. Close them by hand before judging whether a fix worked.
+
+**Empty `zsh` tabs beside the agents** (fixed in 0.0.16): closing only the *window* while another one is open kills its terminals but keeps their
+editor tabs, and the next open turns each into an empty login shell, one more per agent every time. ⌘Q revives terminals with their name and
+command, Reload Window keeps the processes, so a test with a single window never shows it. `closeLeftoverShells()` runs once per window load, after
+the agents started, and only if no configured terminal survived. It closes shells that existed at activation, are not older than the window and have
+no child process. It checks repeatedly, because `.zshrc` has children for a moment. SSH windows are skipped (`ps` cannot see remote shells).
+
+Do not "simplify" this with `isTransient: true` (Reload Window would kill running agents) or `persistentSessionReviveProcess: onExitAndWindowClose`
+(VS Code would revive the *old* commands and `startTerminals()` would skip the changed preset, because the name already exists).
 
 ## Pitfall 6 — Storybook opens the system browser by itself
 

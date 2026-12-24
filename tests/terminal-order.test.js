@@ -11,7 +11,7 @@ const labels = ['Frontend', 'Storybook', 'Claude', 'Codex 1', 'Codex 2'];
 
 function extension({
     trusted = true, active = [], fail, end, configured = labels, definitions = [],
-    layout = 'panel', locations = {}, editorTabs = [],
+    layout = 'panel', locations = {}, editorTabs = [], restored = [], processes = [], remoteName,
 } = {}) {
     const events = { start: new Set(), end: new Set(), trust: new Set(), groups: new Set() };
     const subscribe = name => listener => {
@@ -23,6 +23,8 @@ function extension({
     const warnings = [];
     const errors = [];
     const created = [];
+    const closed = [];
+    let processChecks = 0;
     const layouts = [];
     const TabInputTerminal = class {};
     const tabGroups = editorTabs.map((label, index) => ({
@@ -41,6 +43,7 @@ function extension({
     const vscode = {
         ConfigurationTarget: { Global: 1 },
         TabInputTerminal,
+        env: { shell: '/bin/zsh', remoteName },
         commands: {
             registerCommand: (id, handler) => {
                 commands.set(id, handler);
@@ -93,7 +96,9 @@ function extension({
         },
         window: {
             tabGroups: { all: tabGroups, onDidChangeTabGroups: subscribe('groups') },
-            terminals: active.map(name => ({ name })),
+            terminals: [...active.map(name => ({ name })), ...restored.map(([name, pid]) => ({
+                name, processId: Promise.resolve(pid), dispose: () => closed.push(pid),
+            }))],
             showQuickPick: async (items, options) => options.canPickMany
                 ? items.filter(item => selectedTerminals.includes(item.label))
                 : items.find(item => item.value === selectedLayout),
@@ -149,11 +154,19 @@ function extension({
     };
     const context = { subscriptions: [] };
     const sandbox = {
-        module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : require(name),
+        module: { exports: {} }, URL, clearTimeout, process: { uptime: () => 4 },
+        setTimeout: (callback, ms) => setTimeout(callback, ms === 1000 ? 0 : ms),
+        require: name => name === 'vscode' ? vscode : name !== 'node:child_process' ? require(name) : {
+            execFile: (file, _args, done) => {
+                assert.equal(file, '/bin/ps');
+                done(null, processes[Math.min(processChecks++, processes.length - 1)]);
+            },
+        },
     };
     vm.runInNewContext(source, sandbox);
     return {
+        closed, processChecks: () => processChecks,
+        openShell: () => vscode.window.terminals.push({ name: 'zsh', processId: Promise.resolve(50), dispose: () => closed.push(50) }),
         activate: () => sandbox.module.exports.activate(context), started, warnings, errors, created, layouts, messages, settingsUpdates,
         pickLayout: async value => {
             selectedLayout = value;
@@ -331,6 +344,43 @@ test('the grid panel shortcut rebalances after the native toggle even when the a
     assert.deepEqual(app.started, []);
 });
 
+test('a fresh window closes only the empty shells VS Code made from terminal tabs of the last session', async () => {
+    const options = {
+        definitions: [{ name: 'Claude', group: 'Example', command: 'claude' }], layout: 'grid',
+        restored: [['zsh', 41], ['zsh', 42], ['zsh', 43], ['zsh', 44], ['Task - dev', 45]],
+        // pid, ppid, Laufzeit: 42 lädt zuerst noch seine Startdateien, 43 ist älter als das Fenster, in 44 läuft etwas.
+        processes: ['  41 1 00:03\n 42 1 00:03\n 60 42 00:01\n 43 1 01-02:00:03\n 44 1 00:03\n 61 44 00:02\n 45 1 00:03\n',
+            '  42 1 00:04\n 43 1 01-02:00:04\n 44 1 00:04\n 61 44 00:03\n 45 1 00:04\n'],
+    };
+    const app = extension(options);
+    await app.activate();
+    assert.deepEqual(app.started, ['Claude']);
+    assert.deepEqual(app.closed, [41, 42]);
+
+    const waiting = extension({ ...options, trusted: false });
+    await waiting.activate();
+    assert.deepEqual(waiting.closed, []);
+    await waiting.grantTrust();
+    assert.deepEqual(waiting.closed, [41, 42]);
+
+    for (const running of [{ active: ['Claude'] }, { remoteName: 'ssh-remote' }]) {
+        const kept = extension({ ...options, ...running });
+        await kept.activate();
+        assert.deepEqual(kept.closed, [], 'reloaded, revived and SSH windows keep every tab');
+        assert.equal(kept.processChecks(), 0);
+    }
+});
+
+test('restarting closed agents within a session never closes the user\'s own shell', async () => {
+    const app = extension({ definitions: [{ name: 'Claude', group: 'Example', command: 'claude' }], processes: [' 50 1 00:03\n'] });
+    await app.activate();
+    app.closeProjectTerminals();
+    app.openShell();
+    await app.pickLayout('grid');
+    assert.deepEqual(app.started, ['Claude', 'Claude']);
+    assert.deepEqual(app.closed, []);
+});
+
 test('layout picker saves without restarting running sessions and starts immediately once they are closed', async () => {
     const app = extension({ definitions: layoutDefinitions });
     await app.activate();
@@ -457,6 +507,12 @@ exit "\${INSTALL_EXIT_CODE:-0}"
     const manifest = JSON.parse(member('extension/package.json'));
     assert.deepEqual(manifest.extensionKind, ['ui'], 'local installation must also activate in Remote SSH windows');
     assert.equal(member('extension/extension.js'), source);
+    const { viewsContainers, views, viewsWelcome, commands } = manifest.contributes;
+    const [container] = viewsContainers.activitybar;
+    const [view] = views[container.id];
+    const linked = viewsWelcome.flatMap(entry => [...entry.contents.matchAll(/\(command:([^)]+)\)/g)].map(match => match[1]));
+    assert.ok(viewsWelcome.every(entry => entry.view === view.id));
+    assert.deepEqual([...new Set(linked)].sort(), commands.map(entry => entry.command).sort(), 'the sidebar offers every command');
     for (const file of ['mobile-preview.js', 'mobile-projects.js', 'mobile-dashboard.js', 'mobile-dashboard.html']) {
         assert.equal(member('extension/' + file), fs.readFileSync(path.join(path.dirname(installer), file), 'utf8'));
     }

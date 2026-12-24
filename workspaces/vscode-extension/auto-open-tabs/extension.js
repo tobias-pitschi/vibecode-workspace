@@ -10,6 +10,9 @@ const path = require("node:path");
 const PROBE_TIMEOUT_MS = 2000;
 const RETRY_INTERVAL_MS = 1000;
 const MAX_WAIT_MS = 300000;
+const PREVIEW_TYPE = "vibecodeWorkspace.autoOpenTab";
+// VS Code hat Fokusbefehle nur für die ersten acht Editorgruppen.
+const GROUP_NAMES = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth"];
 const TERMINAL_LAYOUTS = [
     { value: "panel", label: "Splits im Terminalpanel", detail: "Bisherige Ansicht unten im Fenster" },
     { value: "tabs", label: "Terminal-Tabs pro Projekt", detail: "Eine Editorzeile mit einer Tableiste je Projekt" },
@@ -101,7 +104,7 @@ function frameHtml(url) {
 
 function openTab(url) {
     const panel = vscode.window.createWebviewPanel(
-        "vibecodeWorkspace.autoOpenTab",
+        PREVIEW_TYPE,
         tabTitle(url),
         { viewColumn: vscode.ViewColumn.Active, preserveFocus: true },
         { enableScripts: true, retainContextWhenHidden: true }
@@ -209,6 +212,31 @@ function uniqueTerminals(definitions) {
 function findTerminal(name) {
     return vscode.window.terminals.find((terminal) =>
         terminal.name === name || terminal.name.startsWith(name + " ("));
+}
+
+// Wird nur das Fenster geschlossen und nicht VS Code beendet, sterben die Terminals, ihre Editor-Tabs bleiben aber gespeichert. Beim nächsten
+// Öffnen macht VS Code aus jedem eine leere Shell. Geschlossen wird nur, was mit dem Fenster neu entstanden ist und in dem nichts läuft.
+async function closeLeftoverShells(restored) {
+    const shells = new Map();
+    for (const terminal of restored) {
+        if (terminal.name === path.basename(vscode.env.shell)) shells.set(String(await terminal.processId), terminal);
+    }
+    const { execFile } = require("node:child_process");
+    // Solange eine Shell ihre Startdateien lädt, hat sie Unterprozesse. Darum mehrmals nachsehen.
+    for (let attempt = 0; shells.size && attempt < 10; attempt++) {
+        await delay(1000);
+        const output = await new Promise((resolve, reject) => execFile("/bin/ps", ["-axo", "pid=,ppid=,etime="],
+            (error, stdout) => error ? reject(error) : resolve(stdout)));
+        const processes = output.trim().split("\n").map((line) => line.trim().split(/\s+/));
+        const parents = new Set(processes.map(([, parent]) => parent));
+        for (const [pid, , elapsed] of processes) {
+            const [seconds, minutes, hours = 0, days = 0] = elapsed.split(/[-:]/).reverse().map(Number);
+            const age = seconds + 60 * (minutes + 60 * (hours + 24 * days));
+            if (!shells.has(pid) || parents.has(pid)) continue;
+            if (age <= process.uptime() + 10) shells.get(pid).dispose();
+            shells.delete(pid);
+        }
+    }
 }
 
 function terminalLocationKey(definition) {
@@ -639,6 +667,10 @@ function startWindowRegistry(context) {
     context.subscriptions.push({ dispose: () => stopWindowRegistry() });
 }
 
+function countGroups(entries) {
+    return entries.reduce((sum, entry) => sum + (entry.groups ? countGroups(entry.groups) : 1), 0);
+}
+
 function rememberTab(panels, url) {
     const panel = openTab(url);
     const key = previewAddress(url) || url;
@@ -663,6 +695,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     const groups = vscode.window.tabGroups;
     const toggle = "vibecodeWorkspace.togglePreview";
     const changeAddress = "vibecodeWorkspace.changePreviewAddress";
+    const changeMode = "vibecodeWorkspace.togglePreviewMode";
     const button = vscode.window.createStatusBarItem("vibecodeWorkspace.preview", vscode.StatusBarAlignment.Right, 90);
     button.name = "VibeCode Agenten und Vorschau";
     button.command = toggle;
@@ -674,6 +707,9 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     const phone = vscode.window.createStatusBarItem("vibecodeWorkspace.mobilePreview", vscode.StatusBarAlignment.Right, 88);
     phone.name = "VibeCode Handy-Vorschau";
     phone.command = "vibecodeWorkspace.mobilePreview";
+    const modeButton = vscode.window.createStatusBarItem("vibecodeWorkspace.previewMode", vscode.StatusBarAlignment.Right, 89.5);
+    modeButton.name = "VibeCode Vorschau-Ansicht";
+    modeButton.command = changeMode;
     const configuredUrls = new Set(panels.keys());
     let selectedUrl;
     let selectedPanel;
@@ -682,6 +718,16 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     let mobile;
     let startingMobile = false;
     let disposed = false;
+    // Solange die Vorschau neben den Agenten steht: deren vorheriges Editorlayout, bei Agenten im Panel ein leeres Objekt.
+    // VS Code stellt die Teilung nach einem Neustart ohne die Vorschau wieder her, darum überlebt der Wert das Fenster.
+    let split = context.workspaceState.get("previewSplit");
+    const setSplit = (value) => {
+        split = value;
+        void context.workspaceState.update("previewSplit", value);
+    };
+
+    const settings = () => vscode.workspace.getConfiguration("vibecodeWorkspace");
+    const splitMode = () => settings().get("previewMode", "full") === "split";
 
     function mobileTarget() {
         if (selectedUrl && !vscode.env?.remoteName && vscode.workspace.isTrusted) {
@@ -691,8 +737,12 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
 
     function updateButtons() {
         button.text = showing ? "$(terminal) Agenten" : "$(preview) Vorschau";
-        button.tooltip = showing ? "Zurück zur Agentenansicht (⌘⌥V)" : "Große Browser-Vorschau öffnen (⌘⌥V)";
+        button.tooltip = showing ? "Vorschau ausblenden, nur Agenten zeigen (⌘⌥V)" : "Browser-Vorschau öffnen (⌘⌥V)";
         button.show();
+        modeButton.text = splitMode() ? "$(split-horizontal) 50/50" : "$(screen-full) Vollbild";
+        modeButton.tooltip = splitMode() ? "Vorschau rechts neben den Agenten. Klicken für Vollbild" :
+            "Vorschau im Vollbild. Klicken für 50/50 mit den Agenten links";
+        modeButton.show();
         if (showing) addressButton.show();
         else addressButton.hide();
         phone.text = mobile ? "$(broadcast) Handy aktiv" : "$(device-mobile) Handy";
@@ -749,38 +799,124 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         }
     }
 
+    // Editorgruppen, die außer der gewählten Vorschau noch etwas zeigen.
+    const agentGroups = () => groups.all.filter((group) => group.tabs.some((tab) =>
+        !(tab.input?.viewType?.endsWith(PREVIEW_TYPE) && (!selectedUrl || tab.label === tabTitle(selectedUrl)))));
+
+    // WebviewPanel.reveal() is asynchronous on the workbench side; wait until the tab is where the next command needs it.
+    async function reveal(panel, column, preserveFocus, ready) {
+        panel.reveal(column, preserveFocus);
+        const deadline = Date.now() + 3000;
+        while (selectedPanel === panel && !ready() && Date.now() < deadline) await delay(50);
+        if (selectedPanel === panel && !ready()) throw new Error("Der Vorschau-Tab konnte nicht aktiviert werden.");
+    }
+
+    const terminalGroups = () => groups.all.filter((group) => group.tabs.some((tab) => tab.input instanceof vscode.TabInputTerminal));
+    const terminalIn = (tabs) => tabs.map((tab) => tab?.input instanceof vscode.TabInputTerminal ? findTerminal(tab.label) : undefined).find(Boolean);
+    const besideTerminal = (panel) => terminalGroups().some((group) => group.viewColumn === panel.viewColumn);
+
+    async function splitEditor(panel) {
+        const focused = groups.all.find((group) => group.isActive)?.activeTab?.label;
+        // Terminalgruppen sind gesperrt, eine neue Vorschau öffnet daneben eine eigene Gruppe. Die darf nicht als Agentengruppe zählen.
+        await reveal(panel, terminalGroups()[0].viewColumn, true, () => besideTerminal(panel));
+        const layout = await commands.executeCommand("vscode.getEditorLayout");
+        setSplit({ layout });
+        const arrange = (agents) => commands.executeCommand("vscode.setEditorLayout", { orientation: 0, groups: [...agents, { size: 0.5 }] });
+        const nested = [{ groups: layout.groups, size: 0.5 }];
+        if (layout.orientation === 0) {
+            // Agenten nebeneinander bleiben nebeneinander. Eine eigene Ebene dafür würde VS Code wechselnd ausrichten, also stapeln.
+            await arrange(layout.groups.map((group) => ({ ...group, size: 0.5 / layout.groups.length })));
+            const sizes = (await commands.executeCommand("vscode.getEditorLayout")).groups.map((group) => group.size);
+            // VS Code macht keine Gruppe schmaler als 220 Pixel. Bliebe der Vorschau deutlich weniger als die Hälfte, stehen sie untereinander.
+            if (sizes.at(-1) < 0.45 * sizes.reduce((sum, size) => sum + size, 0)) {
+                await arrange(nested);
+                // Nach zwei Layouts hintereinander bleiben die Gruppen sonst an ihrer Mindestgröße hängen.
+                await commands.executeCommand("workbench.action.evenEditorWidths");
+            }
+        } else {
+            await arrange(nested);
+        }
+        await reveal(panel, countGroups(layout.groups) + 1, false, () => panel.active && !besideTerminal(panel));
+        if (selectedPanel !== panel) return;
+        // Verschobene Webviews sind nicht mehr angeheftet, die nächste geöffnete Datei würde die Vorschau ersetzen.
+        await commands.executeCommand("workbench.action.keepEditor");
+        // Weitertippen im selben Agenten, aus dem Vollbild heraus im ersten. Terminal.show() aktiviert die Editorgruppe nicht.
+        const agent = terminalGroups().find((group) => group.activeTab?.label === focused) || terminalGroups()[0];
+        const name = GROUP_NAMES[agent?.viewColumn - 1];
+        if (name) await commands.executeCommand(`workbench.action.focus${name}EditorGroup`);
+    }
+
+    async function splitPanel() {
+        setSplit({});
+        // shortcut: bei mehreren Editorgruppen gilt die zuletzt genutzte Panelbreite, VS Code ändert dort nur die Breite der aktiven Gruppe.
+        if (groups.all.length > 1) return commands.executeCommand("workbench.action.positionPanelLeft");
+        const width = async () => (await commands.executeCommand("vscode.getEditorLayout")).groups[0].size;
+        await commands.executeCommand("workbench.action.positionPanelBottom");
+        await commands.executeCommand("vscode.setEditorLayout", { orientation: 0, groups: [{}] });
+        const half = await width() / 2;
+        await commands.executeCommand("workbench.action.positionPanelLeft");
+        // VS Code kennt nur Schritte von 60 Pixeln.
+        const steps = Math.round((await width() - half) / 60);
+        for (let step = 0; step < Math.abs(steps); step++) {
+            await commands.executeCommand(steps > 0 ? "workbench.action.decreaseViewWidth" : "workbench.action.increaseViewWidth");
+        }
+    }
+
+    // Liefert den Tab, den die zurückkehrende Vorschau in der ersten Agentengruppe verdeckt.
+    async function leaveSplit() {
+        const previous = split;
+        setSplit(undefined);
+        if (previous && !previous.layout) await commands.executeCommand("workbench.action.positionPanelBottom");
+        if (!previous?.layout) return;
+        const home = terminalGroups()[0];
+        const covered = home?.activeTab;
+        const panel = selectedPanel;
+        if (panel && home) await reveal(panel, home.viewColumn, true, () => besideTerminal(panel));
+        const { orientation, groups: saved } = previous.layout;
+        // Eine inzwischen geöffnete Datei liegt rechts, weil Terminalgruppen gesperrt sind, und bleibt als weitere Spalte.
+        const extra = agentGroups().length - countGroups(saved);
+        // Bei weniger Gruppen würde VS Code leere anlegen.
+        if (extra === 0 || (extra > 0 && orientation === 0)) {
+            await commands.executeCommand("vscode.setEditorLayout", { orientation, groups: [...saved, ...Array(extra).fill({})] });
+        }
+        return covered;
+    }
+
     async function showAgents() {
         showing = false;
         updateButtons();
+        const covered = await leaveSplit();
         const group = groups.all.find((entry) => entry.viewColumn === selectedPanel?.viewColumn);
-        const terminalIn = (tabs) => tabs.map((tab) => tab.input instanceof vscode.TabInputTerminal ? findTerminal(tab.label) : undefined).find(Boolean);
         // Im Vorschau-Editor zuerst wieder das dort laufende Terminal anzeigen.
-        const terminal = terminalIn(group?.tabs || []) || terminalIn(groups.all.flatMap((entry) => entry.tabs)) ||
+        const hidden = terminalIn([covered]);
+        const terminal = hidden || terminalIn(group?.tabs || []) || terminalIn(groups.all.flatMap((entry) => entry.tabs)) ||
             vscode.window.activeTerminal || vscode.window.terminals[0];
         if (groups.all.length > 1) await commands.executeCommand("workbench.action.evenEditorWidths");
-        if (terminal) terminal.show();
+        if (terminal) terminal.show(Boolean(hidden));
         else if (selectedPanel?.active) await commands.executeCommand("workbench.action.openPreviousRecentlyUsedEditorInGroup");
     }
 
     async function showPreview(editAddress) {
-        if (editAddress || !selectedUrl) {
+        let url = selectedUrl;
+        if (editAddress || !url) {
             const input = await vscode.window.showInputBox({
                 prompt: "HTTP(S)-Adresse oder Localhost-Port der Vorschau",
                 value: selectedUrl || configuredUrls.values().next().value || "http://localhost:5173",
                 validateInput: (value) => previewAddress(value) ? undefined : "Bitte eine HTTP(S)-URL oder Portnummer angeben.",
             });
             if (input === undefined) return;
-            const url = previewAddress(input);
+            url = previewAddress(input);
             if (!url) return;
-            if (selectedUrl !== url) mobile?.dispose();
-            if (editAddress && selectedPanel && (url === selectedUrl || !configuredUrls.has(selectedUrl))) {
-                // Eine eigene Vorschau ersetzen; dieselbe Adresse erneut bestätigen lädt sie neu.
-                const old = selectedPanel;
-                selectedPanel = undefined;
-                old.dispose();
-            }
-            selectedUrl = url;
         }
+        await leaveSplit();
+        if (selectedUrl !== url) mobile?.dispose();
+        if (editAddress && selectedPanel && (url === selectedUrl || !configuredUrls.has(selectedUrl))) {
+            // Eine eigene Vorschau ersetzen; dieselbe Adresse erneut bestätigen lädt sie neu.
+            const old = selectedPanel;
+            selectedPanel = undefined;
+            old.dispose();
+        }
+        selectedUrl = url;
         showing = true;
         updateButtons();
         const panel = panels.get(selectedUrl) || rememberTab(panels, selectedUrl);
@@ -788,20 +924,21 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
             selectedPanel = panel;
             panel.onDidDispose(() => {
                 if (selectedPanel !== panel) return;
+                selectedPanel = undefined;
                 mobile?.dispose();
                 if (showing) void showAgents().catch(reportError);
-                selectedPanel = undefined;
             });
         }
         // Reset stellt auch eine manuell maximierte Gruppe wieder her. Maximiere erst nach dem Reveal.
         if (groups.all.length > 1) await commands.executeCommand("workbench.action.evenEditorWidths");
-        panel.reveal(panel.viewColumn, false);
-        // WebviewPanel.reveal() is asynchronous on the workbench side; wait for its active editor before maximizing.
-        const deadline = Date.now() + 3000;
-        while (!panel.active && selectedPanel === panel && Date.now() < deadline) await delay(50);
+        if (splitMode() && terminalGroups().length) {
+            await commands.executeCommand("workbench.action.closePanel");
+            return splitEditor(panel);
+        }
+        await reveal(panel, panel.viewColumn, false, () => panel.active);
         if (selectedPanel !== panel) return;
-        if (!panel.active) throw new Error("Der Vorschau-Tab konnte nicht aktiviert werden.");
-        await commands.executeCommand("workbench.action.closePanel");
+        if (splitMode()) await splitPanel();
+        else await commands.executeCommand("workbench.action.closePanel");
         if (groups.all.length > 1) {
             try {
                 await commands.executeCommand("workbench.action.toggleMaximizeEditorGroup");
@@ -818,13 +955,12 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         vscode.window.showErrorMessage(`VibeCode: Vorschau konnte nicht umgeschaltet werden: ${error.message}`);
     }
 
-    const switchView = async (editAddress = false) => {
+    const run = async (action) => {
         if (switching) return;
         switching = true;
         try {
             await waitForTerminals();
-            if (showing && !editAddress) await showAgents();
-            else await showPreview(editAddress);
+            await action();
         } catch (error) {
             if (showing) await showAgents().catch(() => {});
             reportError(error);
@@ -837,16 +973,23 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         disposed = true;
         mobile?.dispose();
     };
-    context.subscriptions.push(button, addressButton, phone, { dispose: stopMobilePreview },
+    context.subscriptions.push(button, addressButton, phone, modeButton, { dispose: stopMobilePreview },
         commands.registerCommand(phone.command, manageMobile),
-        commands.registerCommand(toggle, () => switchView()),
-        commands.registerCommand(changeAddress, () => switchView(true)));
+        commands.registerCommand(toggle, () => run(() => showing ? showAgents() : showPreview())),
+        commands.registerCommand(changeAddress, () => run(() => showPreview(true))),
+        commands.registerCommand(changeMode, () => run(async () => {
+            await settings().update("previewMode", splitMode() ? "full" : "split", vscode.ConfigurationTarget.Global);
+            updateButtons();
+            if (showing) await showPreview();
+        })),
+        vscode.workspace.onDidChangeConfiguration(updateButtons));
     if (!vscode.workspace.isTrusted) context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(updateButtons));
     void commands.executeCommand("setContext", "vibecodeWorkspace.previewAvailable", true);
-    return () => showing;
+    return { isShowing: () => showing, restoreLayout: () => showing ? undefined : leaveSplit() };
 }
 
 async function activate(context) {
+    const restored = [...(vscode.window.terminals || [])];
     startWindowRegistry(context);
     startHeartbeat(context);                      // vor allem Warten (Vertrauensfrage, Terminals): jedes Fenster meldet sich sofort
     const urls = vscode.workspace.getConfiguration("vibecodeWorkspace").get("autoOpenUrls", []);
@@ -859,9 +1002,9 @@ async function activate(context) {
     let activeGroup = tabGroups.all.find((group) => group.isActive);
     let gridTerminalNames = new Set();
     let starting;
-    const isPreview = isVibeCodeWindow() ? registerPreviewSwitcher(context, panels, () => starting) : () => false;
+    const preview = isVibeCodeWindow() ? registerPreviewSwitcher(context, panels, () => starting) : undefined;
     const balanceGrid = async () => {
-        if (isPreview() || !gridTerminalNames.size || tabGroups.all.length < 2) return;
+        if (preview?.isShowing() || !gridTerminalNames.size || tabGroups.all.length < 2) return;
         const hasGridTerminal = tabGroups.all.some((group) => group.tabs.some((tab) =>
             tab.input instanceof vscode.TabInputTerminal &&
             (gridTerminalNames.has(tab.label) || gridTerminalNames.has(tab.label.replace(/ \(\d+\)$/, "")))));
@@ -885,6 +1028,7 @@ async function activate(context) {
                     .map((definition) => definition.name));
                 await vscode.commands.executeCommand("setContext", "vibecodeWorkspace.terminalGrid", gridTerminalNames.size > 0);
                 await startTerminals(definitions, layout, overrides);
+                await preview?.restoreLayout();
                 await balanceGrid();
             } else {
                 await startOrderedTasks();
@@ -944,8 +1088,17 @@ async function activate(context) {
             await applyOnNextStart(projects, "VibeCode: Die Öffnungsorte gelten beim nächsten Start der Projektterminals.");
         }
     }));
-    if (vscode.workspace.isTrusted) await start();
-    else context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
+    const startOnLoad = async () => {
+        const configured = vscode.workspace.getConfiguration("vibecodeWorkspace").get("autoStartTerminals", []);
+        // Nach Neuladen oder ⌘Q sind die Agenten schon da, dann gehören auch die übrigen Tabs zur laufenden Sitzung.
+        const fresh = Array.isArray(configured) && configured.length && !uniqueTerminals(configured).some(({ name }) => findTerminal(name));
+        await start();
+        // Bei SSH laufen die Shells auf dem anderen Rechner, ps sieht sie hier nicht.
+        if (!fresh || vscode.env?.remoteName) return;
+        await closeLeftoverShells(restored).catch((error) => console.warn("VibeCode: Leere Terminal-Tabs blieben offen.", error));
+    };
+    if (vscode.workspace.isTrusted) await startOnLoad();
+    else context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(startOnLoad));
 }
 
 function deactivate() {

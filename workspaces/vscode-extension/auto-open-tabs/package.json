@@ -1,8 +1,8 @@
 {
   "name": "vibecode-workspace-auto-open-tabs",
-  "displayName": "VibeCode Workspace Auto-Open Tabs",
+  "displayName": "VibeCode Workspace",
   "description": "Startet Workspace-Terminals in fester Reihenfolge und öffnet hinterlegte URLs als eigene Tabs.",
-  "version": "0.0.12",
+  "version": "0.0.16",
   "publisher": "vibecode-workspace",
   "private": true,
   "engines": { "vscode": "^1.74.0" },
@@ -10,6 +10,53 @@
   "extensionKind": ["ui"],
   "activationEvents": ["onStartupFinished"],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "vibecodeWorkspace", "title": "VibeCode", "icon": "$(rocket)" }]
+    },
+    "views": {
+      "vibecodeWorkspace": [{ "id": "vibecodeWorkspace.actions", "name": "Aktionen" }]
+    },
+    "viewsWelcome": [
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(preview) Vorschau ein- oder ausblenden](command:vibecodeWorkspace.togglePreview)",
+        "when": "vibecodeWorkspace.previewAvailable"
+      },
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(split-horizontal) Auf 50/50 umstellen](command:vibecodeWorkspace.togglePreviewMode)",
+        "when": "vibecodeWorkspace.previewAvailable && config.vibecodeWorkspace.previewMode != split"
+      },
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(screen-full) Auf Vollbild umstellen](command:vibecodeWorkspace.togglePreviewMode)",
+        "when": "vibecodeWorkspace.previewAvailable && config.vibecodeWorkspace.previewMode == split"
+      },
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(link) Adresse ändern oder neu laden](command:vibecodeWorkspace.changePreviewAddress)",
+        "when": "vibecodeWorkspace.previewAvailable"
+      },
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(device-mobile) Handy-Vorschau](command:vibecodeWorkspace.mobilePreview)\n[$(list-unordered) Handy-Übersicht](command:vibecodeWorkspace.mobileDashboard)",
+        "when": "vibecodeWorkspace.previewAvailable && isWorkspaceTrusted && !remoteName"
+      },
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(terminal) Öffnungsort für Terminals](command:vibecodeWorkspace.chooseTerminalLocations)",
+        "when": "vibecodeWorkspace.previewAvailable"
+      },
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "Vorschau und Handy-Zugriff gibt es in Fenstern, die du über VibeCode startest.",
+        "when": "!vibecodeWorkspace.previewAvailable"
+      },
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(layout) Terminal-Layout wählen](command:vibecodeWorkspace.chooseTerminalLayout)"
+      }
+    ],
     "keybindings": [
       {
         "command": "vibecodeWorkspace.togglePanel",
@@ -48,6 +95,12 @@
         "enablement": "vibecodeWorkspace.previewAvailable"
       },
       {
+        "command": "vibecodeWorkspace.togglePreviewMode",
+        "category": "VibeCode",
+        "title": "Vorschau zwischen Vollbild und 50/50 umstellen",
+        "enablement": "vibecodeWorkspace.previewAvailable"
+      },
+      {
         "command": "vibecodeWorkspace.mobilePreview",
         "category": "VibeCode",
         "title": "Handy-Vorschau über Tailscale verwalten",
@@ -82,6 +135,17 @@
           "scope": "application",
           "ignoreSync": true,
           "description": "Lokale Öffnungsorte für Projektterminals ohne festen Öffnungsort im Preset. Verwende VibeCode: Öffnungsort für Terminals wählen."
+        },
+        "vibecodeWorkspace.previewMode": {
+          "type": "string",
+          "enum": ["full", "split"],
+          "enumDescriptions": [
+            "Die Vorschau füllt den Editorbereich.",
+            "Die Agenten bleiben links, die Vorschau steht rechts daneben."
+          ],
+          "default": "full",
+          "scope": "application",
+          "description": "Ansicht der Browser-Vorschau."
         },
         "vibecodeWorkspace.autoStartTerminals": {
           "type": "array",

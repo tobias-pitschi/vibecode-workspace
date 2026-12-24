@@ -23,6 +23,7 @@ async function activateWindow({ workspaceFile, trusted = true, folderExists = tr
         workspace: {
             isTrusted: trusted, workspaceFile,
             getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+            onDidChangeConfiguration: () => ({ dispose() {} }),
             onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
         },
         window: { createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }), tabGroups: { all: [], onDidChangeTabGroups: () => ({ dispose() {} }) }, showErrorMessage() {} },
@@ -37,7 +38,7 @@ async function activateWindow({ workspaceFile, trusted = true, folderExists = tr
         require: (name) => modules[name],
     };
     vm.runInNewContext(source, sandbox);
-    const context = { subscriptions: [] };
+    const context = { subscriptions: [], workspaceState: { get() {}, update: async () => {} } };
     await sandbox.module.exports.activate(context);
     // Der Takt für „Local Dev in einem offenen Fenster“ (1 s) läuft daneben; hier zählt nur der Herzschlag (15 s).
     const heartbeat = timers.filter((timer) => timer.ms === 15000);
