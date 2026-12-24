@@ -79,8 +79,9 @@ function makeBackend(app, python, core) {
         tailscale: (...args) => call("tailscale", ...args),
         // Ollama-Modelle: "pull" öffnet ein Terminal (der Fortschritt gehört dorthin), "remove" läuft sofort. Antwort ist Text.
         model: (action, name) => call("models", action, name),
-        // LLM-Runtimes: "install", "remove" und "pull" öffnen ein Terminal, "add" trägt nur das Profil ein. Antwort ist Text.
-        host: (action, id) => call("host-software", action, id),
+        // LLM-Runtimes: "install", "remove" und "pull" öffnen ein Terminal, "add" trägt nur das Profil ein, "remove-model" löscht ein
+        // Modell sofort (id ist dann sein Ordner). Antwort ist Text.
+        host: (action, id, model) => call("host-software", action, id, ...(model ? [model] : [])),
         // Gespeicherte Kombinationen (Anbieter, Modell, CLI): "add" oder "remove"; Antwort ist die neue Liste.
         combo: (action, value) => JSON.parse(call("combos", action, `--provider=${value.provider}`, `--model=${value.model}`,
             `--framework=${value.framework}`)),
@@ -614,8 +615,13 @@ function perform(ui, backend, state, choice) {
     case "hostAdd":
         ui.info(backend.host("add", choice.host.id));
         return false;
-    case "hostPull":
-        ui.info(backend.host("pull", choice.host.id));
+    case "hostPull": {
+        const name = ui.askHostModel(choice.host);
+        if (name !== null) ui.info(backend.host("pull", choice.host.id, name));
+        return false;
+    }
+    case "hostModelRemove":
+        if (ui.confirmModelRemove(choice.model.name, choice.model.store)) ui.info(backend.host("remove-model", choice.model.store, choice.model.name));
         return false;
     case "openUrl":
         if (typeof choice.url === "string" && /^https?:\/\//.test(choice.url)) ui.openUrl(choice.url);
@@ -1147,10 +1153,10 @@ function hostRows(software) {
     if (software.error) rows.push({ type: "note", text: `⚠︎ ${software.error}`, level: "warn" });
     software.hosts.forEach((host) => {
         const button = (text, action) => ({ label: text, action: { action, host } });
-        const buttons = host.installed ? [button("Entfernen…", "hostRemove")] : [];
+        const buttons = [{ label: "Webseite", action: { action: "openUrl", url: host.homepage } }];
+        if (host.installed) buttons.push(button("Entfernen…", "hostRemove"));
         let detail = `Nicht installiert · ${host.blocked || host.note}`;
         if (!host.installed) {
-            buttons.push({ label: "Webseite", action: { action: "openUrl", url: host.homepage } });
             if (!host.blocked) buttons.push(button("Installieren…", "hostInstall"));
         } else if (!host.configured) {
             detail = "Installiert, fehlt noch in Local Dev";
@@ -1158,14 +1164,23 @@ function hostRows(software) {
         } else {
             detail = "Installiert";
             if (host.models) {
-                detail += host.models.length ? ` · ${host.models.length === 1 ? "1 Modell" : `${host.models.length} Modelle`} geladen: ${host.models.map(modelLabel).join(", ")}`
-                    : " · noch kein Modell geladen";
+                detail += ` · ${["noch kein Modell", "1 Modell"][host.models.length] || `${host.models.length} Modelle`} geladen`;
                 buttons.push(button("Modell laden…", "hostPull"));
             }
         }
         rows.push({ type: "item", title: host.name, level: host.installed ? "ok" : "off", detail, buttons });
     });
     return rows;
+}
+
+// Geladene Modelle aller Runtimes außer Ollama, auch wenn die Runtime dazu nicht mehr installiert ist: sie belegen weiter Platz.
+function hostModelRows(software) {
+    if (!software || !software.models || !software.models.length) return [];
+    return [{ type: "section", text: "Modelle von Magnitude, LM Studio und Hugging Face" }, ...software.models.map((model) => ({
+        type: "item", title: model.name, level: "none", middle: true,
+        detail: [model.storeName, modelSize(model.size), model.partial ? "nur teilweise geladen" : model.modified ? `geladen ${model.modified}` : ""].filter(Boolean).join(" · "),
+        buttons: [{ label: "Entfernen…", action: { action: "hostModelRemove", model } }],
+    }))];
 }
 
 // Installierte und noch nicht geladene Modelle. Laden und Entfernen gehen nur mit gefundenem Ollama. Ein Punkt gäbe hier nichts her:
@@ -1196,7 +1211,7 @@ function modelRows(models) {
     return rows;
 }
 
-// Gespeicherte Paare aus Modell und CLI. Der Preset-Editor (Projekte) bietet sie als Terminal an. Ein Ollama-Modell, das noch nicht
+// Gespeicherte Paare aus Modell und CLI. Der Preset-Editor (Projekte) bietet sie als Terminal an. Ein Modell, das noch nicht
 // geladen ist, wird beim ersten Start geladen (mehrere GB im Terminal): das zeigt die Zeile vorher.
 function comboRows(state) {
     const combos = state.combos;
@@ -1204,9 +1219,10 @@ function comboRows(state) {
     const rows = [{ type: "section", text: "Kombinationen aus Modell und CLI" }];
     if (combos.error) rows.push({ type: "note", text: `⚠︎ ${combos.error}`, level: "warn" });
     else if (!combos.items.length) rows.push({ type: "note", text: "Noch keine Kombination. Gespeicherte erscheinen unter Projekte im Preset-Editor als Terminal." });
-    const installed = state.models && state.models.available && !state.models.error ? state.models.models.map((model) => model.name) : null;
+    const installed = Object.fromEntries(((state.hostSoftware || {}).hosts || []).filter((host) => host.installed && host.models).map((host) => [host.id, host.models]));
+    if (state.models && state.models.available && !state.models.error) installed.ollama = state.models.models.map((model) => model.name);
     combos.items.forEach((combo) => {
-        const missing = combo.provider === "ollama" && installed !== null && !installed.includes(combo.model);
+        const missing = installed[combo.provider] !== undefined && !installed[combo.provider].includes(combo.model);
         rows.push({
             type: "item", title: comboLabel(combo), middle: true, level: missing ? "warn" : "none",
             detail: [PROVIDER_NAMES[combo.provider] || combo.provider, missing ? "Modell noch nicht geladen (wird beim ersten Start geladen)" : ""].filter(Boolean).join(" · "),
@@ -1220,7 +1236,8 @@ function comboRows(state) {
 function localDevRows(state) {
     const local = state.entries.find((entry) => entry.id === "local");
     return local
-        ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...hostRows(state.hostSoftware), ...modelRows(state.models), ...comboRows(state)]
+        ? [{ type: "section", text: "Anbieter, Modell und CLI" }, moduleRow(local), ...hostRows(state.hostSoftware), ...hostModelRows(state.hostSoftware),
+            ...modelRows(state.models), ...comboRows(state)]
         : [{ type: "note", text: "Das Local-Dev-Modul ist nicht verfügbar." }];
 }
 
@@ -2109,7 +2126,8 @@ function nativeUi(app, python, core) {
             alert.messageText = $(`${host.name} entfernen?`);
             alert.informativeText = $(`Entfernt wird, auch wenn es gerade läuft:\n${host.removes.map((part) => `• ${part}`).join("\n")}\n\n` +
                 `Es bleibt: ${host.keeps}\n\nEin Terminal öffnet sich und führt es aus. Kombinationen und Terminals, die ${host.name} nutzen, ` +
-                "bleiben gespeichert und gehen wieder, sobald es erneut installiert ist.");
+                "bleiben gespeichert und gehen wieder, sobald es erneut installiert ist." +
+                (host.models && host.models.length ? " Modelle, die du nicht mehr brauchst, entferne vorher in der Modellliste." : ""));
             alert.alertStyle = $.NSAlertStyleWarning;
             alert.addButtonWithTitle($("Abbrechen"));
             alert.addButtonWithTitle($("Entfernen"));
@@ -2124,15 +2142,31 @@ function nativeUi(app, python, core) {
             alert.addButtonWithTitle($("Abbrechen"));
             return isButton(present(alert, null), $.NSAlertFirstButtonReturn);
         },
-        confirmModelRemove(name) {
+        confirmModelRemove(name, store) {
             const alert = $.NSAlert.alloc.init;
             alert.messageText = $(`Modell „${name}“ entfernen?`);
             alert.informativeText = $("Das Modell wird von dieser Platte gelöscht. Zum erneuten Verwenden muss es wieder geladen werden. " +
+                (store === "huggingface" ? "MLX-LM, vLLM und alle anderen Programme, die den Hugging-Face-Ordner nutzen, verlieren es ebenfalls. " : "") +
                 "Kombinationen und Terminals, die es nennen, bleiben gespeichert und warten dann auf das Modell.");
             alert.alertStyle = $.NSAlertStyleWarning;
             alert.addButtonWithTitle($("Abbrechen"));
             alert.addButtonWithTitle($("Entfernen"));
             return isButton(present(alert, null), $.NSAlertSecondButtonReturn);
+        },
+        // Ein Modell für eine LLM-Runtime: Vorschlag wählen oder Namen eintippen. Ergebnis: der Name, "" (im Terminal aussuchen) oder null.
+        askHostModel(host) {
+            const field = $.NSComboBox.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, 26));
+            host.suggestions.forEach((model) => field.addItemWithObjectValue($(model.name)));
+            const alert = $.NSAlert.alloc.init;
+            alert.messageText = $(`Modell für ${host.name} laden`);
+            alert.informativeText = $([host.hint,
+                host.suggestions.map((model) => `• ${model.name}: ${modelSize(model.gb * 1e9)}, ab ${model.memory} GB Arbeitsspeicher`).join("\n"),
+                "Ein Terminal öffnet sich und lädt das Modell. Bleibt das Feld leer, wählst du dort aus Vorschlägen."].filter(Boolean).join("\n\n"));
+            alert.accessoryView = field;
+            alert.window.initialFirstResponder = field;
+            alert.addButtonWithTitle($("Laden"));
+            alert.addButtonWithTitle($("Abbrechen"));
+            return isButton(present(alert, { field }), $.NSAlertFirstButtonReturn) ? ObjC.unwrap(field.stringValue).trim() : null;
         },
         // Ein Modellname zum Laden (jeder Name aus der Ollama-Bibliothek). Ergebnis: der Name oder null.
         askModelName() {

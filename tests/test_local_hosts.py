@@ -33,6 +33,7 @@ case "$2" in
       many/*) echo '{"_tag":"HuggingFace"}' ;;
       *) echo '{"_tag":"HuggingFace","added":{"modelId":"MODEL"}}' ;;
     esac ;;
+  rm) echo "{\\"modelId\\":\\"$3\\"}" ;;
   list)
     count=$(grep -c '^models list' "$FAKE_LOG")
     case "$count" in
@@ -88,6 +89,25 @@ state.write_text(json.dumps(data))
 '''
 
 
+# A Python whose huggingface_hub is a stand-in: it runs the script it is given. HUB says what the library finds: 'old' does not know the shared
+# files, 'broken' never lists the model, anything else lists it once its refs are gone (real: refs that name a missing version).
+FAKE_PYTHON = f'''#!{sys.executable}
+import os, pathlib, sys, types
+_, _, code, hub, name, folder = sys.argv[1:]
+kind, folder = os.environ['HUB'], pathlib.Path(folder)
+def scan_cache_dir(path):
+    found = path == hub and kind != 'broken' and not (folder / 'refs').exists()
+    def delete_revisions(*revisions):
+        return types.SimpleNamespace(execute=lambda: pathlib.Path(os.environ['FAKE_LOG']).write_text(' '.join((name, *revisions))))
+    repos = [types.SimpleNamespace(repo_type=kind, repo_id=name, revisions=[types.SimpleNamespace(commit_hash=kind + '-1')]) for kind in ('model', 'dataset')]
+    return types.SimpleNamespace(repos=repos if found else [], warnings=['Snapshots dir doesn\\'t exist' + chr(10) + 'in cached repo'], delete_revisions=delete_revisions)
+sys.modules['huggingface_hub'] = types.SimpleNamespace(scan_cache_dir=scan_cache_dir)
+sys.modules['huggingface_hub.constants'] = types.SimpleNamespace(**({{}} if kind == 'old' else {{'HF_HUB_DISABLE_SHARED_BLOBS': False}}))
+sys.argv = ['-c', hub, name, str(folder)]
+exec(code)
+'''
+
+
 class Healthy(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -124,7 +144,7 @@ class HostsTests(unittest.TestCase):
         return str(self.program(self.tmp / 'installer.sh', text))
 
     def run_hosts(self, *args, stdin='', **extra):
-        env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:/usr/bin:/bin', LOCAL_DEV_CONFIG_FILE=str(self.config),
+        env = dict(os.environ, HOME=str(self.home), HF_HOME='', PATH=f'{self.bin}:/usr/bin:/bin', LOCAL_DEV_CONFIG_FILE=str(self.config),
                    LOCAL_DEV_SYSTEM_ROOT=str(self.system), LOCAL_DEV_STATE_DIR=str(self.tmp / 'state'), FAKE_LOG=str(self.log), LOCAL_DEV_HOSTS_POLL_SECONDS='0.2', **dict({'FAKE_INSTALLER': '', 'FAKE_STATE': ''}, **extra))
         return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=40, env=env, input=stdin)
 
@@ -327,6 +347,111 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         for host_id in ('mlx-lm', 'vllm'):
             self.assertEqual(self.listed(host_id)['models'], ['example/mlx-4bit', 'example/sharded'])
 
+    def stored(self):
+        result = self.run_hosts('list')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {model['name']: model for model in json.loads(result.stdout)['models']}
+
+    def removed(self, store, name):
+        result = self.run_hosts('remove-model', store, name)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertIn(f'„{name}“ wurde entfernt.', result.stdout)
+
+    def test_removing_an_lm_studio_model_takes_its_files_and_nothing_another_model_needs(self):
+        studio, outside = self.home / '.lmstudio', self.tmp / 'outside'
+        root = studio / 'models'
+        for path in ('example/tiny-GGUF/tiny.gguf', 'example/tiny-GGUF/mmproj-tiny.gguf', 'example/mlx/model.safetensors', 'example/mlx/config.json',
+                     'example/two-GGUF/big-00001-of-00002.gguf', 'example/two-GGUF/big-00002-of-00002.gguf', 'example/two-GGUF/small.gguf',
+                     'example/two-GGUF/mmproj.gguf', 'maker/base-GGUF/base.gguf'):
+            self.program(root / path, 'x')
+        self.program(outside / 'mine.gguf', 'x')
+        (root / 'example/linked').symlink_to(outside)
+        for name, repo in (('base', 'base-GGUF'), ('same', 'base-GGUF'), ('evil', '..')):
+            self.program(studio / 'hub/models/shop' / name / 'manifest.json', json.dumps({'dependencies': [{'sources': [{'user': 'maker', 'repo': repo}]}]}))
+        self.assertEqual(sorted(self.stored()), ['example/linked/mine.gguf', 'example/mlx', 'example/tiny-GGUF/tiny.gguf',
+                                                 'example/two-GGUF/big-00001-of-00002.gguf', 'example/two-GGUF/small.gguf', 'shop/base', 'shop/same'])
+        self.assertEqual(self.stored()['example/two-GGUF/big-00001-of-00002.gguf']['size'], 2)
+        for name in ('../../outside', 'example', 'example/two-GGUF', 'shop/evil', ''):
+            self.assertIn('ist nicht geladen', self.run_hosts('remove-model', 'lmstudio', name).stderr)
+        self.removed('lmstudio', 'example/two-GGUF/big-00001-of-00002.gguf')
+        self.assertEqual(sorted(path.name for path in (root / 'example/two-GGUF').iterdir()), ['mmproj.gguf', 'small.gguf'])
+        for name in ('example/two-GGUF/small.gguf', 'example/tiny-GGUF/tiny.gguf', 'example/mlx', 'example/linked/mine.gguf'):
+            self.removed('lmstudio', name)                                                      # the last one takes its folder along
+        self.assertEqual(list((root / 'example').iterdir()), [])
+        self.assertTrue((outside / 'mine.gguf').exists())
+        self.removed('lmstudio', 'shop/base')
+        self.assertTrue((root / 'maker/base-GGUF/base.gguf').exists())                          # shop/same still runs on it
+        self.removed('lmstudio', 'shop/same')
+        self.assertFalse((root / 'maker/base-GGUF').exists())
+        self.assertEqual(self.stored(), {})
+
+    def test_a_model_loaded_in_lm_studio_is_not_removed_and_a_closed_lm_studio_stays_closed(self):
+        self.program(self.system / 'Applications/LM Studio.app/Contents/Resources/app/.webpack/lms', FAKE_LMS)
+        model, state = self.home / '.lmstudio/models/example/tiny-GGUF/tiny.gguf', self.tmp / 'lms.json'
+        self.program(model, 'x')
+        state.write_text(json.dumps({'running': True, 'server': 0, 'loaded': [{'identifier': 'mine', 'path': 'example/tiny-GGUF/tiny.gguf'}]}))
+        self.assertIn('ist gerade in LM Studio geladen', self.run_hosts('remove-model', 'lmstudio', 'example/tiny-GGUF/tiny.gguf').stderr)
+        self.assertTrue(model.exists())
+        self.log.unlink()
+        state.unlink()
+        self.removed('lmstudio', 'example/tiny-GGUF/tiny.gguf')
+        self.assertEqual(self.log.read_text(), 'daemon status\n')
+
+    def test_removing_a_hugging_face_model_frees_the_shared_files_or_says_what_is_missing(self):
+        hub = self.home / '.cache/huggingface/hub'
+        blob = self.program(hub / 'blobs/ab/abcd', 'x' * 1000)
+        for name in ('shared', 'plain', 'half'):
+            folder = hub / f'models--example--{name}'
+            self.program(folder / 'snapshots/abc/config.json', '{}')
+            self.program(folder / 'refs/main', '')
+            (folder / 'blobs').mkdir()
+            if name == 'half':
+                self.program(folder / 'blobs/0000.incomplete', 'x' * 10)
+            else:
+                self.program(folder / 'blobs/0000', 'x' * 500) if name == 'plain' else (folder / 'blobs/0000').symlink_to(blob)
+                (folder / 'snapshots/abc/model.safetensors').symlink_to(folder / 'blobs/0000')
+        self.assertEqual({name: (model['size'], model['partial'], model['storeName']) for name, model in self.stored().items()},
+                         {'example/shared': (1002, False, 'Hugging Face'), 'example/plain': (502, False, 'Hugging Face'), 'example/half': (12, True, 'Hugging Face')})
+        for name in ('example/plain', 'example/half'):                                          # complete in their own folder: no runtime needed
+            self.removed('huggingface', name)
+        shared = ('remove-model', 'huggingface', 'example/shared')
+        self.assertIn('braucht es ein aktuelles MLX-LM oder vLLM', self.run_hosts(*shared).stderr)
+        folder = self.home / '.venv-vllm-metal/bin'
+        self.program(folder / 'vllm', '#!/bin/sh\n')
+        self.program(folder / 'python', FAKE_PYTHON)
+        self.assertIn('braucht es ein aktuelles MLX-LM oder vLLM', self.run_hosts(*shared, HUB='old').stderr)
+        self.assertIn("wurde nicht entfernt: Snapshots dir doesn't exist in cached repo", self.run_hosts(*shared, HUB='broken').stderr)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.stored()), ['example/shared'])                               # never "removed" while the big files stay
+        self.program(hub / 'models--example--shared/refs/main', '')
+        self.assertIn('wurde entfernt', self.run_hosts(*shared, HUB='current').stdout)
+        self.assertEqual(self.log.read_text(), 'example/shared model-1')
+        self.assertEqual(self.stored(), {})
+
+    def test_magnitude_removes_its_models_itself(self):
+        self.program(self.home / '.magnitude/models/hub/models--example--tiny-GGUF/snapshots/abc/tiny-Q4.gguf', 'x')
+        self.assertEqual(self.stored(), {})                                                     # without Magnitude there is nothing to click
+        self.assertIn('Magnitude ist nicht installiert', self.run_hosts('remove-model', 'magnitude', MODEL).stderr)
+        self.serve()
+        self.assertEqual(list(self.stored()), [MODEL])
+        self.removed('magnitude', MODEL)
+        self.assertEqual(self.log.read_text(), f'models rm {MODEL} --json\n')
+        self.assertIn('Unbekannter Modellordner', self.run_hosts('remove-model', 'ollama', 'a:1b').stderr)
+
+    def test_links_to_hugging_face_count_as_model_names(self):
+        python = self.home / '.venv-vllm-metal/bin/python'
+        self.program(python.parent / 'vllm', '#!/bin/sh\n')
+        self.program(python, '#!/bin/sh\necho "$4" >> "$FAKE_LOG"\n')
+        link = 'https://huggingface.co/example/tiny'
+        self.assertEqual(self.run_hosts('check', 'vllm', link).stdout, 'ok\n')
+        self.assertIn('mlx-community/', self.run_hosts('check', 'vllm', 'https://example.invalid/a/b').stderr)      # says what a name looks like
+        self.run_hosts('pull', 'vllm', link + '/tree/main?x=1')
+        self.program(self.system / 'Applications/LM Studio.app/Contents/Resources/app/.webpack/lms', FAKE_LMS)
+        for name in ('example/tiny@q4', 'example/tiny-GGUF/tiny.gguf', link):
+            self.assertIn('wurde nicht geladen', self.run_hosts('pull', 'lmstudio', name).stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ['example/tiny', 'get example/tiny@q4', f'get {link}@q4',
+                                                             f'get {link}-GGUF/blob/main/tiny.gguf', f'get {link}'])
+
     def test_a_hugging_face_model_is_loaded_with_the_python_of_the_runtime(self):
         self.assertIn('ist nicht installiert', self.run_hosts('pull', 'vllm', 'example/tiny').stderr)
         binary = self.program(self.home / '.venv-vllm-metal' / 'bin' / 'vllm', '#!/bin/sh\n')
@@ -396,9 +521,11 @@ mkdir -p "$(dirname "$new")"; printf '#!/bin/sh\\n' > "$new"; chmod +x "$new"
         config.update(provider='magnitude', model=MODEL)
         self.config.write_text(json.dumps(config), encoding='utf-8')
         self.program(self.tmp / 'state' / 'active-session.json', json.dumps({'provider': 'magnitude', 'model': MODEL, 'framework': 'opencode'}))
-        for command in ('check-remove', 'remove'):
-            self.assertIn('läuft gerade in Local Dev', self.run_hosts(command, 'magnitude').stderr)
+        self.program(self.home / '.magnitude/models/hub/models--example--tiny-GGUF/snapshots/abc/tiny-Q4.gguf', 'x')
+        for command in (('check-remove', 'magnitude'), ('remove', 'magnitude'), ('remove-model', 'magnitude', MODEL)):
+            self.assertIn('läuft gerade in Local Dev', self.run_hosts(*command).stderr)
         self.assertTrue(self.binary.exists())
+        self.assertFalse(self.log.exists())
 
     def test_downloaded_models_are_listed_without_the_program_and_without_helper_files(self):
         snapshot = self.home / '.magnitude' / 'models' / 'hub' / 'models--example--tiny--GGUF' / 'snapshots' / 'abc'

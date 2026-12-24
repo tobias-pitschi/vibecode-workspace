@@ -58,19 +58,17 @@ bleibt. Ist ein Programm schon da, fehlt aber in deiner Konfiguration, trägt **
 
 | Runtime | Installation | Modelle | CLIs |
 |---------|--------------|---------|------|
-| Magnitude | offizieller Installer `https://magnitude.dev/install.sh` (ohne Administratorrechte, ab macOS 15, ergänzt den PATH in den Shell-Dateien) | **Modell laden…** zeigt im Terminal, was auf diesen Mac passt; jedes andere GGUF-Modell geht über `besitzer/repo:VARIANTE` | OpenCode, Codex |
+| Magnitude | offizieller Installer `https://magnitude.dev/install.sh` (ohne Administratorrechte, ab macOS 15, ergänzt den PATH in den Shell-Dateien) | **Modell laden…** mit GGUF-Modell als `besitzer/repo:VARIANTE`; bleibt das Feld leer, zeigt das Terminal, was auf diesen Mac passt | OpenCode, Codex |
 | Ollama | `brew install --cask ollama-app` (ohne Homebrew bleibt der Knopf „Webseite“) | siehe nächster Abschnitt | OpenCode, Codex, Continue |
-| LM Studio | `brew install --cask lm-studio` | **Modell laden…** öffnet die Suche von `lms get`; Modelle aus der App erscheinen ebenfalls | OpenCode, Codex |
+| LM Studio | `brew install --cask lm-studio` | **Modell laden…** mit Namen von [lmstudio.ai/models](https://lmstudio.ai/models) oder Hugging Face; bleibt das Feld leer, öffnet sich die Suche von `lms get`. Modelle aus der App erscheinen ebenfalls | OpenCode, Codex |
 | MLX-LM | `brew install --formula mlx-lm` | **Modell laden…** mit kurzer Vorschlagsliste, sonst jedes MLX-Modell als `besitzer/repo` von Hugging Face | OpenCode, Continue |
 | vLLM | offizieller Installer von [vllm-metal](https://github.com/vllm-project/vllm-metal) nach `~/.venv-vllm-metal` | wie MLX-LM, beide teilen sich `~/.cache/huggingface` | OpenCode, Codex |
 
 Magnitude läuft mit OpenCode und Codex über seine Responses-API. Fehlt das eingestellte Modell, lädt der Start es zuerst. Direkt nach
-dem Laden passt Magnitude ein Modell einmalig an den Mac an; das kann einige Minuten dauern. Ein Modell entfernen geht bei laufendem
-Dienst mit `magnitude models rm MODELL-ID`. `magnitude connections connect` ist nicht nötig: Es würde die globalen Konfigurationen von
+dem Laden passt Magnitude ein Modell einmalig an den Mac an; das kann einige Minuten dauern. `magnitude connections connect` ist nicht nötig: Es würde die globalen Konfigurationen von
 Codex und OpenCode ändern, der Launcher übergibt alles nur für die Sitzung.
 
-LM Studio, MLX-LM und vLLM brauchen einen Mac mit Apple-Chip. Bei MLX-LM und vLLM lädt der Start ein fehlendes
-oder nur halb geladenes Modell zuerst; bei LM Studio lädst du es vorher mit **Modell laden…**.
+LM Studio, MLX-LM und vLLM brauchen einen Mac mit Apple-Chip. Der Start lädt ein fehlendes oder nur halb geladenes Modell zuerst.
 
 - **LM Studio:** Der Start lädt das Modell mit dem Kontext aus `model_limits` (32768) und gibt es am Ende wieder frei. Was du selbst im Fenster von
   LM Studio geladen hast, bleibt. War LM Studio vorher zu, wird der Dienst am Ende beendet.
@@ -78,7 +76,17 @@ oder nur halb geladenes Modell zuerst; bei LM Studio lädst du es vorher mit **M
   Format nicht, warnt er; dann trägst du `--tool-call-parser` unter `vllm` → `server_args` ein. Den Kontext bestimmt vLLM nach dem Speicher.
 - **MLX-LM** wechselt Modelle ohne Neustart und nutzt Port 8010, vLLM 8020. Das eigene `mlx`-Profil auf Port 8000 bleibt davon unberührt.
 
-**Entfernen…** nennt vorher, was gelöscht wird und was bleibt, und öffnet dann ein Terminal. Homebrew-Pakete entfernt Homebrew; Apps und
+**Modelle entfernen:** Der Abschnitt **Modelle von Magnitude, LM Studio und Hugging Face** listet alle geladenen Modelle mit Größe, auch
+abgebrochene Downloads („nur teilweise geladen“). **Entfernen…** fragt zuerst und löscht sofort, ohne Papierkorb. Ein Modell, das gerade
+läuft, bleibt.
+
+- **Hugging Face** (`~/.cache/huggingface`) nutzen MLX-LM, vLLM, das eigene `mlx`-Profil und andere Programme gemeinsam; ein entferntes
+  Modell fehlt allen. Neuere Versionen legen die großen Dateien in einen gemeinsamen Speicher `hub/blobs`. Lösche dort nichts von Hand:
+  Ist nur der Ordner `models--…` weg, bleiben die Gigabytes liegen. Zum Entfernen braucht VibeCode dann ein aktuelles MLX-LM oder vLLM.
+- **Magnitude** entfernt seine Modelle selbst; ist es nicht installiert, erscheinen sie nicht in der Liste.
+- **LM Studio:** Ein Modell aus dem Katalog kann mehrere Einträge haben, die sich Dateien teilen. Die Dateien gehen mit dem letzten Eintrag.
+
+**Entfernen…** bei einer Runtime nennt vorher, was gelöscht wird und was bleibt, und öffnet dann ein Terminal. Homebrew-Pakete entfernt Homebrew; Apps und
 Ordner, die nicht von Homebrew stammen, kommen in den Papierkorb. Ein noch laufendes Programm wird vorher beendet. Geladene Modelle, das
 Profil in `local-ai.json` und deine Kombinationen bleiben. Läuft gerade eine Local-Dev-Sitzung damit, beendest du sie zuerst. Was du auf
 eigenem Weg installiert hast (zum Beispiel aus dem Quellcode), entfernt VibeCode nicht, sondern nennt den Pfad.

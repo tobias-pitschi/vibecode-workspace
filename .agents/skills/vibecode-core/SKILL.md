@@ -197,7 +197,7 @@ through argv positionally, so a leading `-` is fine. Nothing is re-detected in P
 shown without the `×`. The status line comes from `summary.py` and reads the new values on the next redraw.
 
 **LLM runtimes (Local Dev tab, section LLM-Runtime).** `local-dev/hosts.py` (hidden entry `local-hosts`, CLI
-`vibecode host-software install|remove|add|pull ID`)
+`vibecode host-software install|remove|add ID | pull ID [NAME] | remove-model STORE NAME`)
 reads the catalog `hosts.json`. The window passes only an ID; URL and cask come from the catalog. `list` reads files only. `install` never
 pipes `curl` into `sh`: it loads to a temp file, runs it, checks the program is there, then `add` copies the profile with the same ID from
 `local-ai.example.json` into the personal `local-ai.json` if it is missing (existing users never get new template providers otherwise)
@@ -209,6 +209,15 @@ Never run it by hand for a test without `LOCAL_DEV_SYSTEM_ROOT`: an isolated HOM
 Three things that looked done and were not: a requested download resumes at the next `serve` unless `models cancel` reached the running
 service (so `serve` gets its own session, and `terminal_session.py` waits after Ctrl-C instead of killing the command); `recommend` grows
 in batches with the small models last, and its `initializing` flag stays false; a model can be absent from `models list` right after `pull`.
+
+Models of these runtimes: `STORES` maps a store to a function that returns `{name: [paths]}`; listing and `remove-model` both use it, so
+only a listed name can be removed. The window shows `list` → `models`; removal runs without a Terminal and refuses the model of the running
+session or one loaded in LM Studio. Hugging Face: `huggingface_hub` keeps big files in a shared `hub/blobs` store with `.refs` lists, and
+`models--*/blobs/*` are only links into it. Removing the folder, or `delete_revisions` of a version that does not know the store, reports
+success and leaks the gigabytes, so `HUB_REMOVE` runs with a runtime's Python and exits 3 if the library is too old. `scan_cache_dir` silently
+skips a model whose `refs` name a version that never arrived; `HUB_REMOVE` clears those refs and fails if it still finds nothing. LM Studio has no
+command to remove a model, and `lms get NAME` finds only its own catalog; Hugging Face needs the link. Tests that remove anything must set
+`HF_HOME` as well as `HOME`.
 
 LM Studio facts: `lms server start` returns at once, so `hosts.py serve lmstudio PORT` stays in the foreground as the process the launcher stops.
 Every `lms` command except `daemon status` opens LM Studio if it is closed; ask that first in any cleanup. `lms load` takes only the

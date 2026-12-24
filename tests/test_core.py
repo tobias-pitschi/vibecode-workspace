@@ -2159,7 +2159,19 @@ class LlmRuntimeTests(unittest.TestCase):
                 self.assertIn('Terminal geöffnet', core.host_action(action, 'magnitude'))
             call.assert_called_once_with('local-hosts', [check, 'magnitude'], timeout=15)
             self.assertEqual(terminal.call_args.args[0], ['python3', str(ROOT / 'local-dev' / 'hosts.py'), action, 'magnitude'])
+        with patch.object(core, 'call_module', return_value={'code': 0, 'out': 'ok', 'err': ''}) as call, patch.object(core, 'open_in_terminal') as terminal:
+            self.assertIn('„example/tiny“ geladen', core.host_action('pull', 'vllm', 'example/tiny'))
+            call.assert_called_once_with('local-hosts', ['check', 'vllm', 'example/tiny'], timeout=15)
+            self.assertEqual(terminal.call_args.args[0][2:], ['pull', 'vllm', 'example/tiny'])
         with patch.object(core, 'open_in_terminal') as terminal:
+            with patch.object(core, 'call_module', return_value={'code': 0, 'out': '→ Magnitude startet\n„x“ wurde entfernt.', 'err': ''}) as call:
+                self.assertEqual(core.host_action('remove-model', 'magnitude', 'x'), '„x“ wurde entfernt.')
+            call.assert_called_once_with('local-hosts', ['remove-model', 'magnitude', 'x'], timeout=core.REMOVE_MODEL_TIMEOUT)
+            with patch.object(core, 'call_module', return_value={'code': 1, 'out': '', 'err': '× Ungültiger Modellname.'}):
+                with self.assertRaisesRegex(ValueError, '^Ungültiger Modellname'):
+                    core.host_action('pull', 'vllm', '-x')
+            with self.assertRaisesRegex(ValueError, 'Unbekannte Host-Aktion'):
+                core.host_action('remove', 'magnitude', 'x')
             for action in ('install', 'remove'):
                 with self.assertRaisesRegex(ValueError, 'Unbekannte LLM-Runtime'):
                     core.host_action(action, 'https://example.invalid/x.sh')

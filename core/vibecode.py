@@ -726,7 +726,7 @@ def ollama_models():
 
 
 def host_software():
-    """The LLM runtimes for the Local Dev tab: {'available', 'hosts', 'error'}. Reads files only, like ollama_models."""
+    """The LLM runtimes and their models for the Local Dev tab: {'available', 'hosts', 'models', 'error'}. Reads files only, like ollama_models."""
     if 'local-hosts' not in {e['id'] for e in module_entries()}:
         return {'available': False}
     try:
@@ -740,23 +740,26 @@ def host_software():
 
 
 HOST_ACTIONS = {'install': 'Dort läuft die Installation.', 'remove': 'Dort wird entfernt.', 'pull': 'Dort wählst du das Modell aus.'}
+REMOVE_MODEL_TIMEOUT = 330              # above everything hosts.py waits for: killed halfway, it would leave Magnitude's service running
 
 
-def host_action(action, host_id):
-    """Install or remove an LLM runtime or load a model for it (all in a Terminal), or enter an installed one in Local Dev.
-    Only the ID travels; the module looks up what to run."""
-    if action not in HOST_ACTIONS and action != 'add':
+def host_action(action, host_id, model=None):
+    """Install or remove an LLM runtime or load `model` for it (all in a Terminal; without a model it asks there), enter an installed one in
+    Local Dev, or delete a downloaded model (host_id is then the store it is in). Only IDs and names travel; the module looks up what to run."""
+    if action not in (*HOST_ACTIONS, 'add', 'remove-model') or model and action not in ('pull', 'remove-model'):
         raise ValueError(f'Unbekannte Host-Aktion „{action}“.')
     entries = {e['id']: e for e in module_entries()}
     if 'local-hosts' not in entries:
         raise ValueError('Das Local-Dev-Modul fehlt.')
-    result = call_module('local-hosts', [{'add': 'add', 'remove': 'check-remove'}.get(action, 'check'), host_id], timeout=15)
+    target = [host_id, model] if model else [host_id]
+    result = call_module('local-hosts', [{'add': 'add', 'remove': 'check-remove', 'remove-model': 'remove-model'}.get(action, 'check'), *target],
+                         timeout=REMOVE_MODEL_TIMEOUT if action == 'remove-model' else 15)
     if result['code']:
         raise ValueError(re.sub(r'^×\s*', '', result['err'] or result['out'] or f'Status {result["code"]}'))
-    if action == 'add':
-        return result['out']
-    open_in_terminal(entry_argv(entries['local-hosts'], [action, host_id]))
-    return (f'Terminal geöffnet. {HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.')
+    if action not in HOST_ACTIONS:
+        return result['out'].splitlines()[-1]                           # Magnitude may report its start before it
+    open_in_terminal(entry_argv(entries['local-hosts'], [action, *target]))
+    return (f'Terminal geöffnet. {f"Dort wird „{model}“ geladen." if model else HOST_ACTIONS[action]} Ist es fertig, hier unter Local Dev auf „Aktualisieren“ klicken.')
 
 
 def model_action(action, name):
@@ -1579,9 +1582,9 @@ def main(argv):
         print(model_action(rest[0], rest[1]))
         return 0
     if command == 'host-software':
-        if len(rest) != 2:
-            raise ValueError('Aufruf: vibecode host-software install|add|pull ID')
-        print(host_action(rest[0], rest[1]))
+        if len(rest) not in (2, 3):
+            raise ValueError('Aufruf: vibecode host-software install|remove|add ID | pull ID [MODELL] | remove-model ORDNER MODELL')
+        print(host_action(*rest))
         return 0
     if command == 'tailscale':
         if not rest:

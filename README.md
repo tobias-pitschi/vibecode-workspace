@@ -30,7 +30,7 @@ Ein Doppelklick auf `VibeCode Workspace.command` öffnet die Übersicht auf **Wo
 | **Workspaces** | Gespeicherte Workspaces starten und bearbeiten, Projekte spontan öffnen, Schreibtisch-Shortcuts, Autocontinue und Wachhalten. |
 | **Projekte** | Lokale und entfernte Suchordner mit den gefundenen Repository-Zahlen sowie Terminal- und Browser-Presets. |
 | **Remote** | Tailscale, Verbindungen von diesem Mac zu anderen Macs und Servern (mit der Einrichtung) und der Zugriff auf diesen Mac (Freigaben, Einladungen). |
-| **Local Dev** | LLM-Runtimes (Magnitude, Ollama, LM Studio, MLX-LM, vLLM) installieren und entfernen, Anbieter, Modell und CLI als Vorauswahl festlegen, Modelle laden, Kombinationen aus Modell und CLI speichern oder Local Dev öffnen. |
+| **Local Dev** | LLM-Runtimes (Magnitude, Ollama, LM Studio, MLX-LM, vLLM) installieren und entfernen, Anbieter, Modell und CLI als Vorauswahl festlegen, Modelle laden und entfernen, Kombinationen aus Modell und CLI speichern oder Local Dev öffnen. |
 
 Der Punkt vor einer Zeile zeigt den Zustand: grün = eingerichtet und in Ordnung, orange = braucht Aufmerksamkeit
 (z. B. keine Projekte gefunden), grau = aus oder nicht eingerichtet. **Öffnen** und **Verbinden** starten das Ziel im
@@ -718,7 +718,9 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
   OpenCode mit Ollama den automatischen Chattitel und die globalen Skills aus `~/.agents` und `~/.claude`.
 - **LLM-Runtime:** Der Reiter **Local Dev** zeigt Magnitude, Ollama, LM Studio, MLX-LM und vLLM. **Installieren…** und **Entfernen…** nennen
   vorher, was sich ändert, fragen und öffnen ein Terminal. Nach dem Installieren steht der Anbieter in Local Dev; beim Entfernen bleiben
-  geladene Modelle. **Modell laden…** zeigt im Terminal Vorschläge oder nimmt einen Namen von Hugging Face.
+  geladene Modelle. **Modell laden…** nimmt einen Vorschlag, einen Namen oder einen Link von Hugging Face und lädt im Terminal.
+- **Modelle von Magnitude, LM Studio und Hugging Face:** Die Liste zeigt alle geladenen Modelle dieser Runtimes mit Größe, auch halb
+  geladene und (außer bei Magnitude) solche, deren Programm nicht mehr installiert ist. **Entfernen…** fragt zuerst und löscht das Modell von der Platte.
 - **Ollama-Modelle:** Der Reiter **Local Dev** listet die geladenen Modelle mit Größe (aus den Manifesten unter `~/.ollama/models`,
   ohne Ollama aufzurufen) und darunter, was **noch nicht geladen** ist: das in Local Dev eingestellte Modell und eine kurze
   Vorschlagsliste (`local-dev/ollama-suggestions.json`). Eine Bibliotheks-Abfrage gibt es nicht; jedes andere Modell lädst du mit
@@ -726,7 +728,7 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
   groß, der Fortschritt gehört dorthin). **Entfernen…** fragt zuerst und führt `ollama rm` aus. Beides braucht gefundenes Ollama, und
   der Ollama-Dienst muss laufen. Nach dem Laden **Aktualisieren** klicken.
 - **Kombinationen:** **Kombination anlegen…** speichert ein Paar aus Modell und CLI (aus derselben Liste wie **Einstellen…**, also nur
-  zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Ollama-Modell zeigt die Zeile
+  zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Modell zeigt die Zeile
   vorher in Orange; es würde beim ersten Start geladen. Der Preset-Editor unter **Projekte** bietet die Kombinationen als Terminal an.
 - Unter **VibeCode-App → Local Dev → Einstellen…** kannst du Anbieter (MLX oder eine LLM-Runtime), Modell und CLI (OpenCode, Codex, Claude)
   in einem Auswahlmenü festlegen. Das ist die Vorauswahl beim Start von Local Dev (sie landet in `local-ai.json`, die Statuszeile zeigt

@@ -110,7 +110,8 @@ const ui = {
     confirmMovePreset: (label, target) => { calls.push(['confirmMovePreset', label, target]); return next('confirmMovePreset'); },
     confirmTailscale: (kind) => { calls.push(['confirmTailscale', kind]); return next('confirmTailscale'); },
     confirmModelPull: (name) => { calls.push(['confirmModelPull', name]); return next('confirmModelPull'); },
-    confirmModelRemove: (name) => { calls.push(['confirmModelRemove', name]); return next('confirmModelRemove'); },
+    confirmModelRemove: (name, store) => { calls.push(['confirmModelRemove', name, ...(store ? [store] : [])]); return next('confirmModelRemove'); },
+    askHostModel: (host) => { calls.push(['askHostModel', host.id]); return next('askHostModel'); },
     confirmHostInstall: (host) => { calls.push(['confirmHostInstall', host.id]); return next('confirmHostInstall'); },
     confirmHostRemove: (host) => { calls.push(['confirmHostRemove', host.id]); return next('confirmHostRemove'); },
     askModelName: () => { calls.push(['askModelName']); return next('askModelName'); },
@@ -154,7 +155,7 @@ const backend = {
     tailscale: (...args) => { calls.push(['tailscale', ...args]); const answer = next('tailscaleResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     combo: (action, value) => { calls.push(['combo', action, value]); const answer = next('comboResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
     model: (action, name) => { calls.push(['model', action, name]); const answer = next('modelResults'); if (answer && answer.throw) throw new Error(answer.throw); return answer; },
-    host: (action, id) => { calls.push(['host', action, id]); return next('hostResults'); },
+    host: (action, id, model) => { calls.push(['host', action, id, ...(model ? [model] : [])]); return next('hostResults'); },
     ssh: (action, line) => { calls.push(['ssh', action, line === undefined ? null : line]); return next('sshResults'); },
 };
 function run() { flow(ui, backend); return JSON.stringify(calls); }
@@ -847,7 +848,7 @@ test('Tailscale: Abmelden fragt zuerst, ändert ohne Ja nichts und Geräte zeigt
 const HOST = (extra = {}) => Object.assign({ id: 'magnitude', name: 'Magnitude', note: 'Für OpenCode und Codex', homepage: 'https://magnitude.dev',
     source: 'https://magnitude.dev/install.sh', changes: 'Etwa 150 MB nach ~/.magnitude.', installed: true, configured: true, blocked: '',
     removes: ['~/.magnitude/cli', '~/.magnitude/bin'], keeps: 'Geladene Modelle in ~/.magnitude.',
-    models: ['hf:example/tiny-GGUF/tiny-Q4.gguf'] }, extra);
+    models: ['hf:example/tiny-GGUF/tiny-Q4.gguf'], suggestions: [], hint: 'Zum Beispiel besitzer/repo.' }, extra);
 const hostItems = (hosts) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
     { hostSoftware: { available: true, hosts: ${JSON.stringify(hosts)} } }), "localDev"));`)).filter((row) => row.type === 'item' && hosts.some((h) => h.name === row.title));
 
@@ -855,28 +856,32 @@ test('LLM-Runtime: jeder Zustand zeigt genau das, was man als Nächstes tun kann
     const rows = hostItems([HOST(), HOST({ name: 'Leer', models: [] }), HOST({ name: 'Neu', installed: false }), HOST({ name: 'Fremd', configured: false }),
         HOST({ name: 'Ohne Brew', installed: false, blocked: 'Homebrew fehlt' }), HOST({ name: 'Ollama', models: undefined })]);
     assert.deepEqual(rows.map((row) => [row.title, row.detail, row.level, row.buttons.map((b) => b.label)]), [
-        ['Magnitude', 'Installiert · 1 Modell geladen: tiny-Q4', 'ok', ['Entfernen…', 'Modell laden…']],
-        ['Leer', 'Installiert · noch kein Modell geladen', 'ok', ['Entfernen…', 'Modell laden…']],
+        ['Magnitude', 'Installiert · 1 Modell geladen', 'ok', ['Webseite', 'Entfernen…', 'Modell laden…']],
+        ['Leer', 'Installiert · noch kein Modell geladen', 'ok', ['Webseite', 'Entfernen…', 'Modell laden…']],
         ['Neu', 'Nicht installiert · Für OpenCode und Codex', 'off', ['Webseite', 'Installieren…']],
-        ['Fremd', 'Installiert, fehlt noch in Local Dev', 'ok', ['Entfernen…', 'Eintragen']],
+        ['Fremd', 'Installiert, fehlt noch in Local Dev', 'ok', ['Webseite', 'Entfernen…', 'Eintragen']],
         ['Ohne Brew', 'Nicht installiert · Homebrew fehlt', 'off', ['Webseite']],
-        ['Ollama', 'Installiert', 'ok', ['Entfernen…']],
+        ['Ollama', 'Installiert', 'ok', ['Webseite', 'Entfernen…']],
     ]);
+    assert.ok(rows.every((row) => row.buttons[0].action.url === 'https://magnitude.dev'));
 });
 
-test('LLM-Runtime: geladene Modelle von LM Studio stehen mit kurzem Namen da, die Kombination nennt die Runtime beim Namen', () => {
-    const [row] = hostItems([HOST({ id: 'lmstudio', name: 'LM Studio', models: ['example/tiny-GGUF/tiny-Q4.gguf', 'example/mlx-4bit'] })]);
-    assert.match(row.detail, /2 Modelle geladen: tiny-Q4, example\/mlx-4bit$/);
+test('LLM-Runtime: die Kombination nennt die Runtime beim Namen und sagt, wenn ihr Modell noch nicht geladen ist', () => {
+    const combo = (provider, model) => ({ provider, model, framework: 'opencode' });
+    const items = [combo('lmstudio', 'example/there'), combo('lmstudio', 'example/gone'), combo('vllm', 'example/gone'), combo('mlx', 'example/own')];
+    const hosts = [HOST({ id: 'lmstudio', models: ['example/there'] }), HOST({ id: 'vllm', installed: false, models: [] })];
+    const rows = JSON.parse(widgets(`return JSON.stringify(comboRows({ combos: { items: ${JSON.stringify(items)} }, hostSoftware: { hosts: ${JSON.stringify(hosts)} } }));`));
+    assert.deepEqual(rows.filter((row) => row.type === 'item').map((row) => /noch nicht geladen/.test(row.detail)), [false, true, false, false]);
     const names = JSON.parse(jxa(`${library}\nfunction run() { return JSON.stringify(PROVIDER_NAMES); }`));
     for (const host of JSON.parse(fs.readFileSync(path.join(root, 'local-dev', 'hosts.json'), 'utf8')).hosts) assert.equal(names[host.id], host.name);
 });
 
 test('LLM-Runtime: Installieren fragt zuerst und nennt Quelle und Änderungen; ohne Ja passiert nichts', () => {
     const install = { action: 'hostInstall', host: HOST() };
-    const calls = flowRun({ state: STATE(), confirmHostInstall: [false, true], hostResults: ['Terminal geöffnet.', 'Eingetragen.', 'Terminal geöffnet.'],
-        dashboard: [install, install, { action: 'hostAdd', host: HOST() }, { action: 'hostPull', host: HOST() }, back] });
-    assert.deepEqual(calls.filter((c) => c[0] === 'host'), [['host', 'install', 'magnitude'], ['host', 'add', 'magnitude'], ['host', 'pull', 'magnitude']]);
-    assert.deepEqual(calls.filter((c) => c[0] === 'info').map((c) => c[1]), ['Terminal geöffnet.', 'Eingetragen.', 'Terminal geöffnet.']);
+    const calls = flowRun({ state: STATE(), confirmHostInstall: [false, true], hostResults: ['Terminal geöffnet.', 'Eingetragen.'],
+        dashboard: [install, install, { action: 'hostAdd', host: HOST() }, back] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'host'), [['host', 'install', 'magnitude'], ['host', 'add', 'magnitude']]);
+    assert.deepEqual(calls.filter((c) => c[0] === 'info').map((c) => c[1]), ['Terminal geöffnet.', 'Eingetragen.']);
     const texts = JSON.parse(widgets(`
         const texts = [];
         present = (alert) => { texts.push(ObjC.unwrap(alert.messageText), ObjC.unwrap(alert.informativeText)); return $.NSAlertSecondButtonReturn; };
@@ -899,6 +904,70 @@ test('LLM-Runtime: Entfernen nennt, was geht und was bleibt; ohne Ja passiert ni
         return JSON.stringify([nativeUi({}).confirmHostRemove(${JSON.stringify(HOST())}), ...shown]);`));
     assert.deepEqual(shown.slice(0, 2), [false, 'Magnitude entfernen?']);                       // die erste Taste ist Abbrechen
     assert.match(shown[2], /• ~\/\.magnitude\/cli\n• ~\/\.magnitude\/bin\n\nEs bleibt: Geladene Modelle/);
+});
+
+const STORED = [{ store: 'huggingface', storeName: 'Hugging Face', name: 'example/mlx-4bit', size: 8900000000, modified: '2026-11-01', partial: false },
+    { store: 'huggingface', storeName: 'Hugging Face', name: 'example/half', size: 640000000, modified: '2026-11-02', partial: true },
+    { store: 'lmstudio', storeName: 'LM Studio', name: 'example/tiny-GGUF/tiny.gguf', size: 0, modified: '', partial: false }];
+
+test('Modelle der Runtimes stehen mit Ort und Größe in einer Liste, auch halb geladene; ohne Modelle fehlt der Abschnitt', () => {
+    const tab = (models) => JSON.parse(widgets(`return JSON.stringify(tabRows(Object.assign({}, STATE,
+        { hostSoftware: { available: true, hosts: [], models: ${JSON.stringify(models)} } }), "localDev"));`));
+    const rows = tab(STORED), section = rows.findIndex((row) => row.type === 'section' && /^Modelle von Magnitude, LM Studio/.test(row.text));
+    assert.deepEqual(rows.slice(section + 1, section + 4).map((row) => [row.title, row.detail, row.buttons.map((b) => b.label)]), [
+        ['example/mlx-4bit', 'Hugging Face · 8,9 GB · geladen 2026-11-01', ['Entfernen…']],
+        ['example/half', 'Hugging Face · 640 MB · nur teilweise geladen', ['Entfernen…']],
+        ['example/tiny-GGUF/tiny.gguf', 'LM Studio', ['Entfernen…']]]);
+    assert.deepEqual(rows[section + 1].buttons[0].action, { action: 'hostModelRemove', model: STORED[0] });
+    assert.ok(!tab([]).some((row) => /^Modelle von/.test(row.text || '')));
+});
+
+test('Modelle der Runtimes: Entfernen fragt zuerst; Laden fragt nach dem Modell, ein leeres Feld sucht im Terminal aus, Abbrechen tut nichts', () => {
+    const remove = { action: 'hostModelRemove', model: STORED[0] }, pull = { action: 'hostPull', host: HOST() };
+    const calls = flowRun({ state: STATE(), confirmModelRemove: [false, true], askHostModel: [null, '', 'example/tiny'],
+        hostResults: ['„example/mlx-4bit“ wurde entfernt.', 'Terminal geöffnet.', 'Terminal geöffnet.'], dashboard: [remove, remove, pull, pull, pull, back] });
+    assert.deepEqual(calls.filter((c) => c[0] === 'confirmModelRemove')[0], ['confirmModelRemove', 'example/mlx-4bit', 'huggingface']);
+    assert.deepEqual(calls.filter((c) => c[0] === 'host'),
+        [['host', 'remove-model', 'huggingface', 'example/mlx-4bit'], ['host', 'pull', 'magnitude'], ['host', 'pull', 'magnitude', 'example/tiny']]);
+    assert.equal(calls.find((c) => c[0] === 'info')[1], '„example/mlx-4bit“ wurde entfernt.');
+});
+
+test('Modelle der Runtimes: die Dialoge nennen Vorschläge mit Größe und wer das Modell sonst noch verliert', () => {
+    const host = HOST({ id: 'vllm', name: 'vLLM', suggestions: [{ name: 'example/nine-4bit', gb: 6, memory: 16 }] });
+    const out = JSON.parse(widgets(`
+        const ui = nativeUi({});
+        steps.push([FIRST, ' example/typed '], [FIRST + 1, 'egal'], [FIRST, '']);
+        const answers = [ui.askHostModel(${JSON.stringify(host)}), ui.askHostModel(${JSON.stringify(host)}), ui.askHostModel(${JSON.stringify(HOST())})];
+        ui.confirmModelRemove('example/mlx-4bit', 'huggingface');
+        ui.confirmModelRemove('tiny:latest');
+        return JSON.stringify({ answers, notes, offers });`, `
+        const steps = [], notes = [], offers = [];
+        function scriptedPresent(alert, built) {
+            notes.push(ObjC.unwrap(alert.informativeText));
+            if (!built || !built.field) return FIRST + 1;
+            offers.push(Number(built.field.numberOfItems));
+            const [response, text] = steps.shift();
+            built.field.stringValue = $(text);
+            return response;
+        }`));
+    assert.deepEqual([out.answers, out.offers], [['example/typed', null, ''], [1, 1, 0]]);
+    assert.match(out.notes[0], /^Zum Beispiel besitzer\/repo\.\n\n• example\/nine-4bit: 6,0 GB, ab 16 GB Arbeitsspeicher\n\nEin Terminal/);
+    assert.match(out.notes[2], /^Zum Beispiel besitzer\/repo\.\n\nEin Terminal/);
+    assert.match(out.notes[3], /MLX-LM, vLLM und alle anderen Programme/);
+    assert.doesNotMatch(out.notes[4], /MLX-LM/);
+});
+
+test('Modelle der Runtimes: das Backend reicht Ordner und Namen einzeln und geschützt weiter', () => {
+    const out = JSON.parse(jxa(`${library}
+function run() {
+    const commands = [];
+    const backend = makeBackend({ doShellScript: (command) => { commands.push(command); return ''; } }, '/usr/bin/python3', '/c/vibecode.py');
+    backend.host('pull', 'vllm', '');
+    backend.host('remove-model', 'huggingface', "x'; rm -rf ~; '");
+    return JSON.stringify(commands);
+}`));
+    assert.deepEqual(out, ["'/usr/bin/python3' '/c/vibecode.py' 'host-software' 'pull' 'vllm'",
+        "'/usr/bin/python3' '/c/vibecode.py' 'host-software' 'remove-model' 'huggingface' 'x'\\''; rm -rf ~; '\\'''"]);
 });
 
 // ------------------------------------------------------------------ Ollama-Modelle
