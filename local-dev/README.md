@@ -50,23 +50,41 @@ Kombination, mit Tabs getrennt: Anbieter-ID, Anbietername, Modell, lokal 1/0, CL
 installierte, erreichbare und zueinander passende Paare. Läuft schon ein anderes MLX-Modell, startet der Starter es mit dem
 gewählten neu (wie bei jedem Start). Die Speicherfreigabe (z. B. Chrome schließen) gilt auch hier.
 
-## Host-Software im Fenster
+## LLM-Runtime im Fenster
 
-**VibeCode-App → Local Dev → Host-Software** zeigt die Programme, die lokale Modelle ausführen: Magnitude und Ollama. **Installieren…**
+**VibeCode-App → Local Dev → LLM-Runtime** zeigt die Programme, die lokale Modelle ausführen. **Installieren…**
 nennt zuerst Quelle und Änderungen und öffnet dann ein Terminal. Danach steht der Anbieter in `local-ai.json`; deine Vorauswahl
 bleibt. Ist ein Programm schon da, fehlt aber in deiner Konfiguration, trägt **Eintragen** nur das Profil ein.
 
-| Host | Installation | Modelle |
-|------|--------------|---------|
-| Magnitude | offizieller Installer `https://magnitude.dev/install.sh` (ohne Administratorrechte, ab macOS 15, ergänzt den PATH in den Shell-Dateien) | **Modell laden…** zeigt im Terminal, was auf diesen Mac passt; jedes andere GGUF-Modell geht über `besitzer/repo:VARIANTE` |
-| Ollama | `brew install --cask ollama-app` (ohne Homebrew bleibt der Knopf „Webseite“) | siehe nächster Abschnitt |
+| Runtime | Installation | Modelle | CLIs |
+|---------|--------------|---------|------|
+| Magnitude | offizieller Installer `https://magnitude.dev/install.sh` (ohne Administratorrechte, ab macOS 15, ergänzt den PATH in den Shell-Dateien) | **Modell laden…** zeigt im Terminal, was auf diesen Mac passt; jedes andere GGUF-Modell geht über `besitzer/repo:VARIANTE` | OpenCode, Codex |
+| Ollama | `brew install --cask ollama-app` (ohne Homebrew bleibt der Knopf „Webseite“) | siehe nächster Abschnitt | OpenCode, Codex, Continue |
+| LM Studio | `brew install --cask lm-studio` | **Modell laden…** öffnet die Suche von `lms get`; Modelle aus der App erscheinen ebenfalls | OpenCode, Codex |
+| MLX-LM | `brew install --formula mlx-lm` | **Modell laden…** mit kurzer Vorschlagsliste, sonst jedes MLX-Modell als `besitzer/repo` von Hugging Face | OpenCode, Continue |
+| vLLM | offizieller Installer von [vllm-metal](https://github.com/vllm-project/vllm-metal) nach `~/.venv-vllm-metal` | wie MLX-LM, beide teilen sich `~/.cache/huggingface` | OpenCode, Codex |
 
 Magnitude läuft mit OpenCode und Codex über seine Responses-API. Fehlt das eingestellte Modell, lädt der Start es zuerst. Direkt nach
 dem Laden passt Magnitude ein Modell einmalig an den Mac an; das kann einige Minuten dauern. Ein Modell entfernen geht bei laufendem
 Dienst mit `magnitude models rm MODELL-ID`. `magnitude connections connect` ist nicht nötig: Es würde die globalen Konfigurationen von
 Codex und OpenCode ändern, der Launcher übergibt alles nur für die Sitzung.
 
-Der Katalog ist `hosts.json`, die Logik `hosts.py` (`list`, `check`, `install`, `add`, `models`, `pull`). Ein weiterer Host braucht einen
+LM Studio, MLX-LM und vLLM brauchen einen Mac mit Apple-Chip. Bei MLX-LM und vLLM lädt der Start ein fehlendes
+oder nur halb geladenes Modell zuerst; bei LM Studio lädst du es vorher mit **Modell laden…**.
+
+- **LM Studio:** Der Start lädt das Modell mit dem Kontext aus `model_limits` (32768) und gibt es am Ende wieder frei. Was du selbst im Fenster von
+  LM Studio geladen hast, bleibt. War LM Studio vorher zu, wird der Dienst am Ende beendet.
+- **vLLM:** Den Parser für Werkzeugaufrufe wählt der Launcher nach der Chat-Vorlage des Modells (geprüft mit Qwen 2.5, 3 und 3.5). Kennt er das
+  Format nicht, warnt er; dann trägst du `--tool-call-parser` unter `vllm` → `server_args` ein. Den Kontext bestimmt vLLM nach dem Speicher.
+- **MLX-LM** wechselt Modelle ohne Neustart und nutzt Port 8010, vLLM 8020. Das eigene `mlx`-Profil auf Port 8000 bleibt davon unberührt.
+
+**Entfernen…** nennt vorher, was gelöscht wird und was bleibt, und öffnet dann ein Terminal. Homebrew-Pakete entfernt Homebrew; Apps und
+Ordner, die nicht von Homebrew stammen, kommen in den Papierkorb. Ein noch laufendes Programm wird vorher beendet. Geladene Modelle, das
+Profil in `local-ai.json` und deine Kombinationen bleiben. Läuft gerade eine Local-Dev-Sitzung damit, beendest du sie zuerst. Was du auf
+eigenem Weg installiert hast (zum Beispiel aus dem Quellcode), entfernt VibeCode nicht, sondern nennt den Pfad.
+
+Der Katalog ist `hosts.json`, die Logik `hosts.py` (`list`, `check`, `install`, `check-remove`, `remove`, `add`, `models`, `pull`, für den
+Launcher auch `executable`, `serve` und `load`). Eine weitere Runtime braucht einen
 Eintrag dort und ein Profil mit derselben ID in `local-ai.example.json`.
 
 ## Modelle und Kombinationen im Fenster

@@ -27,10 +27,10 @@ Ein Doppelklick auf `VibeCode Workspace.command` öffnet die Übersicht auf **Wo
 
 | Reiter | Inhalt |
 |--------|--------|
-| **Workspaces** | Gespeicherte Workspaces starten und bearbeiten, Projekte spontan öffnen, Schreibtisch-Shortcuts, Agentenübersicht und Wachhalten. |
+| **Workspaces** | Gespeicherte Workspaces starten und bearbeiten, Projekte spontan öffnen, Schreibtisch-Shortcuts, Autocontinue und Wachhalten. |
 | **Projekte** | Lokale und entfernte Suchordner mit den gefundenen Repository-Zahlen sowie Terminal- und Browser-Presets. |
 | **Remote** | Tailscale, Verbindungen von diesem Mac zu anderen Macs und Servern (mit der Einrichtung) und der Zugriff auf diesen Mac (Freigaben, Einladungen). |
-| **Local Dev** | Magnitude oder Ollama installieren, Anbieter, Modell und CLI als Vorauswahl festlegen, Modelle laden, Kombinationen aus Modell und CLI speichern oder Local Dev öffnen. |
+| **Local Dev** | LLM-Runtimes (Magnitude, Ollama, LM Studio, MLX-LM, vLLM) installieren und entfernen, Anbieter, Modell und CLI als Vorauswahl festlegen, Modelle laden, Kombinationen aus Modell und CLI speichern oder Local Dev öffnen. |
 
 Der Punkt vor einer Zeile zeigt den Zustand: grün = eingerichtet und in Ordnung, orange = braucht Aufmerksamkeit
 (z. B. keine Projekte gefunden), grau = aus oder nicht eingerichtet. **Öffnen** und **Verbinden** starten das Ziel im
@@ -360,15 +360,10 @@ Sekunden den Status der Verbindung, der Geräte und der Handy-Übersicht. Es gen
 Meldet `join` „nicht erreichbar … nodename nor servname“, wird der Name nicht gefunden (anderes Netz, kein Tailscale): dann den
 Tailscale-Host oder die IP-Adresse des Remote-Macs nehmen (`ipconfig getifaddr en0`, bei WLAN `en1`).
 
-### Agenten-Überblick
+### Autocontinue
 
-Der Bereich **Agenten** zeigt in einer Zeile, was Claude Code und Codex gerade tun, zum Beispiel „1 arbeitet · 2 warten auf dich“.
-**Agenten…** öffnet die Liste mit Zustand, Projekt, Agent, Branch und Alter.
+Im Tab **Workspaces** schaltest du ein, dass Claude Code und Codex nach einem Nutzungslimit von selbst weitermachen.
 
-- **Woher das kommt:** aus den Verlaufsdateien der Agenten (`~/.claude/projects`, `~/.codex/sessions`, plus `$CODEX_HOME` und
-  `$CLAUDE_CONFIG_DIR`; mit `VIBECODE_CLAUDE_PROJECTS` / `VIBECODE_CODEX_SESSIONS` ersetzbar). Gelesen wird nur das Ende jeder Datei
-  der letzten 3 Stunden, ausgegeben werden nur Agent, Ordner, Branch, Zustand und Alter, **nie Nachrichtentext**. Der Überblick ändert
-  nichts an deinen Agenten (keine Hooks, keine Einstellungen); nur der Schalter unten schreibt auf Klick eine Einstellung.
 - **Claude Code: nach dem Limit selbst weitermachen.** Die Zeile schaltet Claude Codes eigene Einstellung `autoContinueAtUsageLimit`
   in `~/.claude/settings.json` (oder unter `$CLAUDE_CONFIG_DIR`). Ist sie an, wartet Claude Code bei einem claude.ai-Nutzungslimit im offenen
   Fenster und macht nach dem Reset selbst weiter (ab Claude Code 2.1.234, nur mit claude.ai-Anmeldung; Standard: an). **Ausschalten** schreibt
@@ -384,14 +379,6 @@ Der Bereich **Agenten** zeigt in einer Zeile, was Claude Code und Codex gerade t
   Turn nach dem Limit (du hast weitergetippt) bricht das Warten ab; höchstens drei Fortsetzungen in Folge. Gilt für Terminals, die nach
   dem Einschalten starten, nicht auf SSH-Hosts. Kommandozeile: `vibecode settings codex-auto-resume on|off` und
   `vibecode settings codex-auto-resume-weekly on|off`. Noch nicht an einem echten Limit erprobt.
-- **Zustände (geschätzt):** ● arbeitet · ○ fertig, wartet auf dich · ◐ ein Befehl läuft oder wartet auf Freigabe · ◌ unklar, seit
-  längerem still. Es ist ein Schnappschuss, kein Live-Monitor: **Aktualisieren** liest neu.
-- **Nur deine Projekte:** angezeigt werden Sitzungen, deren Ordner in einem bekannten Projekt liegt (der längste passende Pfad gewinnt).
-  Scratch-Ordner und Sitzungen der Desktop-Apps bleiben draußen.
-- **Der andere Mac:** **Auf <Mac> prüfen** startet per SSH (ohne Passwortabfrage, mit Zeitlimit) dasselbe Skript dort und zeigt die Sitzungen
-  des Remote-Macs, also die Agenten, die du von hier aus gestartet hast. Das passiert **nur auf diesen Klick**; die Übersicht fragt nie
-  einen anderen Mac. Dort muss `python3` vorhanden sein (auf einem Mac: die Command Line Tools), sonst sagt die Meldung es.
-- Im Terminal: `./VibeCode\ Workspace.command agents local|remote` (JSON).
 
 Auch ohne Fenster:
 
@@ -456,7 +443,7 @@ Modulordner, verschwinden seine Einträge; ein neues Modul braucht nur einen Ord
 
 | Feature | Beschreibung |
 |---------|-------------|
-| **Providerprofile** | MLX, Ollama, Magnitude und eigene kompatible APIs |
+| **Providerprofile** | MLX, Ollama, Magnitude, LM Studio, MLX-LM, vLLM und eigene kompatible APIs |
 | **Freie Modellwahl** | Spark, Gemma, Qwen oder andere Backend-Modelle |
 | **Frameworkprofile** | OpenCode, Codex, Claude Code und eigene Clients |
 | **Sitzungsisolation** | Keine Änderung globaler Logins oder Abo-Konfigurationen |
@@ -563,7 +550,8 @@ Lokale Projekte einer Auswahl öffnen zusammen in einem lokalen Fenster; Remote-
 
 **Den anderen Mac aus einem SSH-Fenster steuern.** Ein SSH-Fenster auf einem Mac (z. B. dem Studio) bekommt wie ein lokales Fenster das Terminal
 **„VibeCode · Wachhalten“**, es läuft aber **auf dem Host** und wirkt darum auf dessen Wachhalten, Local AI und Codex-App, nicht auf deinen Laptop.
-Es zeigt oben den Namen des Hosts und hat **1** Wachhalten, **2** Local AI, **m** Mobil, **t** Timer und die Agenten dieses Fensters.
+Es zeigt oben den Namen des Hosts und hat **1** Wachhalten, **2** Local AI, **m** Mobil, **t** Timer und die Agenten dieses Fensters
+(geschätzt aus dem Ende der Verlaufsdateien von Claude Code und Codex, nie mit Nachrichtentext).
 Tailscale (**3**), SSH (**s**) und Freigabe (**4**) gibt es dort bewusst nicht: sie würden die Verbindung trennen, über die du gerade arbeitest.
 Wachhalten **aus** und jeder Timer, der es ausschaltet, fragen vorher nach, weil der Host dann einschlafen und das Fenster trennen kann. **2** startet Local Dev bei ausgeschaltetem Local AI
 **in diesem Terminal**, mit der Vorauswahl des Hosts (Local Dev → Einstellen… dort) und dem ersten Projekt des Fensters, ohne Rückfragen: die
@@ -721,15 +709,16 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
 | Datei | Zweck |
 |-------|-------|
 | `local-ai.json` | Persönliche Auswahl von Provider, Modell und Framework |
-| `local-ai.example.json` | Versionierte Vorlage mit MLX-, Ollama-, Magnitude- und Frameworkprofilen |
+| `local-ai.example.json` | Versionierte Vorlage mit den Profilen aller Anbieter und Frameworks |
 
 **Usage:**
 - **VibeCode-App → Local Dev → Starten** zeigt den Verfügbarkeitsbaum und die Auswahl für Repository, Hosting, Modell und kompatible CLI.
   Läuft eine Local-Dev-Sitzung, zeigt die Übersicht das aktive Modell und der Knopf heißt **Stoppen**.
   Bei nur einem installierten Ollama-Modell wählt VibeCode es automatisch. Für eine schnellere erste Antwort überspringt
   OpenCode mit Ollama den automatischen Chattitel und die globalen Skills aus `~/.agents` und `~/.claude`.
-- **Host-Software:** Der Reiter **Local Dev** zeigt Magnitude und Ollama. **Installieren…** nennt Quelle und Änderungen, fragt und öffnet
-  ein Terminal; danach steht der Anbieter in Local Dev. Bei Magnitude zeigt **Modell laden…** im Terminal, was auf diesen Mac passt.
+- **LLM-Runtime:** Der Reiter **Local Dev** zeigt Magnitude, Ollama, LM Studio, MLX-LM und vLLM. **Installieren…** und **Entfernen…** nennen
+  vorher, was sich ändert, fragen und öffnen ein Terminal. Nach dem Installieren steht der Anbieter in Local Dev; beim Entfernen bleiben
+  geladene Modelle. **Modell laden…** zeigt im Terminal Vorschläge oder nimmt einen Namen von Hugging Face.
 - **Ollama-Modelle:** Der Reiter **Local Dev** listet die geladenen Modelle mit Größe (aus den Manifesten unter `~/.ollama/models`,
   ohne Ollama aufzurufen) und darunter, was **noch nicht geladen** ist: das in Local Dev eingestellte Modell und eine kurze
   Vorschlagsliste (`local-dev/ollama-suggestions.json`). Eine Bibliotheks-Abfrage gibt es nicht; jedes andere Modell lädst du mit
@@ -739,9 +728,9 @@ Tailscale-Host aus (Name oder 100.x-Adresse); von Hand: `workspace remote ssh se
 - **Kombinationen:** **Kombination anlegen…** speichert ein Paar aus Modell und CLI (aus derselben Liste wie **Einstellen…**, also nur
   zueinander passende) in `~/.config/vibecode-workspace/local-combos.json`. Ein noch nicht geladenes Ollama-Modell zeigt die Zeile
   vorher in Orange; es würde beim ersten Start geladen. Der Preset-Editor unter **Projekte** bietet die Kombinationen als Terminal an.
-- Unter **VibeCode-App → Local Dev → Einstellen…** kannst du Anbieter (MLX, Ollama oder Magnitude), Modell und CLI (OpenCode, Codex, Claude)
+- Unter **VibeCode-App → Local Dev → Einstellen…** kannst du Anbieter (MLX oder eine LLM-Runtime), Modell und CLI (OpenCode, Codex, Claude)
   in einem Auswahlmenü festlegen. Das ist die Vorauswahl beim Start von Local Dev (sie landet in `local-ai.json`, die Statuszeile zeigt
-  sie sofort). Das Menü zeigt bei Ollama und Magnitude nur geladene Modelle. Anbieter und CLIs kannst du schon vor der Installation
+  sie sofort). Das Menü zeigt bei den LLM-Runtimes nur geladene Modelle. Anbieter und CLIs kannst du schon vor der Installation
   auswählen (Hinweis „Anbieter fehlt“ oder „CLI fehlt“). Ein unpassendes Paar (z. B. Codex mit MLX)
   gibt es dort nicht, und das Modul lehnt es auch beim Speichern ab. Für einen einzelnen Workspace wählst du Local Dev stattdessen im
   Dialog des Workspaces (dort nur, was sich jetzt starten lässt). Im Terminal: `./VibeCode\ Workspace.command local --set-default ANBIETER MODELL CLI`.
@@ -851,7 +840,7 @@ vibecode-workspace/
 
 ### Local Dev
 - Zsh, `curl` und `jq`
-- Das Programm des gewählten Providerprofils, z. B. MLX-LM, Ollama oder Magnitude
+- Das Programm des gewählten Providerprofils, z. B. Ollama, LM Studio oder vLLM
 - Der gewählte Terminal-Client, z. B. `opencode`, `codex` oder `claude`
 
 ---
@@ -907,7 +896,7 @@ vibecode-workspace/
   oder Tailscale läuft
 
 ### Local Dev
-- **Ollama oder Magnitude nicht installiert:** **VibeCode-App → Local Dev → Host-Software**
+- **Ollama oder eine andere LLM-Runtime nicht installiert:** **VibeCode-App → Local Dev → LLM-Runtime**
 - **Modell lädt nicht:** `ollama pull modellname` manuell ausführen
 - **OpenCode nicht gefunden:** App in `/Applications` installieren
 
