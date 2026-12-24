@@ -35,7 +35,7 @@ async function activateWindow({ workspaceFile, trusted = true, folderExists = tr
         setInterval: (callback, ms) => { timers.push({ callback, ms, cleared: false }); return timers.length - 1; },
         clearInterval: (id) => { if (timers[id]) timers[id].cleared = true; },
         process: { pid: 4242, env: { VIBECODE_REMOTE_DIR: base, VIBECODE_WINDOWS_DIR: path.join(base, 'windows') } },
-        require: (name) => name === './sidebar-settings' ? { registerSettings() {} } : modules[name],
+        require: (name) => ['./sidebar-settings', './dictation'].includes(name) ? { registerSettings() {}, registerDictation() {} } : modules[name],
     };
     vm.runInNewContext(source, sandbox);
     const context = { subscriptions: [], workspaceState: { get() {}, update: async () => {} } };

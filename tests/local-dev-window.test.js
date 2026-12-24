@@ -60,7 +60,7 @@ async function openWindow({ workspaceFile = vibe, remote = false, trusted = true
         setInterval: (callback, ms) => { timers.push({ callback, ms, cleared: false }); return timers.length - 1; },
         clearInterval: (id) => { if (timers[id]) timers[id].cleared = true; },
         process: { pid: 4343, env: { VIBECODE_WINDOWS_DIR: windows, VIBECODE_REMOTE_DIR: path.join(base, 'remote') } },
-        require: (name) => name === './sidebar-settings' ? { registerSettings() {} } : modules[name],
+        require: (name) => ['./sidebar-settings', './dictation'].includes(name) ? { registerSettings() {}, registerDictation() {} } : modules[name],
     };
     vm.runInNewContext(source, sandbox);
     const context = { subscriptions: [], workspaceState: { get() {}, update: async () => {} } };

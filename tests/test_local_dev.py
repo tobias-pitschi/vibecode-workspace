@@ -752,7 +752,7 @@ MISSING, LOADED = {missing!r}, {str(loaded)!r}
 open({str(log)!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        data = [{{"id": MISSING, "context_length": 65536}}] if os.path.exists(LOADED) else []
+        data = [{{"id": MISSING, "context_length": 1048576}}] if os.path.exists(LOADED) else []
         body = json.dumps({{"data": data}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -778,7 +778,8 @@ else:
             config = directory / "local-ai.json"
             config.write_text(json.dumps(data))
             environment = {"HOME": str(home), "LOCAL_DEV_PROVIDER": "magnitude", "LOCAL_DEV_MODEL": missing, "LOCAL_DEV_FRAMEWORK": "codex",
-                           "LOCAL_DEV_REPOSITORY_PATH": temp, "LOCAL_DEV_OSASCRIPT_BIN": "/definitely/missing/osascript"}
+                           "LOCAL_DEV_REPOSITORY_PATH": temp, "LOCAL_DEV_OSASCRIPT_BIN": "/definitely/missing/osascript",
+                           "LOCAL_DEV_MEMORY_BYTES": str(32 * 1024 ** 3)}
             try:
                 options = self.run_launcher(config, "--options", extra_environment=environment)
                 self.assertEqual({line.split("\t")[2] for line in options.stdout.splitlines()}, {here}, options.stderr)
@@ -787,16 +788,70 @@ else:
                 started = self.run_launcher(config, "--start", extra_environment=environment)
                 self.assertEqual(started.returncode, 0, started.stderr)
                 self.assertIn(f"--model {missing}", started.stdout)
-                self.assertIn("model_context_window=65536", started.stdout)                     # aus /models, nicht konfiguriert
+                # /models nennt das Modellmaximum; das Limit richtet sich nach dem Arbeitsspeicher, damit Codex rechtzeitig kompaktiert
+                self.assertIn("model_context_window=40960", started.stdout)
+                self.assertIn("model_auto_compact_token_limit=32768", started.stdout)
                 self.assertIn(f"models pull {missing} --json", log.read_text())
 
                 log.unlink()
                 again = self.run_launcher(config, "--start", extra_environment=environment)
                 self.assertEqual(again.returncode, 0, again.stderr)
                 self.assertFalse(log.exists())                                                  # laeuft und Modell da: weder serve noch pull
+
+                small = self.run_launcher(config, "--start", extra_environment=dict(environment, LOCAL_DEV_MEMORY_BYTES=str(8 * 1024 ** 3)))
+                self.assertIn("model_context_window=32768", small.stdout, small.stderr)         # Untergrenze
+                data["providers"]["magnitude"]["model_limits"] = {"context": 100000}
+                config.write_text(json.dumps(data))
+                explicit = self.run_launcher(config, "--start", extra_environment=environment)
+                self.assertIn("model_context_window=100000", explicit.stdout, explicit.stderr)  # ein gesetzter Wert gewinnt
             finally:
                 stopped = self.run_launcher(config, "--stop", extra_environment=environment)
             self.assertIn("wurde gestoppt", stopped.stdout)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_start_shows_memory_and_closes_the_chosen_app_until_the_stop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            config, data, environment, pid_file = self.ollama_start_fixture(directory)
+            data["memory_management"] = {"enabled": True, "close_apps_on_start": [], "restore_apps_on_stop": True}
+            config.write_text(json.dumps(data))
+            calls, closed, opened = directory / "memory.txt", directory / "closed", directory / "opened.txt"
+            tools = directory / ".local/bin"                                                    # der Launcher sucht zuerst unter HOME
+            tools.mkdir(parents=True)
+            # memory.py antwortet hier fest: erst eine App, beim zweiten Fragen "Weiter".
+            (tools / "python3").write_text(f"""#!/bin/sh
+case "$1" in */memory.py) ;; *) exec "{sys.executable}" "$@" ;; esac
+echo "$*" >> "{calls}"
+[ -e "{closed}" ] || printf 'app\\tDemo App\\nagain\\n'
+""")
+            fake_osascript, fake_open = directory / "fake-osascript", directory / "fake-open"
+            fake_osascript.write_text(f"""#!/bin/sh
+script=$(cat)
+case "$*" in *snapshot*) echo '[]'; exit ;; esac
+case "$script" in
+  *quit-requested*) touch "{closed}"; echo quit-requested ;;
+  *) [ -e "{closed}" ] && echo stopped || echo running ;;
+esac
+""")
+            fake_open.write_text(f'#!/bin/sh\necho "$*" >> "{opened}"\n')
+            for tool in (tools / "python3", fake_osascript, fake_open):
+                tool.chmod(0o755)
+            environment = dict(environment, LOCAL_DEV_OSASCRIPT_BIN=str(fake_osascript), LOCAL_DEV_OPEN_BIN=str(fake_open),
+                               LOCAL_DEV_MANAGE_APPS="1", LOCAL_DEV_OPEN_IN="terminal", HOME=str(directory))
+            try:
+                started = self.run_launcher(config, "start", extra_environment=environment)
+                self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+                self.assertIn("Demo App wurde fuer mehr freien Arbeitsspeicher geschlossen", started.stdout)
+                first, second = calls.read_text().splitlines()                                  # nach dem Beenden noch einmal mit neuen Werten
+                self.assertIn("offer --provider ollama --model", first)
+                self.assertRegex(first, r"--limit \d+ --token-bytes \d+")
+                self.assertRegex(first, r"--server \d+")
+                self.assertFalse(opened.exists())
+                stopped = self.run_launcher(config, "--stop", extra_environment=environment)
+                self.assertIn("Demo App wurde wieder geoeffnet", stopped.stdout, stopped.stderr)
+                self.assertIn("-a Demo App", opened.read_text())
+            finally:
+                self.stop_started_server(pid_file)
 
     def runtime_fixture(self, directory: Path, provider: str, model: str):
         """Example profile of one runtime on a free port, `echo` as Codex, and no real program of this Mac in sight."""

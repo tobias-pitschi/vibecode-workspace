@@ -189,8 +189,20 @@ auch während die Vorschau offen ist. VS Code merkt sich die Wahl:
 **Agenten** beziehungsweise dieselbe Tastenkombination stellt das Terminal-Layout wieder her. Laufende Terminals und der Browser-Tab
 bleiben erhalten. Mit **URL** änderst du die Adresse oder lädst die Vorschau neu. In SSH-Workspaces leitet VS Code den Port des Remote-Hosts weiter.
 
-**VibeCode in der Seitenleiste.** Das Raketen-Symbol in der Aktivitätsleiste von VS Code öffnet zwei Bereiche. **Aktionen** enthält Vorschau,
-Ansicht, Adresse und Handy als Knöpfe (nur in Fenstern, die du über VibeCode startest). **Einstellungen** gibt es in jedem Fenster:
+**In jede CLI diktieren.** `⌘⌥A` oder **Diktat** unten rechts startet die Aufnahme, noch einmal drücken beendet sie. Der Text steht dann im
+Prompt, abgeschickt wird er erst mit Enter. Das geht in jedem VS-Code-Fenster und für alle CLIs gleich:
+
+- Tippst du gerade in einem Terminal, landet der Text genau dort.
+- Von überall sonst (Datei, Seitenleiste, Vorschau) sucht VibeCode die zuletzt benutzte CLI, zum Beispiel Claude Code, Codex, Antigravity,
+  Gemini oder OpenCode. Dev-Server und leere Shells werden übersprungen. In SSH-Workspaces entscheidet der Name des Terminals.
+
+Die Erkennung macht VS Code selbst, in der Standardeinstellung (`dictation.model`) direkt auf dem Mac, ohne dass Ton ihn verlässt. Beim ersten Mal lädt VS Code dafür ein Sprachmodell (rund
+760 MB) und macOS fragt nach dem Mikrofon. Satzzeichen lässt VS Code im Terminal weg. Diktiert wird in der Sprache des Macs, ändern kannst
+du sie mit der Einstellung `agents.voice.language`. Bist du in VS Code bei Copilot angemeldet, schickt VS Code den fertigen Text zum Glätten
+an ein Sprachmodell. Das schaltest du mit `dictation.experimental.llmCleanup` aus.
+
+**VibeCode in der Seitenleiste.** Das Raketen-Symbol in der Aktivitätsleiste von VS Code öffnet zwei Bereiche. **Aktionen** enthält das Diktat und,
+in Fenstern, die du über VibeCode startest, Vorschau, Ansicht, Adresse und Handy als Knöpfe. **Einstellungen** gibt es in jedem Fenster:
 
 - **Dieser Mac:** Kästchen für Mac wach halten, Weitermachen nach dem Limit (Claude Code, Codex) und die Freigabe aller Workspaces. Es sind
   dieselben Schalter wie in der VibeCode-App, auch in einem SSH-Fenster gelten sie für den Mac, an dem du sitzt.

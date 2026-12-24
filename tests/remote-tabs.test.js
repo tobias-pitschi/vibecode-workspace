@@ -42,7 +42,7 @@ async function preview({ remote = true, urls, forwardError, responseDelay = 0, d
         return new EventEmitter();
     } };
     const sandbox = { module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : name === './sidebar-settings' ? { registerSettings() {} } : client };
+        require: name => name === 'vscode' ? vscode : ['./sidebar-settings', './dictation'].includes(name) ? { registerSettings() {}, registerDictation() {} } : client };
     vm.runInNewContext(source, sandbox);
     await sandbox.module.exports.activate({ subscriptions: [] });
     if (dispose) panels.forEach(panel => panel.dispose());
@@ -116,7 +116,10 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
         if (id === 'vscode.getEditorLayout' && narrow && editor.layout.groups.length === 4) {
             return { orientation: 0, groups: [220, 220, 220, 422].map(size => ({ size })) };
         }
-        if (id === 'vscode.getEditorLayout') return grid ? editor.layout : { orientation: 0, groups: [{ size: editor.width }] };
+        // VS Code nimmt Anteile an, liefert aber immer Pixel.
+        if (id === 'vscode.getEditorLayout') return grid
+            ? { ...editor.layout, groups: editor.layout.groups.map(group => group.size <= 1 ? { ...group, size: group.size * 1200 } : group) }
+            : { orientation: 0, groups: [{ size: editor.width }] };
         if (id === 'vscode.setEditorLayout') { editor.layout = value; editor.layouts.push(value); }
     };
     const vscode = {
@@ -209,7 +212,7 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
         return new EventEmitter();
     } };
     const sandbox = { module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : name === './mobile-preview' ? mobile : name === './sidebar-settings' ? { registerSettings() {} } : client };
+        require: name => name === 'vscode' ? vscode : name === './mobile-preview' ? mobile : ['./sidebar-settings', './dictation'].includes(name) ? { registerSettings() {}, registerDictation() {} } : client };
     vm.runInNewContext(`${source}\nmodule.exports = { rememberTab, registerPreviewSwitcher, deactivate };`, sandbox);
     const existing = new Map();
     if (presetUrl) sandbox.module.exports.rememberTab(existing, presetUrl);
@@ -217,7 +220,7 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
     const switcher = sandbox.module.exports.registerPreviewSwitcher({ subscriptions: [], workspaceState }, existing, async () => {});
     actions.length = 0;
     return { actions, panels, buttons, answers, forwarded, editor, groups, row,
-        restoreLayout: switcher.restoreLayout,
+        restoreLayout: switcher.restoreLayout, keepSplit: switcher.keepSplit, uncoverTerminals: switcher.uncoverTerminals,
         tabs: () => groups.map(group => group.tabs.map(tab => tab.label.replace('Example · ', ''))),
         focused: () => groups.find(group => group.isActive)?.activeTab.label,
         mode: () => handlers.get('vibecodeWorkspace.togglePreviewMode')(),
@@ -299,6 +302,22 @@ test('split preview keeps every agent on the left and gives the right half to on
     assert.equal(app.panels.length, 1, 'the browser stays alive between the views');
 });
 
+test('dictation uncovers agents behind a full-size preview and leaves the split view alone', async () => {
+    const app = previewSwitch({ agents: 2 });
+    await app.uncoverTerminals();
+    assert.deepEqual(app.actions, [], 'nothing is covered yet');
+    app.answers.push('5173');
+    await app.toggle();
+    await app.uncoverTerminals();
+    assert.match(app.buttons[0].text, /Vorschau/);
+    await app.mode();
+    await app.toggle();
+    app.actions.length = 0;
+    await app.uncoverTerminals();
+    assert.deepEqual(app.actions, []);
+    assert.match(app.buttons[0].text, /Agenten/);
+});
+
 test('agents are stacked only where VS Code cannot fit them side by side into the left half', async () => {
     const app = previewSwitch({ agents: 3, mode: 'split', narrow: true });
     app.answers.push('5173');
@@ -308,6 +327,28 @@ test('agents are stacked only where VS Code cannot fit them side by side into th
     assert.deepEqual(app.tabs(), [['Agent 1'], ['Agent 2'], ['Agent 3'], ['localhost:5173']]);
     await app.toggle();
     assert.deepEqual(plain(app.editor.layout), app.row);
+});
+
+test('a pane VS Code expands on focus returns to 50/50, widths dragged by hand stay', async () => {
+    const app = previewSwitch({ agents: 3, mode: 'split' });
+    const focusWith = async groups => {
+        app.editor.layout = { orientation: 0, groups };
+        app.editor.layouts.length = app.actions.length = 0;
+        await app.keepSplit();
+        return plain(app.editor.layouts).map(layout => layout.groups.map(group => group.size));
+    };
+    const sizes = (...values) => values.map(size => ({ size }));
+    assert.deepEqual(await focusWith(sizes(610, 220, 220)), [], 'without a preview the grid is balanced elsewhere');
+    app.editor.layout = app.row;
+    app.answers.push('5173');
+    await app.toggle();
+    assert.deepEqual(await focusWith(sizes(220, 610, 220, 220)), [[220, 220, 220, 610]]);
+    assert.deepEqual(await focusWith(sizes(1240, 220, 220, 220)), [[316, 316, 316, 952]]);
+    assert.deepEqual(await focusWith(sizes(220, 220, 220, 610)), []);
+    assert.deepEqual(await focusWith(sizes(400, 300, 220, 350)), []);
+    const stack = [{ size: 980, groups: sizes(691, 70, 70) }, { size: 220 }];
+    assert.deepEqual(await focusWith(stack), []);
+    assert.deepEqual(app.actions, ['vscode.getEditorLayout', 'workbench.action.evenEditorWidths'], 'one column of agents needs no new layout');
 });
 
 test('several projects keep their rows beside the preview', async () => {

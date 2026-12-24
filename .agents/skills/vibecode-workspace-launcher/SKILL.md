@@ -169,7 +169,7 @@ every 15 s, only for windows whose `workspaceFile` has a `.vibe-workspaces` path
 opens a local `…-SSH-<host>.code-workspace` with `remoteAuthority`, and VS Code may hand its address over with the remote scheme; **which one
 it really is was not verified**, if SSH windows never report, Tailscale simply stays on) and only while that folder exists (the extension never
 creates it). `deactivate()` and the disposable remove the file. Bump the version in **both** `package.json` and `extension.vsixmanifest`
-(0.0.7 now), or the forced install keeps the old code. A VS Code that is already running keeps the old extension until ⌘Q; the watcher is
+or the forced install keeps the old code. A VS Code that is already running keeps the old extension until ⌘Q; the watcher is
 fail-safe for that (no heartbeat = Tailscale is never disconnected). Tests: `tests/tailscale-heartbeat.test.js` (mocked `vscode`, fake `setInterval`).
 
 **The sidebar view "Einstellungen"** (since 0.0.17, `sidebar-settings.js`) never stores app settings itself: it reads `vibecode settings show` and
@@ -196,6 +196,22 @@ buttons in `package.json`, no data provider (VS Code 1.151 shows the welcome con
 VibeCode windows only the two terminal commands are registered, any other button would fail there. A new command needs a button too, the packaging test in
 `tests/terminal-order.test.js` compares both lists. `displayName` may change, **never `name` or `publisher`**: a new ID installs a second extension.
 
+**One dictation key for every CLI** (since 0.0.18, `dictation.js`, `⌘⌥A`, in every window). The extension only picks the terminal; recording and typing are
+VS Code's own `workbench.action.terminal.startVoice`. Verified live in VS Code 1.151 (local window only, SSH was not tried):
+
+- The same command **toggles**: a second call stops and types the text, without Enter. It always uses the *active* terminal, and changing the active terminal
+  discards a running dictation (read in its source). That is why a terminal dictated into on purpose stays a target even if its CLI is unknown.
+- With the focus in a terminal that terminal wins (`args: true` from the `terminalFocus` keybinding). Otherwise the most recently used terminal with a
+  CLI among its processes (`ps`); in SSH windows only the terminal name after ` · ` is available. New CLIs go into `CLIS`.
+- `agents.voice.language` = `auto` means VS Code's **display** language, so German speech into an English VS Code was transcribed as `en-US`. The extension
+  sets it from `AppleLanguages` once, only while the user has no value. It is application-scoped: a workspace file cannot set it.
+- `terminal.show()` alone does not focus an editor terminal; `workbench.action.terminal.focus` after it does.
+- VS Code strips punctuation in terminals and lowercases the first letter. Nothing in the extension API can change that.
+- Live test without a microphone: separate `--user-data-dir`, `--remote-debugging-port`, real key events over CDP, and `getUserMedia` replaced in the page by a
+  `say -o` file (Chromium's fake audio file stays silent, its sandbox cannot read it). `open -g` does **not** keep that window from taking the keyboard once,
+  and the user types into it. Start with `--inspect-brk`, and at the first `Debugger.paused` (not earlier) call `app.setActivationPolicy('prohibited')`, replace
+  `BrowserWindow.prototype.show`/`focus` and set opacity 0. Kill the instance if that did not report success.
+
 **The preview has two views** (since 0.0.13, user setting `vibecodeWorkspace.previewMode`: `full` or `split`). Verified live in VS Code 1.151:
 
 - Terminal editor groups are **locked**, so a new webview opens its **own group** beside them. `splitEditor()` first moves the preview into an
@@ -203,6 +219,11 @@ VibeCode windows only the two terminal commands are registered, any other button
 - A single row of agents stays a row (since 0.0.15): the preview is one more top-level column. Nesting the row would **stack** it, because VS Code
   alternates the orientation per level and drops nested levels with one child. Only if the 220 px minimum per group leaves the preview clearly
   less than half does `splitEditor()` nest and thus stack. Two layouts in a row leave groups at their minimum size (seen live: 862/220), hence `evenEditorWidths`.
+- **A click may blow up one pane** (fixed in 0.0.19): when a group at exactly its minimum width *or* height becomes active, VS Code expands it and shrinks
+  all others to their minimum, the preview included. Agents sharing half a window often sit at 220 px, and giving the focus back after opening
+  triggers it too. `keepSplit()` halves again on every focus change, but only while the preview is at its minimum; otherwise widths dragged by hand stay.
+- Pass `setEditorLayout` **real pixels** whenever a group may hit its minimum. With fractions VS Code first builds the grid 1 px wide, clamps every group
+  to its minimum and hands the rest to the *active* group, so the call looks like it did nothing.
 - `vscode.setEditorLayout` with fewer groups than exist **merges** the surplus, i.e. it stacks agents into one tab bar. `leaveSplit()` only
   restores the saved layout when the number of agent groups is unchanged.
 - Moving a webview with `reveal()` **unpins** its tab (italic title). Files opened from the Explorer land in the only unlocked group, i.e. beside the

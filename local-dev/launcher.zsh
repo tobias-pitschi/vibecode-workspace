@@ -54,6 +54,7 @@ CHOSEN_MEMORY_SETTINGS=""
 HARDWARE_PROFILE=""
 HARDWARE_NAME=""
 START_IN_PROGRESS=false
+OFFER_FREE_MEMORY=false
 
 UI_WIDTH=76
 C_RESET=""
@@ -308,7 +309,7 @@ system_memory_bytes() {
 # Fehlen dem Modell die KV-Kopf-Angaben, gilt vorsichtig ein GQA-Verhaeltnis von 4:1. Ausgabe = Kontext/8 in 1024-Schritten, 1024..8192.
 derive_ollama_limit() {
     local field="$1"
-    [[ "$SOURCE_TYPE" == ollama && ( "$field" == context || "$field" == output ) ]] || return 1
+    [[ "$SOURCE_TYPE" == ollama && ( "$field" == context || "$field" == output || "$field" == token_bytes ) ]] || return 1
     local memory="$(system_memory_bytes 2>/dev/null || true)"
     [[ -n "$memory" ]] || return 1
     local root="http://${HOST}:${PORT}" show tags ps
@@ -330,7 +331,7 @@ derive_ollama_limit() {
         (if $layers and $kvHeads and ($keyLength or ($embed and $heads)) then $layers * $kvHeads * ($keyLength // ($embed / $heads)) * 2 * $kvBytes
          elif $layers and $embed then $layers * $embed * 2 * $kvBytes / 4
          else null end) as $perToken |
-        if $perToken == null then empty else
+        if $perToken == null then empty elif $field == "token_bytes" then ($perToken | floor) else
             (((($memory * $fraction - $size) / $perToken / 1024) | floor) * 1024) as $budget |
             ([$budget, $maximum, $served] | map(select(. != null)) | min | [., 4096] | max) as $context |
             if $field == "context" then $context
@@ -1051,6 +1052,13 @@ _suspend_configured_apps() {
     [[ "$("$JQ_BIN" -r 'if .memory_management.enabled == null then true else .memory_management.enabled end' "$CONFIG_FILE")" == "true" ]] || return 0
     local -a app_names
     app_names=("${(@f)$("$JQ_BIN" -r '.memory_management.close_apps_on_start[]? // empty' "$CONFIG_FILE")}")
+    _suspend_apps "${app_names[@]}"
+}
+
+# Schliesst diese Apps und merkt sie zum Wiederoeffnen nach dem Stoppen vor.
+_suspend_apps() {
+    local -a app_names
+    app_names=("$@")
     (( ${#app_names} > 0 )) || return 0
 
     if ! app_control_available; then
@@ -1197,6 +1205,34 @@ suspend_configured_apps() {
 
 restore_suspended_apps() {
     with_apps_lock _restore_suspended_apps
+}
+
+# Zeigt vor dem Laden des Modells, was noch Speicher belegt und welcher Kontext damit bleibt, und beendet, was man auswaehlt.
+# Fragt nach jeder Auswahl mit neuen Werten erneut, bis "Weiter" kommt. Nur beim interaktiven Start, nur macOS.
+offer_to_free_memory() {
+    [[ "$OFFER_FREE_MEMORY" == true && "$APP_MANAGEMENT_ENABLED" != "0" && "$OSTYPE" == darwin* ]] || return 0
+    local -a options app_names
+    options=(--provider "$ACTIVE_SOURCE" --model "$MODEL")
+    app_control_available && options+=(--dialog "$OSASCRIPT_BIN")
+    local limit="$(effective_model_limit context 2>/dev/null || true)" token_bytes=""
+    [[ "$limit" == <-> ]] && options+=(--limit "$limit")
+    if [[ "$SOURCE_TYPE" == ollama ]]; then token_bytes="$(derive_ollama_limit token_bytes 2>/dev/null || true)"
+    else token_bytes="$(kv_cache_bytes_per_token "$MODEL" 2>/dev/null || true)"; fi
+    [[ "$token_bytes" == <-> ]] && options+=(--token-bytes "$token_bytes")
+    if [[ "$(source_value 'start_command[0]' 2>/dev/null || true)" == magnitude ]]; then
+        local cli="$(resolve_executable magnitude || true)"
+        [[ -n "$cli" ]] && options+=(--magnitude "$cli")
+    fi
+    [[ -s "$(pid_file)" ]] && options+=(--server "$(<"$(pid_file)")")
+
+    local answer
+    while true; do
+        ui_step "Arbeitsspeicher vor dem Laden von $MODEL"
+        answer="$(python3 "$LOCAL_DEV_DIR/memory.py" offer "${options[@]}")" || { ui_warn "Speicheruebersicht nicht verfuegbar"; return 0; }
+        app_names=("${(@)${(@M)${(@f)answer}:#app$'\t'*}#app$'\t'}")
+        [[ -n "${app_names[*]}" ]] && with_apps_lock _suspend_apps "${app_names[@]}"
+        [[ "$answer" == *again ]] || return 0
+    done
 }
 
 health_ok() {
@@ -1547,10 +1583,13 @@ start_source() {
     fi
 
     ensure_hub_model
+    # MLX und vLLM laden das Modell mit dem Start des Servers, die anderen erst danach; laufend nennen sie seinen Bedarf.
+    [[ "$SOURCE_TYPE" == mlx ]] && offer_to_free_memory
     start_source_process
     wait_for_source
     ensure_ollama_model
     ensure_magnitude_model
+    [[ "$SOURCE_TYPE" == mlx ]] || offer_to_free_memory
     ensure_lmstudio_model fresh
     fit_ollama_context
     warm_ollama_model
@@ -1967,11 +2006,20 @@ CHOICE_APPLESCRIPT
 
 # Ohne konfigurierte Limits: Manche Server (Magnitude, vLLM) nennen den Kontext je Modell in /models. Ausgabe wie bei Ollama:
 # Kontext/8, 1024..8192.
+# Magnitude nennt dort das Modellmaximum (gemessen 1.048.576), nicht was der Mac schafft: Der Agent kompaktiert dann nie, und nach einem
+# Entladen wegen Speichermangel dauert das Neueinlesen laenger als die 300 s, nach denen Codex den Stream abbricht. Deshalb hoechstens
+# 1280 Token je GiB Arbeitsspeicher (32 GiB: 40.960), mindestens 32.768.
 derive_served_limit() {
-    local field="$1"
+    local field="$1" cap=null
     [[ "$SOURCE_TYPE" != ollama && ( "$field" == context || "$field" == output ) ]] || return 1
-    curl --silent --fail --max-time 5 "${BASE_URL%/}/models" 2>/dev/null | "$JQ_BIN" -er --arg model "$MODEL" --arg field "$field" '
+    if [[ "$(source_value 'start_command[0]' 2>/dev/null || true)" == magnitude ]]; then
+        local memory="$(system_memory_bytes 2>/dev/null || true)"
+        cap=$(( ${memory:-0} / 1073741824 * 1280 ))
+        (( cap >= 32768 )) || cap=32768
+    fi
+    curl --silent --fail --max-time 5 "${BASE_URL%/}/models" 2>/dev/null | "$JQ_BIN" -er --arg model "$MODEL" --arg field "$field" --argjson cap "$cap" '
         [.data[]? | select(.id == $model) | (.context_length // .max_model_len) | numbers][0] // empty |
+        [., $cap] | map(numbers) | min |
         if $field == "context" then . else ([[. / 8 | floor, 1024] | max, 8192] | min) end' 2>/dev/null
 }
 
@@ -2684,6 +2732,7 @@ main() {
             show_capacity_plan
             START_IN_PROGRESS=true
             trap 'if [[ "$START_IN_PROGRESS" == "true" ]]; then START_IN_PROGRESS=false; restore_suspended_apps; fi; exit 130' INT TERM
+            OFFER_FREE_MEMORY=true
             suspend_configured_apps
             start_source
             START_IN_PROGRESS=false

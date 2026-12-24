@@ -72,6 +72,21 @@ Magnitude läuft mit OpenCode und Codex über seine Responses-API. Fehlt das ein
 dem Laden passt Magnitude ein Modell einmalig an den Mac an; das kann einige Minuten dauern. `magnitude connections connect` ist nicht nötig: Es würde die globalen Konfigurationen von
 Codex und OpenCode ändern, der Launcher übergibt alles nur für die Sitzung.
 
+Magnitude meldet als Kontext das Maximum des Modells (zum Beispiel 1.048.576), nicht das, was der Mac schafft. Der Launcher begrenzt ihn
+deshalb auf 1280 Token je GiB Arbeitsspeicher, mindestens 32.768 (32 GB: 40.960; Codex kompaktiert bei 80 %, also 32.768). Sonst wächst
+der Verlauf, ohne je kompaktiert zu werden. Entlädt Magnitude das Modell wegen Speichermangel, muss es den ganzen Verlauf neu einlesen;
+bei 45.000 Token dauerte das länger als die 300 Sekunden, nach denen Codex den Stream abbricht. Ein eigener Wert geht über `model_limits.context` beim
+Provider. Das Entladen selbst verhindert die Grenze nicht: `model unloaded: memory pressure` in `~/.magnitude/logs/inference.log`
+heißt, dass andere Programme zu viel Speicher belegen.
+
+**Speicher vor dem Laden freimachen (macOS).** Bevor ein Start das Modell lädt, zeigt er, welche Apps, Terminal- und Hintergrundprogramme noch mindestens
+0,2 GB belegen, und schätzt den Kontext: jetzt, nach dem Beenden jedes Eintrags und nach dem Beenden aller. Mehrere Einträge lassen sich
+mit ⌘ auswählen und beenden; danach erscheint die Liste mit neuen Werten, bis man „Weiter“ wählt. Apps öffnet das Stoppen wieder. Alle anderen
+(Claude Code, Codex, `node` …) bekommen das normale Signal zum Beenden und starten nicht von selbst neu. Finder, Terminal und VS Code werden nur angezeigt. Die Rechnung lässt
+20 % des Arbeitsspeichers als Reserve. Den Bedarf nennt bei Magnitude das Programm selbst, sonst zählt die Größe des Modells plus 10 %. Es
+bleibt eine Schätzung: Ausgelagerter Speicher einer App zählt mit, macht beim Beenden aber weniger frei. `LOCAL_DEV_MANAGE_APPS=0` schaltet
+die Übersicht ab.
+
 LM Studio, MLX-LM und vLLM brauchen einen Mac mit Apple-Chip. Der Start lädt ein fehlendes oder nur halb geladenes Modell zuerst.
 
 - **LM Studio:** Der Start lädt das Modell mit dem Kontext aus `model_limits` (32768) und gibt es am Ende wieder frei. Was du selbst im Fenster von

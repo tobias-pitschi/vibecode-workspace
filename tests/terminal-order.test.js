@@ -156,7 +156,7 @@ function extension({
     const sandbox = {
         module: { exports: {} }, URL, clearTimeout, process: { uptime: () => 4 },
         setTimeout: (callback, ms) => setTimeout(callback, ms === 1000 ? 0 : ms),
-        require: name => name === 'vscode' ? vscode : name === './sidebar-settings' ? { registerSettings() {} } : name !== 'node:child_process' ? require(name) : {
+        require: name => name === 'vscode' ? vscode : ['./sidebar-settings', './dictation'].includes(name) ? { registerSettings() {}, registerDictation() {} } : name !== 'node:child_process' ? require(name) : {
             execFile: (file, _args, done) => {
                 assert.equal(file, '/bin/ps');
                 done(null, processes[Math.min(processChecks++, processes.length - 1)]);
@@ -517,7 +517,7 @@ exit "\${INSTALL_EXIT_CODE:-0}"
     assert.ok(fs.existsSync(member('extension/app-path').trim()));
     assert.ok(viewsWelcome.every(entry => entry.view === view.id));
     assert.deepEqual([...new Set(linked)].sort(), commands.map(entry => entry.command).sort(), 'the sidebar offers every command');
-    for (const file of ['sidebar-settings.js', 'mobile-preview.js', 'mobile-projects.js', 'mobile-dashboard.js', 'mobile-dashboard.html']) {
+    for (const file of ['sidebar-settings.js', 'dictation.js', 'mobile-preview.js', 'mobile-projects.js', 'mobile-dashboard.js', 'mobile-dashboard.html']) {
         assert.equal(member('extension/' + file), fs.readFileSync(path.join(path.dirname(installer), file), 'utf8'));
     }
     assert.match(member('\\[Content_Types\\].xml'), /application\/json/);

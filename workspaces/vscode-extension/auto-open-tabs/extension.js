@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { registerSettings } = require("./sidebar-settings");
+const { registerDictation } = require("./dictation");
 
 // Dev-Server wie Storybook brauchen deutlich länger als Vite. Der Tab zeigt
 // solange einen Hinweis und lädt die Seite, sobald der Server antwortet.
@@ -668,6 +669,9 @@ function startWindowRegistry(context) {
     context.subscriptions.push({ dispose: () => stopWindowRegistry() });
 }
 
+// So schmal macht VS Code eine Editorgruppe höchstens.
+const MIN_GROUP_WIDTH = 220;
+
 function countGroups(entries) {
     return entries.reduce((sum, entry) => sum + (entry.groups ? countGroups(entry.groups) : 1), 0);
 }
@@ -816,6 +820,22 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     const terminalIn = (tabs) => tabs.map((tab) => tab?.input instanceof vscode.TabInputTerminal ? findTerminal(tab.label) : undefined).find(Boolean);
     const besideTerminal = (panel) => terminalGroups().some((group) => group.viewColumn === panel.viewColumn);
 
+    // Bekommt eine Gruppe auf ihrer Mindestgröße den Fokus, zieht VS Code sie groß und drückt alle anderen auf ihr Minimum, auch die Vorschau.
+    // Nur dann wird wieder halbiert, sonst bleiben von Hand gezogene Breiten.
+    async function keepSplit() {
+        if (!split?.layout) return;
+        const { orientation, groups: columns } = await commands.executeCommand("vscode.getEditorLayout");
+        const agents = columns.slice(0, -1);
+        if (orientation !== 0 || !agents.length || columns.at(-1).size > MIN_GROUP_WIDTH) return;
+        // Gestapelte Agenten sind eine einzige Spalte, gleich breit heißt dort 50/50.
+        if (agents.length === 1) return commands.executeCommand("workbench.action.evenEditorWidths");
+        // Echte Pixel statt Anteile: Anteile unter dem Minimum gibt VS Code als Rest wieder der aktiven Gruppe.
+        const total = columns.reduce((sum, group) => sum + group.size, 0);
+        const size = Math.max(MIN_GROUP_WIDTH, Math.floor(total / 2 / agents.length));
+        await commands.executeCommand("vscode.setEditorLayout", { orientation: 0,
+            groups: [...agents.map((group) => ({ ...group, size })), { size: total - size * agents.length }] });
+    }
+
     async function splitEditor(panel) {
         const focused = groups.all.find((group) => group.isActive)?.activeTab?.label;
         // Terminalgruppen sind gesperrt, eine neue Vorschau öffnet daneben eine eigene Gruppe. Die darf nicht als Agentengruppe zählen.
@@ -828,7 +848,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
             // Agenten nebeneinander bleiben nebeneinander. Eine eigene Ebene dafür würde VS Code wechselnd ausrichten, also stapeln.
             await arrange(layout.groups.map((group) => ({ ...group, size: 0.5 / layout.groups.length })));
             const sizes = (await commands.executeCommand("vscode.getEditorLayout")).groups.map((group) => group.size);
-            // VS Code macht keine Gruppe schmaler als 220 Pixel. Bliebe der Vorschau deutlich weniger als die Hälfte, stehen sie untereinander.
+            // VS Code macht keine Gruppe schmaler als ihr Minimum. Bliebe der Vorschau deutlich weniger als die Hälfte, stehen sie untereinander.
             if (sizes.at(-1) < 0.45 * sizes.reduce((sum, size) => sum + size, 0)) {
                 await arrange(nested);
                 // Nach zwei Layouts hintereinander bleiben die Gruppen sonst an ihrer Mindestgröße hängen.
@@ -845,6 +865,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         const agent = terminalGroups().find((group) => group.activeTab?.label === focused) || terminalGroups()[0];
         const name = GROUP_NAMES[agent?.viewColumn - 1];
         if (name) await commands.executeCommand(`workbench.action.focus${name}EditorGroup`);
+        await keepSplit();
     }
 
     async function splitPanel() {
@@ -986,7 +1007,8 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         vscode.workspace.onDidChangeConfiguration(updateButtons));
     if (!vscode.workspace.isTrusted) context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(updateButtons));
     void commands.executeCommand("setContext", "vibecodeWorkspace.previewAvailable", true);
-    return { isShowing: () => showing, restoreLayout: () => showing ? undefined : leaveSplit() };
+    return { isShowing: () => showing, keepSplit: async () => switching ? undefined : keepSplit(), restoreLayout: () => showing ? undefined : leaveSplit(),
+        uncoverTerminals: () => showing && !splitMode() ? run(showAgents) : undefined };
 }
 
 async function activate(context) {
@@ -1005,8 +1027,12 @@ async function activate(context) {
     let starting;
     const preview = isVibeCodeWindow() ? registerPreviewSwitcher(context, panels, () => starting) : undefined;
     registerSettings(context, { layouts: TERMINAL_LAYOUTS, preview: Boolean(preview) });
+    registerDictation(context, () => preview?.uncoverTerminals());
     const balanceGrid = async () => {
-        if (preview?.isShowing() || !gridTerminalNames.size || tabGroups.all.length < 2) return;
+        if (preview?.isShowing()) {
+            return preview.keepSplit().catch((error) => console.warn("VibeCode: Die 50/50-Ansicht konnte nicht wiederhergestellt werden.", error));
+        }
+        if (!gridTerminalNames.size || tabGroups.all.length < 2) return;
         const hasGridTerminal = tabGroups.all.some((group) => group.tabs.some((tab) =>
             tab.input instanceof vscode.TabInputTerminal &&
             (gridTerminalNames.has(tab.label) || gridTerminalNames.has(tab.label.replace(/ \(\d+\)$/, "")))));

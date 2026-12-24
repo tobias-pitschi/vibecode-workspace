@@ -2,7 +2,7 @@
   "name": "vibecode-workspace-auto-open-tabs",
   "displayName": "VibeCode Workspace",
   "description": "Startet Workspace-Terminals in fester Reihenfolge und öffnet hinterlegte URLs als eigene Tabs.",
-  "version": "0.0.17",
+  "version": "0.0.19",
   "publisher": "vibecode-workspace",
   "private": true,
   "engines": { "vscode": "^1.80.0" },
@@ -20,6 +20,10 @@
       ]
     },
     "viewsWelcome": [
+      {
+        "view": "vibecodeWorkspace.actions",
+        "contents": "[$(mic) In die CLI diktieren](command:vibecodeWorkspace.dictate)"
+      },
       {
         "view": "vibecodeWorkspace.actions",
         "contents": "[$(preview) Vorschau ein- oder ausblenden](command:vibecodeWorkspace.togglePreview)",
@@ -58,6 +62,19 @@
     },
     "keybindings": [
       {
+        "command": "vibecodeWorkspace.dictate",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a",
+        "when": "!terminalFocus"
+      },
+      {
+        "command": "runCommands",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a",
+        "args": { "commands": [{ "command": "vibecodeWorkspace.dictate", "args": true }] },
+        "when": "terminalFocus"
+      },
+      {
         "command": "vibecodeWorkspace.togglePanel",
         "key": "cmd+j",
         "when": "isMac && vibecodeWorkspace.terminalGrid"
@@ -71,6 +88,11 @@
       }
     ],
     "commands": [
+      {
+        "command": "vibecodeWorkspace.dictate",
+        "category": "VibeCode",
+        "title": "In die CLI diktieren"
+      },
       {
         "command": "vibecodeWorkspace.refreshSettings",
         "category": "VibeCode",
