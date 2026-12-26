@@ -214,6 +214,10 @@ VS Code's own `workbench.action.terminal.startVoice`. Verified live in VS Code 1
 
 **The preview has two views** (since 0.0.13, user setting `vibecodeWorkspace.previewMode`: `full` or `split`). Verified live in VS Code 1.151:
 
+- **One tab per running dev server** (since 0.0.20): the preview finds them with `discover()` from `mobile-projects.js`, limited to the window's
+  folders, and scans every 3 s while it is open (5 minutes), because Storybook is slower than Vite. Local trusted windows only; otherwise, or
+  with no server found, it asks for an address. All preview tabs move together (`revealAll`), or the leftover group counts as an agent column.
+  pnpm starts Storybook 10 as `storybook/dist/bin/dispatcher.js dev`, so `framework()` must match that path too.
 - Terminal editor groups are **locked**, so a new webview opens its **own group** beside them. `splitEditor()` first moves the preview into an
   agent group; otherwise that extra group counts as an agent and the target column is off by one.
 - A single row of agents stays a row (since 0.0.15): the preview is one more top-level column. Nesting the row would **stack** it, because VS Code

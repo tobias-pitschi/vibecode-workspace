@@ -2,7 +2,7 @@
   "name": "vibecode-workspace-auto-open-tabs",
   "displayName": "VibeCode Workspace",
   "description": "Startet Workspace-Terminals in fester Reihenfolge und öffnet hinterlegte URLs als eigene Tabs.",
-  "version": "0.0.19",
+  "version": "0.0.20",
   "publisher": "vibecode-workspace",
   "private": true,
   "engines": { "vscode": "^1.80.0" },

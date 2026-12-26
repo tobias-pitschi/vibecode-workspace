@@ -34,7 +34,7 @@ function listeners(rows) {
 
 function framework(command, parent = "") {
     if (/(?:^|[\s/])vite(?:\.js)?(?:\s|$)/.test(command)) return "Vite";
-    if (/(?:^|[\s/])(?:storybook(?:\.js)?\s+dev|start-storybook)(?:\s|$)/.test(command)) return "Storybook";
+    if (/(?:^|[\s/])(?:storybook(?:\.js|\/(?:dist\/)?bin\/(?:dispatcher|index)\.c?js)?\s+dev|start-storybook)(?:\s|$)/.test(command)) return "Storybook";
     if (/(?:^|[\s/])next(?:\.js)?\s+dev\b/.test(command) ||
         (/^next-server\b/.test(command) && /(?:^|[\s/])next\s+dev\b/.test(parent))) return "Next.js";
     if (/(?:^|[\s/])(?:nuxt|nuxi)(?:\.m?js)?\s+dev\b/.test(command)) return "Nuxt";

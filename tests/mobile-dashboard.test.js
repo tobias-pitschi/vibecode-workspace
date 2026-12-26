@@ -52,6 +52,8 @@ test('discovery only considers local web tooling and keeps IPv4 and IPv6 binding
     ]);
     assert.equal(framework('node /example/node_modules/.bin/vite --port 5174'), 'Vite');
     assert.equal(framework('node /example/node_modules/.bin/storybook dev'), 'Storybook');
+    assert.equal(framework('node /example/node_modules/storybook/dist/bin/dispatcher.js dev -p 6008'), 'Storybook');
+    assert.equal(framework('node /example/node_modules/storybook/dist/bin/dispatcher.js build'), undefined);
     assert.equal(framework('next-server (v1)', 'node /example/.bin/next dev'), 'Next.js');
     assert.equal(framework('node server.js', 'npm run dev'), 'Dev-Server');
     assert.equal(framework('next-server (v1)', 'node /example/.bin/next start'), undefined);

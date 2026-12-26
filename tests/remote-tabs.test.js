@@ -79,7 +79,7 @@ test('forwarding failures show a useful status and disposed tabs stop updating',
 });
 
 // agents: so viele Terminals nebeneinander in gesperrten Gruppen. Wie in VS Code öffnet eine neue Vorschau dann daneben eine eigene Gruppe.
-function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, mobile, agents, mode = 'full', saved, narrow } = {}) {
+function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, mobile, agents, mode = 'full', saved, narrow, servers } = {}) {
     const handlers = new Map(), actions = [], panels = [], buttons = [], answers = [], forwarded = [];
     class TabInputTerminal {}
     const terminal = { name: 'Example · Claude', show: () => actions.push('agent') };
@@ -129,6 +129,7 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
         ConfigurationTarget: { Global: 1 },
         workspace: {
             isTrusted: trusted,
+            workspaceFolders: servers && [{ uri: { scheme: 'file', fsPath: __dirname } }],
             getConfiguration: () => ({ get: () => editor.mode, update: async (_key, value) => { editor.mode = value; } }),
             onDidChangeConfiguration: () => ({ dispose() {} }),
             onDidGrantWorkspaceTrust: listener => { handlers.set('grant', listener); return { dispose() {} }; },
@@ -176,16 +177,23 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
                 assert.doesNotMatch(message, /view=demo/);
                 return answers.shift();
             },
-            createWebviewPanel: (viewType, label) => {
-                const listeners = [];
+            createWebviewPanel: (viewType, label, { viewColumn }) => {
+                const listeners = [], viewListeners = [];
                 const tab = { label, input: { viewType: `mainThreadWebview-${viewType}` } };
                 let disposed = false;
-                if (agents) groups.push({ viewColumn: groups.length + 1, tabs: [tab], activeTab: tab });
+                const beside = agents && groups.slice(1).find(group => group.viewColumn === viewColumn);
+                if (beside) { beside.tabs.push(tab); beside.activeTab = tab; }
+                else if (agents) groups.push({ viewColumn: groups.length + 1, tabs: [tab], activeTab: tab });
                 else groups[0].tabs.push(tab);
                 const panel = { webview: { html: '' },
                     get viewColumn() {
                         if (disposed) throw new Error('Webview is disposed');
                         return groups.find(group => group.tabs.includes(tab)).viewColumn;
+                    },
+                    onDidChangeViewState: listener => viewListeners.push(listener),
+                    click: () => {
+                        panels.forEach(entry => { entry.active = entry === panel; });
+                        viewListeners.forEach(listener => listener());
                     },
                     onDidDispose: listener => listeners.push(listener),
                     dispose: () => { disposed = true; removeTab(tab); renumber(); listeners.forEach(listener => listener()); },
@@ -196,6 +204,7 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
                         target.activeTab = tab;
                         renumber();
                         panel.visible = true;
+                        if (!preserveFocus) panels.forEach(entry => { entry.active = false; });
                         panel.active = !preserveFocus;
                         if (!preserveFocus) focus(target);
                         actions.push('preview');
@@ -211,8 +220,10 @@ function previewSwitch({ grid = true, presetUrl, remote = true, trusted = true, 
         callback({ resume() {} });
         return new EventEmitter();
     } };
-    const sandbox = { module: { exports: {} }, URL, setTimeout, clearTimeout,
-        require: name => name === 'vscode' ? vscode : name === './mobile-preview' ? mobile : ['./sidebar-settings', './dictation'].includes(name) ? { registerSettings() {}, registerDictation() {} } : client };
+    const sandbox = { module: { exports: {} }, URL, clearTimeout,
+        setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, 5)),
+        require: name => name === 'vscode' ? vscode : name === './mobile-preview' ? mobile : name === 'node:fs' ? fs :
+            name === './mobile-projects' ? { discover: async roots => { assert.deepEqual([...roots], [fs.realpathSync(__dirname)]); return servers.map(port => ({ port })); } } : ['./sidebar-settings', './dictation'].includes(name) ? { registerSettings() {}, registerDictation() {} } : client };
     vm.runInNewContext(`${source}\nmodule.exports = { rememberTab, registerPreviewSwitcher, deactivate };`, sandbox);
     const existing = new Map();
     if (presetUrl) sandbox.module.exports.rememberTab(existing, presetUrl);
@@ -509,4 +520,59 @@ test('remote, untrusted or public previews never offer a local phone share', asy
             assert.equal(app.buttons[2].visible, true);
         }
     }
+});
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 60));
+
+test('the preview opens every running dev server, also those that start later', async () => {
+    const servers = [5175, 5176];
+    const app = phonePreview({ agents: 2, mode: 'split', servers });
+    await app.toggle();                                      // keine Eingabe nötig
+    await settle();
+    assert.deepEqual(app.tabs(), [['Agent 1'], ['Agent 2'], ['localhost:5175', 'localhost:5176']]);
+    assert.equal(app.groups[2].activeTab.label, 'localhost:5175', 'new tabs stay in the background');
+    servers.push(6006);
+    await settle();
+    assert.equal(app.panels.length, 3);
+    app.panels[2].dispose();
+    await settle();
+    assert.equal(app.panels.length, 3, 'a closed tab does not come back by itself');
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layout), app.row);
+    assert.deepEqual(app.tabs(), [['Agent 1', 'localhost:5175', 'localhost:5176'], ['Agent 2']]);
+    await app.toggle();
+    assert.deepEqual(plain(app.editor.layout), half(app.row));
+    assert.deepEqual(app.tabs(), [['Agent 1'], ['Agent 2'], ['localhost:5175', 'localhost:5176']]);
+    app.panels[0].dispose();
+    assert.match(app.buttons[0].text, /Agenten/, 'the other server stays open');
+    app.panels[1].dispose();
+    await settle();
+    assert.match(app.buttons[0].text, /Vorschau/);
+    await app.toggle();
+    await settle();
+    assert.equal(app.tabs()[2].length, 3, 'after closing all tabs the next preview opens all servers again');
+    app.deactivate();
+});
+
+test('phone sharing follows the clicked server and ends only with its own tab', async () => {
+    const app = phonePreview({ agents: 2, mode: 'split', servers: [3000, 5173] });
+    await app.toggle();
+    await settle();
+    app.panels[1].click();
+    app.answers.push('Freigeben');
+    await app.phone();
+    assert.deepEqual(app.calls, ['http://localhost:5173/']);
+    app.panels[0].click();
+    assert.deepEqual(app.calls, ['http://localhost:5173/']);
+    app.panels[1].dispose();
+    assert.deepEqual(app.calls, ['http://localhost:5173/', 'stop']);
+    app.deactivate();
+});
+
+test('without a detected dev server the preview still asks for an address', async () => {
+    const app = phonePreview({ agents: 2, servers: [] });
+    app.answers.push('5173');
+    await app.toggle();
+    assert.equal(app.panels.length, 1);
+    app.deactivate();
 });

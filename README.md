@@ -178,7 +178,10 @@ Die Agenten aller Projekte im selben Workspace bleiben dabei sichtbar. VS Code s
 beim nächsten Start der Projektterminals. Sind alle Projektterminals geschlossen, startet die Auswahl sie direkt neu.
 
 **Agenten und Vorschau wechseln.** In jedem VibeCode-Workspace erscheint unten rechts **Vorschau** (`⌘⌥V`).
-Beim ersten Öffnen wählst du eine HTTP(S)-Adresse oder einen Localhost-Port (z. B. `5173`). Daneben stellst du die Ansicht ein,
+Sie öffnet jeden laufenden Dev-Server der Projekte im Fenster als eigenen Tab, zum Beispiel Vite und Storybook von zwei Projekten.
+Server, die später bereit sind, kommen dazu, solange die Vorschau offen ist (bis zu fünf Minuten nach dem Öffnen). Einen geschlossenen
+Tab öffnet VibeCode nicht von selbst wieder. Läuft noch kein erkannter Server oder ist es ein SSH-Workspace, gibst du eine HTTP(S)-Adresse
+oder einen Localhost-Port ein (z. B. `5173`). Daneben stellst du die Ansicht ein,
 auch während die Vorschau offen ist. VS Code merkt sich die Wahl:
 
 - **Vollbild** füllt den Editorbereich mit der Vorschau. Das ist der Standard.
@@ -187,7 +190,7 @@ auch während die Vorschau offen ist. VS Code merkt sich die Wahl:
   wandern mit dem Panel nach links.
 
 **Agenten** beziehungsweise dieselbe Tastenkombination stellt das Terminal-Layout wieder her. Laufende Terminals und der Browser-Tab
-bleiben erhalten. Mit **URL** änderst du die Adresse oder lädst die Vorschau neu. In SSH-Workspaces leitet VS Code den Port des Remote-Hosts weiter.
+bleiben erhalten. Mit **URL** änderst du die Adresse oder lädst die Vorschau neu; das gilt wie **Handy** für den zuletzt angeklickten Tab. In SSH-Workspaces leitet VS Code den Port des Remote-Hosts weiter.
 
 **In jede CLI diktieren.** `⌘⌥A` oder **Diktat** unten rechts startet die Aufnahme, noch einmal drücken beendet sie. Der Text steht dann im
 Prompt, abgeschickt wird er erst mit Enter. Das geht in jedem VS-Code-Fenster und für alle CLIs gleich:

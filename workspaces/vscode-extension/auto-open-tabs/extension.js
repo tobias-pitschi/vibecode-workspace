@@ -12,6 +12,7 @@ const { registerDictation } = require("./dictation");
 const PROBE_TIMEOUT_MS = 2000;
 const RETRY_INTERVAL_MS = 1000;
 const MAX_WAIT_MS = 300000;
+const SERVER_SCAN_MS = 3000;
 const PREVIEW_TYPE = "vibecodeWorkspace.autoOpenTab";
 // VS Code hat Fokusbefehle nur für die ersten acht Editorgruppen.
 const GROUP_NAMES = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth"];
@@ -104,11 +105,11 @@ function frameHtml(url) {
         `<iframe src="${escapeHtml(url)}" sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"></iframe>`);
 }
 
-function openTab(url) {
+function openTab(url, viewColumn = vscode.ViewColumn.Active) {
     const panel = vscode.window.createWebviewPanel(
         PREVIEW_TYPE,
         tabTitle(url),
-        { viewColumn: vscode.ViewColumn.Active, preserveFocus: true },
+        { viewColumn, preserveFocus: true },
         { enableScripts: true, retainContextWhenHidden: true }
     );
 
@@ -676,8 +677,8 @@ function countGroups(entries) {
     return entries.reduce((sum, entry) => sum + (entry.groups ? countGroups(entry.groups) : 1), 0);
 }
 
-function rememberTab(panels, url) {
-    const panel = openTab(url);
+function rememberTab(panels, url, viewColumn) {
+    const panel = openTab(url, viewColumn);
     const key = previewAddress(url) || url;
     panels.set(key, panel);
     panel.onDidDispose(() => { if (panels.get(key) === panel) panels.delete(key); });
@@ -721,8 +722,14 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     let showing = false;
     let switching = false;
     let mobile;
+    let mobilePanel;
     let startingMobile = false;
     let disposed = false;
+    // Automatisch geöffnete Dev-Server. Ein davon geschlossener Tab kommt nicht von selbst wieder.
+    const offeredUrls = new Set();
+    const tracked = new WeakSet();
+    let watching = false;
+    let watchUntil = 0;
     // Solange die Vorschau neben den Agenten steht: deren vorheriges Editorlayout, bei Agenten im Panel ein leeres Objekt.
     // VS Code stellt die Teilung nach einem Neustart ohne die Vorschau wieder her, darum überlebt der Wert das Fenster.
     let split = context.workspaceState.get("previewSplit");
@@ -767,6 +774,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
             { modal: true, detail: "Alle Pfade des Ports inklusive Quellcode und APIs sind erreichbar. Die Freigabe endet beim Schließen des Vorschau-Tabs oder nach acht Stunden." },
             "Freigeben");
         if (confirm !== "Freigeben" || disposed || panel !== selectedPanel) return;
+        mobilePanel = panel;
         mobile = await preview.start(url.href, choice.device, (reason) => {
             mobile = undefined;
             if (!disposed) updateButtons();
@@ -804,16 +812,86 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         }
     }
 
-    // Editorgruppen, die außer der gewählten Vorschau noch etwas zeigen.
-    const agentGroups = () => groups.all.filter((group) => group.tabs.some((tab) =>
-        !(tab.input?.viewType?.endsWith(PREVIEW_TYPE) && (!selectedUrl || tab.label === tabTitle(selectedUrl)))));
+    // Editorgruppen, die außer Vorschauen noch etwas zeigen.
+    const agentGroups = () => groups.all.filter((group) => group.tabs.some((tab) => !tab.input?.viewType?.endsWith(PREVIEW_TYPE)));
+
+    // Laufende Dev-Server aller Projekte dieses Fensters. Bei SSH laufen sie auf dem anderen Rechner.
+    function serverRoots() {
+        if (vscode.env?.remoteName || !vscode.workspace.isTrusted) return [];
+        return (vscode.workspace.workspaceFolders || []).filter((folder) => folder.uri.scheme === "file").flatMap((folder) => {
+            try { return [fs.realpathSync(folder.uri.fsPath)]; } catch { return []; }
+        });
+    }
+
+    async function findServers() {
+        const roots = serverRoots();
+        if (!roots.length) return [];
+        try {
+            const found = await require("./mobile-projects").discover(roots);
+            return [...new Set(found.map(({ port }) => `http://localhost:${port}/`))];
+        } catch {
+            return [];        // Ohne Erkennung bleibt die Eingabe von Hand.
+        }
+    }
+
+    const sameServer = (url) => [...panels.keys()].find((key) => frameOrigin(key) === frameOrigin(url));
+
+    // Der zuletzt angeklickte Vorschau-Tab ist der, auf den sich URL, Handy und der nächste Wechsel beziehen.
+    function track(url, panel) {
+        if (tracked.has(panel)) return;
+        tracked.add(panel);
+        const select = (nextUrl, next) => {
+            selectedUrl = nextUrl;
+            selectedPanel = next;
+            updateButtons();
+        };
+        panel.onDidChangeViewState(() => {
+            if (panel.active && showing && !switching) select(url, panel);
+        });
+        panel.onDidDispose(() => {
+            if (mobilePanel === panel) mobile?.dispose();
+            if (selectedPanel !== panel) return;
+            selectedPanel = undefined;
+            if (!showing) return;
+            const next = [...panels].at(-1);
+            if (next) select(...next);
+            else void showAgents().catch(reportError);
+        });
+    }
+
+    // Dev-Server sind unterschiedlich schnell bereit, darum kommen spätere Tabs neben der offenen Vorschau dazu.
+    async function watchServers() {
+        watchUntil = Date.now() + MAX_WAIT_MS;
+        if (watching || !serverRoots().length) return;
+        watching = true;
+        while (showing && !disposed && Date.now() < watchUntil) {
+            const found = await findServers();
+            if (showing && !disposed && !switching && selectedPanel) {
+                const current = selectedPanel;
+                const added = found.filter((url) => !offeredUrls.has(url) && !sameServer(url));
+                found.forEach((url) => offeredUrls.add(url));
+                for (const url of added) track(url, rememberTab(panels, url, current.viewColumn));
+                if (added.length) current.reveal(current.viewColumn, true);
+            }
+            await delay(SERVER_SCAN_MS);
+        }
+        watching = false;
+    }
 
     // WebviewPanel.reveal() is asynchronous on the workbench side; wait until the tab is where the next command needs it.
     async function reveal(panel, column, preserveFocus, ready) {
         panel.reveal(column, preserveFocus);
         const deadline = Date.now() + 3000;
-        while (selectedPanel === panel && !ready() && Date.now() < deadline) await delay(50);
-        if (selectedPanel === panel && !ready()) throw new Error("Der Vorschau-Tab konnte nicht aktiviert werden.");
+        const open = () => [...panels.values()].includes(panel);
+        while (open() && !ready() && Date.now() < deadline) await delay(50);
+        if (open() && !ready()) throw new Error("Der Vorschau-Tab konnte nicht aktiviert werden.");
+    }
+
+    // Alle Vorschauen gemeinsam verschieben, die gewählte liegt am Ende vorn.
+    async function revealAll(selected, move) {
+        const all = [...panels.values()];
+        for (const panel of all) if ([...panels.values()].includes(panel)) await move(panel);
+        if (all.at(-1) !== selected && selectedPanel === selected) await move(selected);
     }
 
     const terminalGroups = () => groups.all.filter((group) => group.tabs.some((tab) => tab.input instanceof vscode.TabInputTerminal));
@@ -839,7 +917,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     async function splitEditor(panel) {
         const focused = groups.all.find((group) => group.isActive)?.activeTab?.label;
         // Terminalgruppen sind gesperrt, eine neue Vorschau öffnet daneben eine eigene Gruppe. Die darf nicht als Agentengruppe zählen.
-        await reveal(panel, terminalGroups()[0].viewColumn, true, () => besideTerminal(panel));
+        await revealAll(panel, (entry) => reveal(entry, terminalGroups()[0].viewColumn, true, () => besideTerminal(entry)));
         const layout = await commands.executeCommand("vscode.getEditorLayout");
         setSplit({ layout });
         const arrange = (agents) => commands.executeCommand("vscode.setEditorLayout", { orientation: 0, groups: [...agents, { size: 0.5 }] });
@@ -857,10 +935,12 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         } else {
             await arrange(nested);
         }
-        await reveal(panel, countGroups(layout.groups) + 1, false, () => panel.active && !besideTerminal(panel));
+        await revealAll(panel, async (entry) => {
+            await reveal(entry, countGroups(layout.groups) + 1, false, () => entry.active && !besideTerminal(entry));
+            // Verschobene Webviews sind nicht mehr angeheftet, die nächste geöffnete Datei würde die Vorschau ersetzen.
+            await commands.executeCommand("workbench.action.keepEditor");
+        });
         if (selectedPanel !== panel) return;
-        // Verschobene Webviews sind nicht mehr angeheftet, die nächste geöffnete Datei würde die Vorschau ersetzen.
-        await commands.executeCommand("workbench.action.keepEditor");
         // Weitertippen im selben Agenten, aus dem Vollbild heraus im ersten. Terminal.show() aktiviert die Editorgruppe nicht.
         const agent = terminalGroups().find((group) => group.activeTab?.label === focused) || terminalGroups()[0];
         const name = GROUP_NAMES[agent?.viewColumn - 1];
@@ -893,7 +973,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         const home = terminalGroups()[0];
         const covered = home?.activeTab;
         const panel = selectedPanel;
-        if (panel && home) await reveal(panel, home.viewColumn, true, () => besideTerminal(panel));
+        if (panel && home) await revealAll(panel, (entry) => reveal(entry, home.viewColumn, true, () => besideTerminal(entry)));
         const { orientation, groups: saved } = previous.layout;
         // Eine inzwischen geöffnete Datei liegt rechts, weil Terminalgruppen gesperrt sind, und bleibt als weitere Spalte.
         const extra = agentGroups().length - countGroups(saved);
@@ -919,7 +999,15 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
     }
 
     async function showPreview(editAddress) {
+        if (!panels.size) offeredUrls.clear();
         let url = selectedUrl;
+        if (!editAddress && !url) {
+            const [first] = await findServers();
+            if (first) {
+                url = sameServer(first) || first;
+                offeredUrls.add(first);
+            }
+        }
         if (editAddress || !url) {
             const input = await vscode.window.showInputBox({
                 prompt: "HTTP(S)-Adresse oder Localhost-Port der Vorschau",
@@ -932,25 +1020,21 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         }
         await leaveSplit();
         if (selectedUrl !== url) mobile?.dispose();
-        if (editAddress && selectedPanel && (url === selectedUrl || !configuredUrls.has(selectedUrl))) {
+        if (editAddress && selectedPanel && (url === selectedUrl || !(configuredUrls.has(selectedUrl) || offeredUrls.has(selectedUrl)))) {
             // Eine eigene Vorschau ersetzen; dieselbe Adresse erneut bestätigen lädt sie neu.
             const old = selectedPanel;
             selectedPanel = undefined;
+            // Beim Neuladen derselben Adresse läuft die Handy-Freigabe weiter.
+            if (url === selectedUrl && mobilePanel === old) mobilePanel = undefined;
             old.dispose();
         }
         selectedUrl = url;
         showing = true;
         updateButtons();
-        const panel = panels.get(selectedUrl) || rememberTab(panels, selectedUrl);
-        if (panel !== selectedPanel) {
-            selectedPanel = panel;
-            panel.onDidDispose(() => {
-                if (selectedPanel !== panel) return;
-                selectedPanel = undefined;
-                mobile?.dispose();
-                if (showing) void showAgents().catch(reportError);
-            });
-        }
+        const panel = panels.get(selectedUrl) || rememberTab(panels, selectedUrl, selectedPanel?.viewColumn);
+        selectedPanel = panel;
+        mobilePanel ??= panel;
+        panels.forEach((entry, key) => track(key, entry));
         // Reset stellt auch eine manuell maximierte Gruppe wieder her. Maximiere erst nach dem Reveal.
         if (groups.all.length > 1) await commands.executeCommand("workbench.action.evenEditorWidths");
         if (splitMode() && terminalGroups().length) {
@@ -989,6 +1073,7 @@ function registerPreviewSwitcher(context, panels, waitForTerminals) {
         } finally {
             switching = false;
         }
+        if (showing) void watchServers();
     };
     updateButtons();
     stopMobilePreview = () => {
